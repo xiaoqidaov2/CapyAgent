@@ -579,12 +579,8 @@
       "rerunGate": "G3",
       "injectPoint": "Skill 门控②：与历史被拒候选相似度 >0.80",
       "expected": "CANDIDATE_INVALID / rejected_direction_repeat",
-      "tests": [
-        {
-          "file": "test/skill/repair.test.ts",
-          "name": "rejected direction above 0.80 is blocked and names the hit candidate"
-        }
-      ]
+      "tests": [],
+      "note": "0.1 前移除未接生产链的进化/Canary 模块，门控转后续版本"
     },
     {
       "id": "F-36",
@@ -592,12 +588,8 @@
       "rerunGate": "G3",
       "injectPoint": "Skill 门控③：包含 6 处原子编辑的候选",
       "expected": "CANDIDATE_INVALID / edit_budget_exceeded",
-      "tests": [
-        {
-          "file": "test/skill/repair.test.ts",
-          "name": "six atomic edits reject the whole candidate without truncation"
-        }
-      ]
+      "tests": [],
+      "note": "0.1 前移除未接生产链的进化/Canary 模块，门控转后续版本"
     },
     {
       "id": "F-37",
@@ -605,13 +597,8 @@
       "rerunGate": "G3",
       "injectPoint": "Canary：证据 Trace 与候选池重叠；隔离后不足 3 条",
       "expected": "badge canary_insufficient",
-      "tests": [
-        {
-          "file": "test/renderer/candidate-card.test.ts",
-          "name": "Canary 证据不足的 Skill 候选：红色徽标 + 发布禁用"
-        }
-      ],
-      "note": "当前只有卡片徽标展示；Canary 隔离逻辑本身属 G3"
+      "tests": [],
+      "note": "0.1 前移除未接生产链的进化/Canary 模块，门控转后续版本"
     },
     {
       "id": "F-38",
@@ -619,12 +606,8 @@
       "rerunGate": "G3",
       "injectPoint": "Canary：同一 Skill 已有活跃候选时生成新候选",
       "expected": "新候选排队；活跃候选数 ≤1",
-      "tests": [
-        {
-          "file": "test/skill/active-candidate.test.ts",
-          "name": "F-38 Canary：同一 Skill 已有活跃候选时生成新候选"
-        }
-      ]
+      "tests": [],
+      "note": "0.1 前移除未接生产链的进化/Canary 模块，门控转后续版本"
     },
     {
       "id": "F-39",

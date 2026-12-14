@@ -1,5 +1,6 @@
 import type { Region } from '../contracts/common.js';
 import type { Frame } from '../contracts/device.js';
+import { messageOf } from '../contracts/errors.js';
 import type { AnchorHit, OcrHit } from '../contracts/model.js';
 import type {
   OcrCandidate,
@@ -52,10 +53,6 @@ export type AppObserverOptions = {
   /** 诊断出口；观察失败时调用一次，不得抛错（抛错会打断观察）。 */
   readonly onFailure?: (failure: ObservationFailure) => void;
 };
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function usableText(text: string | undefined): string | undefined {
   if (text === undefined) return undefined;

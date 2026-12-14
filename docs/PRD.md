@@ -1,5 +1,7 @@
 # 灵弈（LingYi）PRD v3.0
 
+> **历史设计文档（2026-12-13）**：0.1 已删除 `src/core/repair`、`src/core/evolve` 与 Skill 自进化链；文中 `npm run accept:repair`、Canary、strength、Skill 注册表等条目是历史设计，不再可执行。当前行为以 README 与代码为准。
+
 状态：可执行版，先证明核心闭环，再扩通用 Work 能力  
 日期：2026-12-11  
 性质：产品与工程规范。未标注为“后置”的需求均需有对应验收。

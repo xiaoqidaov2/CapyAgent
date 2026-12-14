@@ -1,4 +1,4 @@
-import type { DevicePort, Frame, WindowBinding, WindowSummary } from '../contracts/device.js';
+import type { DevicePort, WindowBinding, WindowSummary } from '../contracts/device.js';
 import { ERROR, LingyiError } from '../contracts/errors.js';
 import type { HostPort } from '../contracts/host.js';
 import type { RunEvent } from '../contracts/run.js';
@@ -234,9 +234,4 @@ export async function ensureBoundWindow(args: {
   }
 
   return { binding, launched, waitedMs: clock.now() - started, readiness, rebound };
-}
-
-/** 从一个已绑定的窗口里取最新一帧；取消时立即中止。 */
-export async function captureFrame(device: DevicePort, signal?: AbortSignal): Promise<Frame> {
-  return device.screenshot(signal === undefined ? {} : { signal });
 }

@@ -455,7 +455,7 @@ export class CandidateStore {
 
     const out: CandidateSummary[] = [];
     for (const candidateId of entries.sort((left, right) => left.localeCompare(right))) {
-      const record = await this.readRecord(candidateId).catch(() => null);
+      const record = await this.readRecord(candidateId);
       if (record === null) continue;
       if (filter.status !== undefined && record.status !== filter.status) continue;
       if (filter.origin !== undefined && record.origin !== filter.origin) continue;
@@ -590,8 +590,10 @@ export class CandidateStore {
   }
 
   /**
-   * 写入验证执行器的逐次复跑证据。只改验证字段与重算的发布阻塞项；候选内容、
-   * 审查记录与已发布资产都不改。手填数字不再经过这里，`approve` 也不接受验证。
+   * 执行器验证结果落库：写入验证执行器的逐次复跑证据。`validation` 只由发布前的
+   * 复跑执行体产生（见 `RealGuiService.publishCandidate`），审查 API 不再接受手填数字，
+   * `approve` 也不接受验证。只改验证字段与重算的发布阻塞项；候选内容、审查记录与
+   * 已发布资产都不改。
    */
   async recordValidation(
     candidateId: string,

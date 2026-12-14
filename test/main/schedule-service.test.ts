@@ -148,6 +148,47 @@ function dangerousWorkflow(): Workflow {
 
 const REF = { id: 'wf-danger', version: '1.0.0', contentHash: 'c'.repeat(64) };
 
+/** 与 dangerousWorkflow 同形，但步骤允许无人值守：用于证明「安全任务触发即复跑」。 */
+function safeWorkflow(): Workflow {
+  return workflowSchema.parse({
+    schemaVersion: 1,
+    id: 'wf-daily',
+    version: '1.0.0',
+    name: '每日委托复跑',
+    compatibility: {
+      platform: 'windows',
+      gameProfileRef: { id: 'mock-game', version: '1.0.0', contentHash: 'b'.repeat(64) },
+      windowMode: ['windowed'],
+      referenceClientArea: { width: 1280, height: 720 },
+      aspectRatio: '16:9',
+      dpi: 96,
+      locale: 'zh-CN',
+      screenshotSpace: { width: 1280, height: 720 },
+    },
+    params: [],
+    steps: [
+      {
+        stepId: 's1',
+        name: '领取委托',
+        action: { kind: 'checkpoint', label: 'before-daily' },
+        preconditions: [],
+        postconditions: [],
+        ledgerWrites: [],
+        timeoutMs: 1000,
+        maxRetries: 0,
+        backoff: { baseMs: 500, factor: 2, maxMs: 8000 },
+        sideEffect: 'readOnly',
+        unattendedAllowed: true,
+        onFailure: 'stop',
+      },
+    ],
+    entryAssertions: [PIXEL],
+    goalAssertions: [PIXEL],
+    progressFields: ['screen.settings_open'],
+    noProgressWindowSteps: 5,
+  });
+}
+
 test('调度：创建后列表可见、JSON 落盘，重建服务后仍在', async () => {
   const dataRoot = await tempDataRoot();
   const clock = mutableClock(Date.UTC(2026, 11, 9, 1, 0, 0));
@@ -252,6 +293,153 @@ test('调度：含 dangerous 步骤的 Workflow 拒绝创建，不写文件', as
     );
     assert.deepEqual(await service.listSchedules(), []);
     await assert.rejects(() => readFile(path.join(dataRoot, 'schedules.json'), 'utf8'), /ENOENT/);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('调度：绑定 Workflow 的任务到点触发走 rerun，模型零调用', async () => {
+  const dataRoot = await tempDataRoot();
+  const clock = mutableClock(Date.UTC(2026, 11, 9, 1, 0, 0));
+  try {
+    const config = await configOf(dataRoot);
+    const workflow = safeWorkflow();
+    const ref = { id: workflow.id, version: workflow.version, contentHash: 'd'.repeat(64) };
+    const calls: GuiRunExecutorArgs[] = [];
+    const rerunExecutor: GuiRunExecutor = async (args) => {
+      calls.push(args);
+      args.events.emit({
+        runId: args.runId,
+        stepId: '',
+        state: 'Idle',
+        timestamp: new Date(1_700_000_000_000).toISOString(),
+        type: 'run.started',
+        mode: 'rerun',
+        budgetPolicy: args.budget,
+        envFingerprint: await fingerprint(),
+      });
+      args.events.emit({
+        runId: args.runId,
+        stepId: '',
+        state: 'Done',
+        timestamp: new Date(1_700_000_001_000).toISOString(),
+        type: 'run.ended',
+        terminal: 'Done',
+      });
+      return {
+        result: {
+          runId: args.runId,
+          terminal: 'Done',
+          modelCalls: 0,
+          steps: 1,
+          budget: { stepsUsed: 1, durationMs: 1000, tokensUsed: 0, costUsed: null },
+          ledger: { schemaVersion: 1, entries: {}, pendingSideEffects: [] },
+          pendingSideEffects: [],
+        },
+        tracePath: `traces/${args.runId}/trace.jsonl`,
+      };
+    };
+    const service = new RealGuiService({
+      sink: SINK,
+      dataRoot,
+      runtimeConfig: config,
+      clock,
+      executor: rerunExecutor,
+      resolveWorkflow: async () => workflow,
+    });
+
+    const created = await service.createSchedule({
+      name: '每日复跑',
+      cron: '* * * * *',
+      timeZone: 'Asia/Hong_Kong',
+      goalText: '忽略这段文字：复跑用 Workflow 的 goal',
+      workflowRef: ref,
+    });
+    clock.advance(61_000);
+    await service.tickSchedules();
+    await service.waitForIdle();
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.mode, 'rerun');
+    assert.deepEqual(calls[0]?.rerun?.workflowRef, ref);
+    assert.equal(calls[0]?.rerun?.workflow.id, workflow.id);
+    assert.deepEqual(calls[0]?.goalAssertions, workflow.goalAssertions);
+    assert.equal(calls[0]?.goalText, workflow.name);
+
+    const [listed] = await service.listSchedules();
+    assert.equal(listed?.scheduleId, created.scheduleId);
+    assert.equal(listed?.lastResult, 'succeeded');
+
+    const sessions = await service.listSessions();
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0]?.title, workflow.name);
+    assert.equal(sessions[0]?.lastRun?.terminal, 'Done');
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('调度：重启后重新解析 Workflow 步骤，危险任务触发前被拦截', async () => {
+  const dataRoot = await tempDataRoot();
+  const clock = mutableClock(Date.UTC(2026, 11, 9, 1, 0, 0));
+  try {
+    const config = await configOf(dataRoot);
+    const at = new Date(clock.now()).toISOString();
+    await writeFile(
+      path.join(dataRoot, 'schedules.json'),
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          updatedAt: at,
+          schedules: [
+            {
+              scheduleId: 'sch-restart-1',
+              name: '重启后的危险任务',
+              cron: '* * * * *',
+              timeZone: 'Asia/Hong_Kong',
+              goalText: '删除存档',
+              workflowRef: REF,
+              createdAt: at,
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    let calls = 0;
+    const service = new RealGuiService({
+      sink: SINK,
+      dataRoot,
+      runtimeConfig: config,
+      clock,
+      executor: async () => {
+        calls += 1;
+        throw new Error('危险任务不应启动');
+      },
+      resolveWorkflow: async () => dangerousWorkflow(),
+    });
+
+    const listed = await service.listSchedules();
+    assert.equal(listed.length, 1);
+    clock.advance(61_000);
+    await service.tickSchedules();
+    await service.waitForIdle();
+    assert.equal(calls, 0);
+
+    const history = (await readFile(path.join(dataRoot, 'schedule-history.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map(
+        (line) => JSON.parse(line) as { scheduleId: string; outcome: string; errorCode?: string },
+      );
+    const blocked = history.find((entry) => entry.scheduleId === 'sch-restart-1');
+    assert.equal(blocked?.outcome, 'blocked');
+    assert.equal(blocked?.errorCode, ERROR.AUTHORIZATION_REQUIRED);
     await service.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });

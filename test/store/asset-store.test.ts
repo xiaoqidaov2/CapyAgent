@@ -290,3 +290,20 @@ test('list filters by kind and status', async (t) => {
     ['skill.quest'],
   );
 });
+
+test('a malformed CURRENT pointer fails list instead of being treated as missing', async (t) => {
+  const root = await tempRoot(t);
+  const store = new AssetStore(root);
+  await store.save({
+    id: 'skill.quest',
+    version: '1.0.0',
+    kind: 'skill',
+    files: files('# Quest'),
+  });
+  await writeFile(path.join(root, 'assets', 'skill.quest', 'CURRENT'), '{ not json', 'utf8');
+
+  await assert.rejects(
+    store.list(),
+    (error) => error instanceof LingyiError && error.code === ERROR.STORE_ATOMIC_WRITE_FAILED,
+  );
+});

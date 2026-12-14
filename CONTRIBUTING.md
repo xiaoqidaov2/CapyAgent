@@ -1,6 +1,6 @@
 # 贡献指南
 
-灵弈（LingYi）以 Issue 驱动开发，工作流与阶段门见 [`docs/PROCESS.md`](docs/PROCESS.md)，测试与发布标准见本文件「Pull Request」与「发布」两节。0.1 的能力边界与未纳入项见 [`docs/RELEASE-0.1.md`](docs/RELEASE-0.1.md)。
+灵弈（LingYi）以 Issue 驱动开发，工作流与阶段门见 [`docs/PROCESS.md`](docs/PROCESS.md)，测试与发布标准见本文件「Pull Request」与「发布」两节，门槛以 `npm run verify` 和 CI 为准。0.1 的能力边界与未纳入项见 [`docs/RELEASE-0.1.md`](docs/RELEASE-0.1.md)。
 
 ## 开发环境
 
@@ -49,7 +49,7 @@ npm run verify   # 提交与合并前的最低门槛
 3. 在干净的 `windows-latest` 上静默安装到 runner 临时目录 → 运行安装版 `灵弈.exe --smoke` → 静默卸载；任一项失败都会让 release job 失败；
 4. 证据（`install-walkthrough.json`、安装包 SHA-256、smoke 输出）作为 workflow artifact 保留 30 天。
 
-安装包签名是外部条件：需要 Authenticode 证书，并通过 `CSC_LINK` / `CSC_KEY_PASSWORD` 提供给 electron-builder。未提供证书时安装包保持未签名；仓库不使用自签或伪造证书。
+安装包当前未签名：`.github/workflows/release.yml` 与 `electron-builder.yml` 没有签名步骤，也不读取 `CSC_LINK` / `CSC_KEY_PASSWORD`。仓库不含证书或私钥；接入 Authenticode 时只从 CI secrets 注入，不使用自签或伪造证书。
 
 本地复跑安装走查：
 

@@ -94,7 +94,7 @@ test('存在发布阻塞时发布按钮禁用且原因可见', () => {
   assert.match(html, /disabled/);
 });
 
-test('Canary 证据不足的 Skill 候选：红色徽标 + 发布禁用', () => {
+test('Skill 候选：渲染 Skill 徽标与 Golden 警告，不显示版本链/危险步骤', () => {
   const skill: CandidateView = {
     candidate: {
       schemaVersion: 1,
@@ -110,14 +110,7 @@ test('Canary 证据不足的 Skill 候选：红色徽标 + 发布禁用', () => 
       },
       expectedBenefit: '覆盖异常路径',
       regressionSurface: ['每日任务'],
-      canary: {
-        status: 'insufficient_evidence',
-        evidenceTraceIds: ['trace-02'],
-        candidatePoolTraceIds: ['trace-02'],
-        canaryTraceIds: [],
-        overlapTraceIds: [],
-      },
-      badges: ['canary_insufficient', 'not_golden_validated'],
+      badges: ['not_golden_validated'],
       status: 'ready_for_review',
       rejectionHistoryRefs: [],
     },
@@ -129,12 +122,12 @@ test('Canary 证据不足的 Skill 候选：红色徽标 + 发布禁用', () => 
   assert.ok(view !== undefined);
 
   const html = render(view, skill);
-  assert.match(html, /Canary 证据不足/);
+  assert.match(html, /未经 Golden 验证/);
   assert.match(html, /Skill/);
   // Skill 候选没有版本链与危险步骤。
   assert.doesNotMatch(html, /→/);
   assert.doesNotMatch(html, /危险步骤/);
-  assert.match(html, /data-tone="danger"/);
+  assert.match(html, /data-tone="warning"/);
 });
 
 test('展开后渲染 diff 分组（+/~ 标签，不只靠颜色）', () => {

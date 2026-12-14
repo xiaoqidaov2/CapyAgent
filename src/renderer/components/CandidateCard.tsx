@@ -25,8 +25,6 @@ const CARD_STATUS_TONE: Readonly<Record<CandidateCardStatus, Tone>> = {
 
 const BADGE_TONE: Readonly<Record<string, Tone>> = {
   not_golden_validated: 'warning',
-  canary_insufficient: 'danger',
-  canary_insufficient_with_overlap: 'danger',
   migration_read_only: 'info',
 };
 

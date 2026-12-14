@@ -1,7 +1,6 @@
 import { z } from 'zod';
-import type { SkillCandidate } from './candidate.js';
 import { reviewBadgeSchema } from './candidate.js';
-import { contentHashSchema, evidenceRefSchema } from './common.js';
+import { contentHashSchema } from './common.js';
 import { errorCodeSchema } from './errors.js';
 import { gameProfileRefSchema } from './game.js';
 import { semverSchema } from './workflow.js';
@@ -95,56 +94,6 @@ export const skillChecksSchema = z
   });
 
 export type SkillChecks = z.infer<typeof skillChecksSchema>;
-
-export const skillPackageSchema = z
-  .strictObject({
-    schemaVersion: z.literal(1),
-    manifest: skillManifestSchema,
-    /** `SKILL.md` 正文。 */
-    body: z.string().min(1),
-    checks: skillChecksSchema,
-    /** 版本身份：包内容哈希。 */
-    contentHash: contentHashSchema,
-  })
-  .refine(
-    (skill) => {
-      const packed = new Set(skill.checks.files.map((file) => file.path));
-      return (skill.manifest.assets ?? []).every((asset) => packed.has(asset.path));
-    },
-    { message: 'every manifest asset must be listed in CHECKS.json' },
-  );
-
-export type SkillPackage = z.infer<typeof skillPackageSchema>;
-
-/** `list()` 的摘要条目；`version` 是当前已发布版本。 */
-export const skillSummarySchema = z.strictObject({
-  id: skillIdSchema,
-  name: z.string().min(1),
-  description: z.string().min(1),
-  version: semverSchema,
-  status: skillStatusSchema,
-  applicableGames: z.array(z.string().min(1)),
-  taskGoalTypes: z.array(z.string().min(1)),
-  tags: z.array(z.string().min(1)),
-  keywords: z.array(z.string().min(1)),
-  /** 首版只记录与展示，不参与排序（§5.10）。 */
-  strength: z.number().min(0).max(1),
-  pinned: z.boolean(),
-  contentHash: contentHashSchema,
-  updatedAt: z.iso.datetime(),
-});
-
-export type SkillSummary = z.infer<typeof skillSummarySchema>;
-
-export const skillListQuerySchema = z.strictObject({
-  status: skillStatusSchema.optional(),
-  applicableGame: z.string().min(1).optional(),
-  taskGoalType: z.string().min(1).optional(),
-  text: z.string().min(1).optional(),
-  limit: z.number().int().min(1).max(200).optional(),
-});
-
-export type SkillListQuery = z.infer<typeof skillListQuerySchema>;
 
 /** 相关性查询上下文固定为游戏档案 ID、任务目标类型与用户目标文本（PRD §9.3）。 */
 export const skillQuerySchema = z.strictObject({
@@ -267,16 +216,6 @@ export const skillSelectionAuditSchema = z.strictObject({
 
 export type SkillSelectionAudit = z.infer<typeof skillSelectionAuditSchema>;
 
-export const publishedRefSchema = z.strictObject({
-  id: z.string().min(1),
-  version: semverSchema,
-  contentHash: contentHashSchema,
-  publishedAt: z.iso.datetime(),
-  previousVersion: semverSchema.optional(),
-});
-
-export type PublishedRef = z.infer<typeof publishedRefSchema>;
-
 /** 导入校验顺序：结构 → 校验和 → 权限 → 兼容性 → 依赖（§5.8）。 */
 export const importStageSchema = z.enum([
   'structure',
@@ -317,83 +256,3 @@ export const importResultSchema = z
   });
 
 export type ImportResult = z.infer<typeof importResultSchema>;
-
-/** 导入器的输入：单文件包在磁盘上的引用。 */
-export const packageFileSchema = z.strictObject({
-  fileName: z.string().min(1),
-  bytes: z.number().int().nonnegative(),
-  sha256: contentHashSchema.optional(),
-});
-
-export type PackageFile = z.infer<typeof packageFileSchema>;
-
-export const strengthValueSchema = z.number().min(0).max(1);
-export type StrengthValue = z.infer<typeof strengthValueSchema>;
-
-export const strengthEventKindSchema = z.enum([
-  'replay_assertion_passed',
-  'user_accepted',
-  'replay_failed',
-  'decay',
-  'pinned',
-  'unpinned',
-]);
-export type StrengthEventKind = z.infer<typeof strengthEventKindSchema>;
-
-/**
- * 强度事件。`eventId` 是幂等键：重复提交不改变 strength；`skillVersion` 标明归属
- * 版本；`pinnedAfter` 记录用户固定状态（首版只记录，不决策）。
- */
-export const strengthEventSchema = z
-  .strictObject({
-    eventId: z.string().min(1),
-    skillId: skillIdSchema,
-    skillVersion: semverSchema,
-    kind: strengthEventKindSchema,
-    strengthBefore: strengthValueSchema,
-    strengthAfter: strengthValueSchema,
-    pinnedAfter: z.boolean(),
-    at: z.iso.datetime(),
-    evidence: evidenceRefSchema.optional(),
-  })
-  .refine(
-    (event) =>
-      (event.kind !== 'pinned' || event.pinnedAfter) &&
-      (event.kind !== 'unpinned' || !event.pinnedAfter),
-    { message: 'pinned/unpinned events must match pinnedAfter' },
-  );
-
-export type StrengthEvent = z.infer<typeof strengthEventSchema>;
-
-/** 发布/拒绝的人工确认记录；发布必须确认“未经 Golden 验证”等徽标（§5.7）。 */
-export const reviewRecordSchema = z
-  .strictObject({
-    reviewerId: z.string().min(1),
-    decidedAt: z.iso.datetime(),
-    decision: z.enum(['publish', 'reject']),
-    acknowledgedBadges: z.array(reviewBadgeSchema),
-    note: z.string().min(1).optional(),
-  })
-  .refine(
-    (record) =>
-      record.decision !== 'publish' || record.acknowledgedBadges.includes('not_golden_validated'),
-    { message: 'publishing requires acknowledging the not_golden_validated badge' },
-  );
-
-export type ReviewRecord = z.infer<typeof reviewRecordSchema>;
-
-/**
- * 固定名 `SkillRegistry`（§5.8）。同步接口，语义由 §5.8–§5.10 规定：
- * 已发布版本不可变、回滚只切版本指针、导入只生成待审查记录。
- */
-export interface SkillRegistry {
-  list(query: SkillListQuery): SkillSummary[];
-  get(id: string, version?: string): SkillPackage;
-  select(query: SkillQuery): RelevanceDecision;
-  publish(candidate: SkillCandidate, review: ReviewRecord): PublishedRef;
-  rollback(id: string, toVersion: string): PublishedRef;
-  archive(id: string): void;
-  import(pack: PackageFile): ImportResult;
-  export(id: string, version: string): PackageFile;
-  recordStrength(event: StrengthEvent): void;
-}

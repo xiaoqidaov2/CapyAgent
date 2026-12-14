@@ -25,8 +25,6 @@ import type {
   LogReadResponse,
   SessionSummary,
   SessionView,
-  SettingsUpdate,
-  SettingsView,
   WorkspaceCheckReason,
   WorkspaceCheckResponse,
   WorkspaceChooseResponse,
@@ -34,25 +32,32 @@ import type {
 import type { WindowSummary } from '../contracts/device.js';
 import type { RunMode } from '../contracts/common.js';
 import { Badge, Button, StatusDot } from './components/ui.js';
-import { Tooltip } from './components/ui/tooltip.js';
 import { Conversation, roundOfSession, sessionHeading } from './components/Conversation.js';
 import type { GuiActions } from './components/actions.js';
-import { EditCandidateDialog, PublishDialog, InterruptDialog } from './components/Dialogs.js';
-import { RuntimeConfigDialog } from './components/RuntimeConfigDialog.js';
-import { ScheduleDialog, type ScheduleDraft } from './components/ScheduleDialog.js';
+import {
+  EditCandidateDialog,
+  PublishDialog,
+  InterruptDialog,
+  RejectDialog,
+} from './components/Dialogs.js';
+import { type ScheduleDraft } from './components/ScheduleSection.js';
 import { AssetSheet, type AssetLoadError } from './components/AssetSheet.js';
 import { Composer } from './components/Composer.js';
 import { LeftRail, type RailEntry } from './components/LeftRail.js';
 import { LogsSheet, type LogsError } from './components/LogsSheet.js';
 import { RecordingBar } from './components/RecordingBar.js';
 import { RightRail } from './components/RightRail.js';
-import { SettingsSheet } from './components/SettingsSheet.js';
+import {
+  SettingsPanel,
+  type SettingsPane,
+} from './components/SettingsPanel.js';
 import { WorkflowPicker } from './components/WorkflowPicker.js';
 import { WindowPicker } from './components/WindowPicker.js';
 import { WorkspacePicker } from './components/WorkspacePicker.js';
 import { errorText, fill, T } from './i18n/zh-CN.js';
 import { formatClock } from './format.js';
 import { intentForComposerKey } from './state/keyboard.js';
+import { readDeveloperMode, writeDeveloperMode } from './state/developer-mode.js';
 import { loadInitialState, type Snapshots } from './state/initial-load.js';
 import {
   IDLE_RECORDING,
@@ -172,23 +177,6 @@ const INITIAL_ASSET_SHEET: AssetSheetState = {
   versionsError: undefined,
 };
 
-/** 设置 Sheet：读取结果、写回执与错误都保留在界面。 */
-type SettingsSheetState = {
-  readonly load: SettingsView | undefined;
-  readonly loadError: string | undefined;
-  readonly busy: boolean;
-  readonly saveError: string | undefined;
-  readonly saved: boolean;
-};
-
-const INITIAL_SETTINGS_SHEET: SettingsSheetState = {
-  load: undefined,
-  loadError: undefined,
-  busy: false,
-  saveError: undefined,
-  saved: false,
-};
-
 /** 日志 Sheet：列表与正文分开加载；只读，没有清空动作。 */
 type LogsSheetState = {
   readonly status: 'idle' | 'loading' | 'ready' | 'error';
@@ -210,7 +198,7 @@ const INITIAL_LOGS_SHEET: LogsSheetState = {
   readError: undefined,
 };
 
-type SheetKind = 'assets' | 'versions' | 'logs' | 'settings';
+type SheetKind = 'assets' | 'versions' | 'logs';
 
 const WORKSPACE_KEY = 'lingyi.workspace';
 
@@ -255,13 +243,11 @@ export function App(): ReactNode {
   const [railQuery, setRailQuery] = useState('');
   const [sheet, setSheet] = useState<SheetKind | undefined>(undefined);
   const [assetSheet, setAssetSheet] = useState<AssetSheetState>(INITIAL_ASSET_SHEET);
-  const [settingsSheet, setSettingsSheet] =
-    useState<SettingsSheetState>(INITIAL_SETTINGS_SHEET);
   const [logsSheet, setLogsSheet] = useState<LogsSheetState>(INITIAL_LOGS_SHEET);
-  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | undefined>(undefined);
-  const [runtimeConfigOpen, setRuntimeConfigOpen] = useState(false);
+  const [settingsPane, setSettingsPane] = useState<SettingsPane | undefined>(undefined);
+  const [developerMode, setDeveloperMode] = useState(() => readDeveloperMode());
   const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfigGetResponse | undefined>(undefined);
   const [runtimeConfigLoadError, setRuntimeConfigLoadError] = useState<string | undefined>(undefined);
   const [runtimeConfigBusy, setRuntimeConfigBusy] = useState(false);
@@ -271,6 +257,7 @@ export function App(): ReactNode {
   );
   /** 正在验证并发布的候选；对话框据此禁用确认并显示取消验证。 */
   const [publishingId, setPublishingId] = useState<string | undefined>(undefined);
+  const [openConfigError, setOpenConfigError] = useState<string | undefined>(undefined);
 
   const bridge = typeof window === 'undefined' ? undefined : window.lingyi;
   const [picker, setPicker] = useState<WindowPickerState>(INITIAL_WINDOW_PICKER);
@@ -507,27 +494,73 @@ export function App(): ReactNode {
     };
   }, [bridge]);
 
-  const openRuntimeConfig = useCallback((): void => {
-    setRuntimeConfigOpen(true);
-    setRuntimeConfig(undefined);
-    setRuntimeConfigLoadError(undefined);
-    setRuntimeConfigSaveError(undefined);
-    setRuntimeConfigSaved(undefined);
-    void refreshRuntimeConfig();
-  }, [refreshRuntimeConfig]);
+  const openSettings = useCallback(
+    (pane: SettingsPane): void => {
+      setSettingsPane(pane);
+      setRuntimeConfig(undefined);
+      setRuntimeConfigLoadError(undefined);
+      setRuntimeConfigSaveError(undefined);
+      setRuntimeConfigSaved(undefined);
+      setOpenConfigError(undefined);
+      void refreshRuntimeConfig();
+    },
+    [refreshRuntimeConfig],
+  );
 
-  const closeRuntimeConfig = useCallback((): void => {
-    setRuntimeConfigOpen(false);
+  const closeSettings = useCallback((): void => {
+    setSettingsPane(undefined);
   }, []);
 
+  const changeDeveloperMode = useCallback((enabled: boolean): void => {
+    writeDeveloperMode(enabled);
+    setDeveloperMode(enabled);
+  }, []);
+
+  const choosePath = useCallback(
+    async (kind: 'file' | 'directory', title: string): Promise<string | undefined> => {
+      if (bridge === undefined) return undefined;
+      const chosen = await bridge.invoke('lingyi:path:choose', { kind, title });
+      if (!chosen.ok) {
+        dispatch({
+          kind: 'notice',
+          severity: 'error',
+          text: fill(T.notice.submitFailedWithCode, {
+            code: chosen.code,
+            message: chosen.message,
+          }),
+        });
+        return undefined;
+      }
+      return (chosen.data as WorkspaceChooseResponse).path;
+    },
+    [bridge, dispatch],
+  );
+
+  const openRuntimeConfigFile = useCallback((): void => {
+    if (bridge === undefined) return;
+    setOpenConfigError(undefined);
+    void (async () => {
+      const opened = await bridge.invoke('lingyi:runtime-config:open', {});
+      if (opened.ok) return;
+      setOpenConfigError(
+        fill(T.settingsSheet.general.openConfigFailed, {
+          message: errorText(opened.code) ?? opened.message,
+        }),
+      );
+    })();
+  }, [bridge]);
+
   const submitRuntimeConfig = useCallback(
-    (config: Record<string, unknown>): void => {
+    (config: Record<string, unknown>, apiKey?: string): void => {
       if (bridge === undefined) return;
       setRuntimeConfigBusy(true);
       setRuntimeConfigSaveError(undefined);
       setRuntimeConfigSaved(undefined);
       void (async () => {
-        const saved = await bridge.invoke('lingyi:runtime-config:save', { config });
+        const saved = await bridge.invoke('lingyi:runtime-config:save', {
+          config,
+          ...(apiKey === undefined ? {} : { apiKey }),
+        });
         if (!saved.ok) {
           if (saved.detail !== undefined) {
             setRuntimeConfigSaveError(
@@ -665,63 +698,6 @@ export function App(): ReactNode {
     })();
   }, [assetSheet.selectedAssetId, bridge, loadAssetVersions]);
 
-  const loadSettings = useCallback((): void => {
-    if (bridge === undefined) return;
-    setSettingsSheet({ ...INITIAL_SETTINGS_SHEET });
-    void (async () => {
-      const got = await bridge.invoke('lingyi:settings:get', {});
-      if (!got.ok) {
-        setSettingsSheet((previous) => ({
-          ...previous,
-          loadError: fill(T.settingsSheet.loadFailed, {
-            code: got.code,
-            message: got.message,
-          }),
-        }));
-        return;
-      }
-      setSettingsSheet((previous) => ({
-        ...previous,
-        load: got.data as SettingsView,
-        loadError: undefined,
-      }));
-    })();
-  }, [bridge]);
-
-  const saveSettings = useCallback(
-    (update: SettingsUpdate): void => {
-      if (bridge === undefined) return;
-      setSettingsSheet((previous) => ({
-        ...previous,
-        busy: true,
-        saveError: undefined,
-        saved: false,
-      }));
-      void (async () => {
-        const saved = await bridge.invoke('lingyi:settings:set', update);
-        if (!saved.ok) {
-          setSettingsSheet((previous) => ({
-            ...previous,
-            busy: false,
-            saveError: fill(T.settingsSheet.saveFailed, {
-              code: saved.code,
-              message: saved.message,
-            }),
-          }));
-          return;
-        }
-        setSettingsSheet((previous) => ({
-          ...previous,
-          busy: false,
-          load: saved.data as SettingsView,
-          saveError: undefined,
-          saved: true,
-        }));
-      })();
-    },
-    [bridge],
-  );
-
   const readLogFile = useCallback(
     (fileId: string): void => {
       if (bridge === undefined) return;
@@ -810,14 +786,13 @@ export function App(): ReactNode {
         return;
       }
       if (entry === 'settings') {
-        setSheet('settings');
-        loadSettings();
+        openSettings('general');
         return;
       }
       setSheet('logs');
       refreshLogs();
     },
-    [loadSettings, refreshAssets, refreshLogs],
+    [openSettings, refreshAssets, refreshLogs],
   );
 
   const markProbeBaseline = useCallback((): void => {
@@ -1115,20 +1090,8 @@ export function App(): ReactNode {
       publishCandidate: (candidateId) => dispatch({ kind: 'dialog', dialog: { kind: 'publish', candidateId } }),
       requestEditCandidate: (candidateId) =>
         dispatch({ kind: 'dialog', dialog: { kind: 'edit', candidateId } }),
-      rejectCandidate: (candidateId) => {
-        if (bridge === undefined) return;
-        void (async () => {
-          const rejected = await bridge.invoke('lingyi:candidate:reject', {
-            candidateId,
-            reason: '用户拒绝',
-          });
-          if (!rejected.ok) {
-            dispatch({ kind: 'notice', severity: 'error', text: rejected.message });
-            return;
-          }
-          dispatch({ kind: 'rejected', candidateId, reason: '用户拒绝' });
-        })();
-      },
+      rejectCandidate: (candidateId) =>
+        dispatch({ kind: 'dialog', dialog: { kind: 'reject', candidateId } }),
       respondAuthorization: (authId, decision) => {
         const card = authorizationCardOf(state, authId);
         if (card === undefined) return;
@@ -1465,8 +1428,6 @@ export function App(): ReactNode {
       }
       if (intent.kind === 'escape') {
         dispatch({ kind: 'dialog', dialog: undefined });
-        setScheduleOpen(false);
-        setRuntimeConfigOpen(false);
         closeSheet();
         setPicker((previous) =>
           previous.open ? { ...previous, open: false, probing: false } : previous,
@@ -1570,17 +1531,12 @@ export function App(): ReactNode {
           )}
           <Button
             variant="quiet"
-            onClick={openRuntimeConfig}
+            onClick={() => openSettings('runtime')}
             title={T.runtimeConfig.entry}
             ariaLabel={T.runtimeConfig.entry}
           >
             {T.runtimeConfig.entry}
           </Button>
-          <Tooltip content={T.titlebar.more}>
-            <Button variant="quiet" ariaLabel={T.titlebar.more}>
-              ⋯
-            </Button>
-          </Tooltip>
         </header>
 
         <Conversation
@@ -1595,7 +1551,7 @@ export function App(): ReactNode {
           mode={mode}
           streamNotice={state.streamNotice}
           runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
-          onOpenRuntimeConfig={openRuntimeConfig}
+          onOpenRuntimeConfig={() => openSettings('runtime')}
         />
 
         <RecordingBar
@@ -1680,10 +1636,10 @@ export function App(): ReactNode {
         }}
         onManageSchedules={() => {
           setScheduleError(undefined);
-          setScheduleOpen(true);
+          openSettings('schedule');
         }}
         runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
-        onOpenRuntimeConfig={openRuntimeConfig}
+        onOpenRuntimeConfig={() => openSettings('runtime')}
       />
 
       {picker.open ? (
@@ -1819,6 +1775,30 @@ export function App(): ReactNode {
         />
       ) : null}
 
+      {dialog?.kind === 'reject' ? (
+        <RejectDialog
+          candidateId={dialog.candidateId}
+          onCancel={() => dispatch({ kind: 'dialog', dialog: undefined })}
+          onConfirm={() => {
+            const candidateId = dialog.candidateId;
+            dispatch({ kind: 'dialog', dialog: undefined });
+            if (bridge === undefined) return;
+            void (async () => {
+              const reason = T.candidateCard.rejectReason;
+              const rejected = await bridge.invoke('lingyi:candidate:reject', {
+                candidateId,
+                reason,
+              });
+              if (!rejected.ok) {
+                dispatch({ kind: 'notice', severity: 'error', text: rejected.message });
+                return;
+              }
+              dispatch({ kind: 'rejected', candidateId, reason });
+            })();
+          }}
+        />
+      ) : null}
+
       {dialog?.kind === 'interrupt' && run?.currentStep !== undefined ? (
         <InterruptDialog
           stepId={run.currentStep.stepId}
@@ -1854,19 +1834,6 @@ export function App(): ReactNode {
         />
       ) : null}
 
-      {sheet === 'settings' ? (
-        <SettingsSheet
-          load={settingsSheet.load}
-          loadError={settingsSheet.loadError}
-          busy={settingsSheet.busy}
-          saveError={settingsSheet.saveError}
-          saved={settingsSheet.saved}
-          onReload={loadSettings}
-          onSave={saveSettings}
-          onClose={closeSheet}
-        />
-      ) : null}
-
       {sheet === 'logs' ? (
         <LogsSheet
           status={logsSheet.status}
@@ -1885,33 +1852,33 @@ export function App(): ReactNode {
         />
       ) : null}
 
-      {runtimeConfigOpen ? (
-        <RuntimeConfigDialog
-          load={runtimeConfig}
-          loadError={runtimeConfigLoadError}
-          busy={runtimeConfigBusy}
-          saveError={runtimeConfigSaveError}
-          saved={runtimeConfigSaved}
-          onReload={() => {
+      {settingsPane === undefined ? null : (
+        <SettingsPanel
+          initialPane={settingsPane}
+          runtime={runtimeConfig}
+          runtimeLoadError={runtimeConfigLoadError}
+          runtimeBusy={runtimeConfigBusy}
+          runtimeSaveError={runtimeConfigSaveError}
+          runtimeSaved={runtimeConfigSaved}
+          openConfigError={openConfigError}
+          developerMode={developerMode}
+          onDeveloperModeChange={changeDeveloperMode}
+          onReloadRuntime={() => {
             setRuntimeConfigSaveError(undefined);
             setRuntimeConfigSaved(undefined);
             void refreshRuntimeConfig();
           }}
-          onClose={closeRuntimeConfig}
-          onSave={submitRuntimeConfig}
-        />
-      ) : null}
-
-      {scheduleOpen ? (
-        <ScheduleDialog
+          onSaveRuntime={submitRuntimeConfig}
+          onOpenConfigFile={openRuntimeConfigFile}
+          onChoosePath={choosePath}
           schedules={snapshot.schedules}
-          busy={scheduleBusy}
-          error={scheduleError}
-          onCreate={createSchedule}
-          onCancel={cancelSchedule}
-          onClose={() => setScheduleOpen(false)}
+          scheduleBusy={scheduleBusy}
+          scheduleError={scheduleError}
+          onCreateSchedule={createSchedule}
+          onCancelSchedule={cancelSchedule}
+          onClose={closeSettings}
         />
-      ) : null}
+      )}
     </div>
   );
 }

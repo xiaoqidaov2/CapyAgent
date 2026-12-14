@@ -147,6 +147,35 @@ export function InterruptDialog(props: InterruptDialogProps): ReactNode {
   );
 }
 
+export type RejectDialogProps = {
+  readonly candidateId: string;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+};
+
+export function RejectDialog(props: RejectDialogProps): ReactNode {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onCancel();
+      }}
+    >
+      <DialogContent role="alertdialog" data-dialog="reject">
+        <DialogTitle>{T.candidateCard.rejectTitle}</DialogTitle>
+        <DialogDescription>{T.candidateCard.rejectBody}</DialogDescription>
+        <code>{props.candidateId}</code>
+        <div className="button-row" style={{ justifyContent: 'flex-end' }}>
+          <Button onClick={props.onCancel}>{T.candidateCard.rejectKeep}</Button>
+          <Button variant="danger" onClick={props.onConfirm}>
+            {T.candidateCard.rejectConfirm}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** 只接受 JSON Patch 数组；渲染层先做形状检查，路径白名单由审查库判定。 */
 function parseEdits(text: string): readonly JsonPatchOp[] | undefined {
   let raw: unknown;

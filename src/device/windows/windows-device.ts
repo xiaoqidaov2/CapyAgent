@@ -3,7 +3,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { release as osRelease } from 'node:os';
 import { dirname, join } from 'node:path';
-import { deflateSync, inflateSync } from 'node:zlib';
 import type {
   BindingIdentity,
   CancelReason,
@@ -42,7 +41,9 @@ import {
 } from '../../contracts/device.js';
 import type { ErrorCode } from '../../contracts/errors.js';
 import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { rememberFrameDigest } from '../../contracts/frame-hash.js';
 import type { WindowMode } from '../../contracts/game.js';
+import { type DecodedPng, decodePng as decodeStrictPng, encodeRgbPng } from '../../shared/png.js';
 import { hashProbeCacheKey } from '../mock/mock-device.js';
 import { recoverProbeTarget } from '../probe-recovery.js';
 import { captureStableFrame } from '../stable-frame.js';
@@ -385,160 +386,18 @@ export class MaaBindingLayer implements Win32BindingLayer {
 
 /* --------------------------------------------------------------------- png */
 
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
-export type DecodedPng = {
-  width: number;
-  height: number;
-  /** 每像素字节数：3（RGB）或 4（RGBA）。 */
-  channels: 3 | 4;
-  /** 未滤波的原始行数据，逐行连续。 */
-  pixels: Uint8Array;
-};
-
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n += 1) {
-    let c = n;
-    for (let k = 0; k < 8; k += 1) c = (c & 1) === 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) crc = (CRC_TABLE[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
-}
+export type { DecodedPng } from '../../shared/png.js';
 
 /**
- * 解码 Maa 原样透传的 PNG：仅支持位深 8、颜色类型 2/6、非隔行。
- * 这是绑定层实际输出（G0 实测 colorType 2），其余形状返回 null 而不是猜。
+ * 设备层兼容入口：解不开返回 null（黑帧探测/采样按「不判断」处理）。
+ * 解析逻辑在 shared/png.ts，与核心断言共用同一份实现。
  */
 export function decodePng(bytes: Uint8Array): DecodedPng | null {
-  if (bytes.length < 8 || !PNG_SIGNATURE.equals(Buffer.from(bytes.subarray(0, 8)))) return null;
-
-  let offset = 8;
-  let width = 0;
-  let height = 0;
-  let channels: 3 | 4 = 3;
-  let sawHeader = false;
-  const idat: Buffer[] = [];
-
-  while (offset + 8 <= bytes.length) {
-    const length = Buffer.from(bytes.subarray(offset, offset + 4)).readUInt32BE(0);
-    const type = Buffer.from(bytes.subarray(offset + 4, offset + 8)).toString('latin1');
-    const start = offset + 8;
-    const end = start + length;
-    if (end + 4 > bytes.length) return null;
-    const data = Buffer.from(bytes.subarray(start, end));
-
-    if (type === 'IHDR') {
-      if (length !== 13) return null;
-      width = data.readUInt32BE(0);
-      height = data.readUInt32BE(4);
-      const depth = data[8];
-      const colorType = data[9];
-      const interlace = data[12];
-      if (depth !== 8 || interlace !== 0) return null;
-      if (colorType === 2) channels = 3;
-      else if (colorType === 6) channels = 4;
-      else return null;
-      sawHeader = true;
-    } else if (type === 'IDAT') {
-      idat.push(data);
-    } else if (type === 'IEND') {
-      break;
-    }
-    offset = end + 4;
-  }
-
-  if (!sawHeader || idat.length === 0 || width === 0 || height === 0) return null;
-
-  let raw: Buffer;
   try {
-    raw = inflateSync(Buffer.concat(idat));
+    return decodeStrictPng(bytes);
   } catch {
     return null;
   }
-
-  const stride = width * channels;
-  if (raw.length < (stride + 1) * height) return null;
-
-  const pixels = new Uint8Array(stride * height);
-  for (let y = 0; y < height; y += 1) {
-    const filter = raw[y * (stride + 1)] ?? 0;
-    const source = y * (stride + 1) + 1;
-    const target = y * stride;
-    const previous = target - stride;
-    for (let x = 0; x < stride; x += 1) {
-      const value = raw[source + x] ?? 0;
-      const left = x >= channels ? (pixels[target + x - channels] ?? 0) : 0;
-      const up = y > 0 ? (pixels[previous + x] ?? 0) : 0;
-      const upLeft = y > 0 && x >= channels ? (pixels[previous + x - channels] ?? 0) : 0;
-      let predicted: number;
-      switch (filter) {
-        case 0:
-          predicted = 0;
-          break;
-        case 1:
-          predicted = left;
-          break;
-        case 2:
-          predicted = up;
-          break;
-        case 3:
-          predicted = (left + up) >> 1;
-          break;
-        case 4: {
-          const p = left + up - upLeft;
-          const pa = Math.abs(p - left);
-          const pb = Math.abs(p - up);
-          const pc = Math.abs(p - upLeft);
-          predicted = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
-          break;
-        }
-        default:
-          return null;
-      }
-      pixels[target + x] = (value + predicted) & 0xff;
-    }
-  }
-
-  return { width, height, channels, pixels };
-}
-
-/** 编码 8 位 RGB PNG；裁剪后回传需要重新编码（§6.3 ROI）。 */
-function encodeRgbPng(width: number, height: number, pixels: Uint8Array): Buffer {
-  const stride = width * 3;
-  const raw = Buffer.alloc((stride + 1) * height);
-  for (let y = 0; y < height; y += 1) {
-    raw[y * (stride + 1)] = 0;
-    Buffer.from(pixels.subarray(y * stride, (y + 1) * stride)).copy(raw, y * (stride + 1) + 1);
-  }
-
-  const chunk = (type: string, data: Buffer): Buffer => {
-    const typeBytes = Buffer.from(type, 'latin1');
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(data.length, 0);
-    const checksum = Buffer.alloc(4);
-    checksum.writeUInt32BE(crc32(Buffer.concat([typeBytes, data])), 0);
-    return Buffer.concat([length, typeBytes, data, checksum]);
-  };
-
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 2;
-
-  return Buffer.concat([
-    PNG_SIGNATURE,
-    chunk('IHDR', ihdr),
-    chunk('IDAT', deflateSync(raw)),
-    chunk('IEND', Buffer.alloc(0)),
-  ]);
 }
 
 function cropRgb(
@@ -1272,6 +1131,8 @@ export class WindowsDevice implements DevicePort {
     // 坐标基准永远是完整截图空间，ROI 只裁剪返回帧（§6.9A）。
     this.lastFrame = { width: decoded.width, height: decoded.height };
 
+    const contentHash = createHash('sha256').update(bytes).digest('hex');
+    rememberFrameDigest(bytes, contentHash);
     const frame = frameSchema.parse({
       data: bytes,
       mime: 'image/png',
@@ -1281,7 +1142,7 @@ export class WindowsDevice implements DevicePort {
       mode,
       capturedAt: this.nowIso(),
       captureMs,
-      contentHash: createHash('sha256').update(bytes).digest('hex'),
+      contentHash,
     });
     return frame;
   }

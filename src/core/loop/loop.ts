@@ -7,7 +7,7 @@ import type {
   InputOptions,
   WindowState,
 } from '../../contracts/device.js';
-import { ERROR, type ErrorCode, LingyiError } from '../../contracts/errors.js';
+import { ERROR, type ErrorCode, LingyiError, messageOf } from '../../contracts/errors.js';
 import type { FileReadResult, HostAction, HostPolicy, HostPort } from '../../contracts/host.js';
 import { HOST_ACTION_KINDS } from '../../contracts/host.js';
 import type {
@@ -266,10 +266,6 @@ function abortError(): Error {
 
 function isAbort(error: unknown, signal: AbortSignal): boolean {
   return signal.aborted || (error instanceof Error && error.name === 'AbortError');
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function codeOf(error: unknown): ErrorCode | undefined {

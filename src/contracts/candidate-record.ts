@@ -101,6 +101,7 @@ export const candidateAuditActionSchema = z.enum([
   'edited',
   'validated',
   'approved',
+  'validated',
   'rejected',
   'published',
   'blocked',

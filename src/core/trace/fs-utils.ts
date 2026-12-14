@@ -14,12 +14,16 @@ export function isErrnoCode(error: unknown, code: string): boolean {
  * partially written target. The temp name starts with the target basename so
  * leftover `.tmp-*` files are attributable and safe to sweep on startup.
  */
-export async function writeFileAtomic(target: string, data: string | Uint8Array): Promise<void> {
+export async function writeFileAtomic(
+  target: string,
+  data: string | Uint8Array,
+  mode?: number,
+): Promise<void> {
   const directory = path.dirname(target);
   const temp = path.join(directory, `${path.basename(target)}.tmp-${randomUUID()}`);
   try {
     await mkdir(directory, { recursive: true });
-    const handle = await open(temp, 'w');
+    const handle = await open(temp, 'w', mode);
     try {
       await handle.writeFile(data);
       await handle.sync();

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron';
 import type { MaaFrameworkVersion } from '../contracts/device.js';
-import { LingyiError } from '../contracts/errors.js';
+import { ERROR, LingyiError } from '../contracts/errors.js';
 import type { RunEventBatch } from '../contracts/ipc.js';
 import { WindowsDevice } from '../device/windows/windows-device.js';
 import { createModelRuntime, loadOpenAICompletions, PI_AI_VERSION } from '../model/runtime.js';
@@ -149,19 +149,39 @@ export type AttachRouterOptions = {
 
 /** Folder picker for work mode; parented to the focused window when one exists. */
 async function chooseWorkspaceFromDialog(): Promise<string | undefined> {
+  return choosePathFromDialog('directory', '选择工作区', true);
+}
+
+/** File/directory picker for runtime config paths; the renderer supplies the title. */
+async function choosePathFromDialog(
+  kind: 'file' | 'directory',
+  title: string,
+  createDirectory = false,
+): Promise<string | undefined> {
   const focused = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  const options: Electron.OpenDialogOptions = {
+    title,
+    properties:
+      kind === 'directory'
+        ? createDirectory
+          ? ['openDirectory', 'createDirectory']
+          : ['openDirectory']
+        : ['openFile'],
+  };
   const result =
     focused === undefined
-      ? await dialog.showOpenDialog({
-          title: '选择工作区',
-          properties: ['openDirectory', 'createDirectory'],
-        })
-      : await dialog.showOpenDialog(focused, {
-          title: '选择工作区',
-          properties: ['openDirectory', 'createDirectory'],
-        });
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(focused, options);
   const picked = result.filePaths[0];
   return result.canceled || picked === undefined ? undefined : picked;
+}
+
+/** Opens gui-runtime.json with the OS association; surfaces the shell error. */
+async function openRuntimeConfigFile(file: string): Promise<void> {
+  const error = await shell.openPath(file);
+  if (error.length > 0) {
+    throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, `无法打开配置文件：${error}`);
+  }
 }
 
 export function attachRouter(win: BrowserWindow, options: AttachRouterOptions = {}): void {
@@ -172,6 +192,8 @@ export function attachRouter(win: BrowserWindow, options: AttachRouterOptions = 
       sink: windowSink(win),
       dataRoot: options.dataRoot ?? defaultDataRoot(),
       chooseWorkspace: chooseWorkspaceFromDialog,
+      choosePath: choosePathFromDialog,
+      openPath: openRuntimeConfigFile,
     });
   createRouter({
     service,
@@ -215,6 +237,8 @@ function main(): void {
       sink: broadcastSink(),
       dataRoot,
       chooseWorkspace: chooseWorkspaceFromDialog,
+      choosePath: choosePathFromDialog,
+      openPath: openRuntimeConfigFile,
     });
     if (service instanceof RealGuiService) {
       // 调度轮询只在真实服务里跑；`--demo` 没有写入口，也不需要后台定时器。

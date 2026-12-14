@@ -29,4 +29,3 @@ jobs:
       - run: npm run check:faults
       - run: npm test
       - run: npm run accept:compile
-      - run: npm run accept:repair

@@ -14,11 +14,17 @@ export function createGuiService(options: {
   dataRoot: string;
   /** Native folder picker; only the real service uses it. */
   chooseWorkspace?: () => Promise<string | undefined>;
+  /** Native file/directory picker for runtime config fields. */
+  choosePath?: (kind: 'file' | 'directory', title: string) => Promise<string | undefined>;
+  /** Open the runtime config in the OS default editor. */
+  openPath?: (file: string) => Promise<void>;
 }): GuiService {
   if (options.demo) return new DemoGuiService(options.sink);
   return new RealGuiService({
     sink: options.sink,
     dataRoot: options.dataRoot,
     ...(options.chooseWorkspace === undefined ? {} : { chooseWorkspace: options.chooseWorkspace }),
+    ...(options.choosePath === undefined ? {} : { choosePath: options.choosePath }),
+    ...(options.openPath === undefined ? {} : { openPath: options.openPath }),
   });
 }

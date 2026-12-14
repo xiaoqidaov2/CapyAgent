@@ -1,11 +1,8 @@
 import { ERROR } from '../../contracts/errors.js';
 import {
-  type EventChannelName,
-  INVOKE_CHANNELS,
   type InvokeChannelName,
   type InvokeRequestOf,
   type InvokeResponseOf,
-  IPC_EVENT_CHANNELS,
   IPC_INVOKE_CHANNELS,
   type IpcFailure,
   ipcRequestSchema,
@@ -86,27 +83,3 @@ export function validateInvokeResponse<C extends InvokeChannelName>(
   }
   return { ok: true, data: envelope.data.data as InvokeResponseOf<C> };
 }
-
-/** 事件通道：只允许白名单内的两个事件，载荷由契约 schema 决定。 */
-export function validateEventPayload<C extends EventChannelName>(
-  channel: C,
-  payload: unknown,
-): { ok: true; payload: unknown } | IpcFailure {
-  if (!Object.hasOwn(IPC_EVENT_CHANNELS, channel)) {
-    return { ok: false, code: ERROR.IPC_CHANNEL_UNKNOWN, message: `未知事件通道：${channel}` };
-  }
-  const parsed = IPC_EVENT_CHANNELS[channel].safeParse(payload);
-  if (!parsed.success) {
-    return {
-      ok: false,
-      code: ERROR.IPC_PAYLOAD_INVALID,
-      message: `${channel} 的事件载荷不合法`,
-      issues: issuesOf(parsed.error),
-    };
-  }
-  return { ok: true, payload: parsed.data };
-}
-
-/** 事件通道名清单，供主进程注册推送前自检。 */
-export const EVENT_CHANNEL_NAMES = Object.keys(IPC_EVENT_CHANNELS) as EventChannelName[];
-export const INVOKE_CHANNEL_NAMES = INVOKE_CHANNELS;

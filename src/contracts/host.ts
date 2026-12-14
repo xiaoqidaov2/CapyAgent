@@ -32,6 +32,8 @@ export const CLIPBOARD_WRITE_LIMIT = 64 * 1024;
 export const PATCH_MAX_BYTES = 1024 * 1024;
 /** 搜索单条结果的最大字符数。 */
 export const SEARCH_MATCH_MAX_CHARS = 300;
+/** 搜索正则的最大长度；超长模式直接拒绝，避免模型塞入病态表达式。 */
+export const SEARCH_PATTERN_MAX_CHARS = 512;
 /** 搜索默认与最大结果条数。 */
 export const SEARCH_DEFAULT_MAX_RESULTS = 100;
 export const SEARCH_MAX_RESULTS = 1000;
@@ -170,7 +172,7 @@ export const searchFilesActionSchema = z.strictObject({
   ...hostActionTail,
   path: z.string().min(1),
   glob: z.string().min(1).optional(),
-  pattern: z.string().min(1).optional(),
+  pattern: z.string().min(1).max(SEARCH_PATTERN_MAX_CHARS).optional(),
   maxResults: z.number().int().positive().optional(),
 });
 

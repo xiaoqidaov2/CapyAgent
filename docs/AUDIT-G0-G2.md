@@ -4,6 +4,8 @@
 
 > **2026-12-09 更新（Issue #26）**：本地资产库（`src/core/store/asset-store.ts`）、单文件包导入导出（`package-io.ts`）与 CLI 七个命令（`src/cli/index.ts`）已落地，F-08/F-09/F-10 有测试并登记进故障矩阵。`run` 命令的真实装配仍依赖 #25 组合根，其余结论不变。下文保留审计当时的原貌。
 >
+> **2026-12-13 补注**：`src/core/scheduler/`、`src/core/store/` 与定时任务链路均已存在并接线；修复/自进化链（`src/core/repair`、`src/core/evolve`、`accept:repair`）已删除。下文“不存在/无代码”的结论只代表审计当时，不代表当前状态。
+>
 > **2026-12-09 更新（Issue #27）**：GUI 默认走 `RealGuiService`（`--demo` 才用 `DemoGuiService`），`goal:submit` 驱动与 CLI 同一条 `runComposition`，事件经 `RunEventBroker` 编号/合批/重放；打包产物已含 MaaFramework.dll 与 pi-ai，`--smoke` 实测 Maa 5.14.2 / pi-ai 1.8.0（G0-6 由 blocked 改为 passed）。仍未闭环：识别引擎是显式 `none`（OCR/模板/元素断言不可用）；录制/复跑模式未接组合根；`run:correct`/`pause`/`resume`/`interruptStep` 返回「未接线」；Candidate 只有 `workflow.json`、没有记录存储，审查/编辑/拒绝不可用；调度器未接 GUI；运行中 `run:snapshot` 因 `RunReport` 只有结束态字段而无法满足契约；授权事件当前由 GUI 授权门先发、循环重复的那条按 `authId` 丢弃。
 
 > **2026-12-10 更新（G1/G2 假能力清零）**：以下各项已由代码与真机证据闭环，不再是「未接线」或「恒 miss」。

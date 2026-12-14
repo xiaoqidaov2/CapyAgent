@@ -92,10 +92,3 @@ export function loadModelConfig(overrides: Partial<ModelConfig> = {}): ModelConf
     imageInput: overrides.imageInput ?? true,
   };
 }
-
-/** 配置是否齐全（不读密钥，只判断是否存在）。 */
-export function hasModelCredentials(): boolean {
-  const key = firstEnv(['LINGYI_API_KEY', 'DEEPSEEK_API_KEY']);
-  if (key !== undefined && key.length > 0) return true;
-  return readKeyFile() !== undefined;
-}

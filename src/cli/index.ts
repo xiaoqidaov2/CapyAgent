@@ -234,7 +234,7 @@ async function commandCompile(
 ): Promise<number> {
   const tracePath = requireFlag(flags, 'trace');
   const out = requireFlag(flags, 'out');
-  const version = optionalFlag(flags, 'version') ?? '0.1.1';
+  const version = optionalFlag(flags, 'version') ?? '0.1.0';
   const name = optionalFlag(flags, 'name') ?? out;
   const progressFields = (optionalFlag(flags, 'progress-fields') ?? '')
     .split(',')

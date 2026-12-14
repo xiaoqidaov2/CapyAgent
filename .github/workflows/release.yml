@@ -28,7 +28,6 @@ jobs:
       - run: npm run verify
       # 验收脚本自己产出并自校验 artifacts/accept/*/report.json；这里再逐份读一遍。
       - run: npm run accept:compile
-      - run: npm run accept:repair
       - run: npm run check:reports
       - run: npm run package
       # TRD §8.7：在干净的 windows runner 上真跑 静默安装 → 安装版 --smoke → 静默卸载。

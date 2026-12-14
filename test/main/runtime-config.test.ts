@@ -238,18 +238,25 @@ test('save：写盘失败不留半文件，目标保持原状', async () => {
   }
 });
 
-test('budget：work 读工作配置、rerun 用复跑默认，输入区不套窗口默认值', async () => {
+test('budget：work 读工作配置、rerun 用复跑默认，窗口配置损坏不退回默认值', async () => {
   const dataRoot = await tempRoot();
   try {
-    // 只带 budget 的文件对 work 合法、对窗口运行缺必填字段；真实机器上正是这种
-    // 配置让输入区退回 12 步，而 work 运行按文件里的 16 步执行。
+    // 只带 budget 的文件对 work 合法、对窗口运行缺必填字段。输入区没有模式，
+    // 需要窗口配置；损坏时显式报错，不能悄悄退回 12 步掩盖配置问题。
     await writeFile(
       path.join(dataRoot, RUNTIME_CONFIG_FILE),
       JSON.stringify({ budget: { maxSteps: 16, maxDurationMs: 600_000, maxTokens: 200_000 } }),
       'utf8',
     );
     const service = new RealGuiService({ sink: sink(), dataRoot });
-    assert.equal((await service.getBudget({})).policy.maxSteps, 12);
+    await assert.rejects(
+      () => service.getBudget({}),
+      (error: unknown) => {
+        assert.ok(error instanceof LingyiError);
+        assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
+        return true;
+      },
+    );
     assert.equal((await service.getBudget({ mode: 'work' })).policy.maxSteps, 16);
     assert.deepEqual((await service.getBudget({ mode: 'rerun' })).policy, DEFAULT_RERUN_BUDGET);
     await service.dispose();

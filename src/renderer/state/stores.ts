@@ -46,34 +46,6 @@ export const SEVEN_PHASES = [
 
 export type SevenPhase = (typeof SEVEN_PHASES)[number];
 
-/**
- * 七步进度条下标。子状态（Paused / AwaitingAuthorization / CorrectionPending /
- * PendingSideEffectConfirmation）不推进进度条，保留最后一次主阶段的位置；`Idle` 为 -1。
- */
-export function phaseBarIndex(phase: RunState): number | undefined {
-  switch (phase) {
-    case 'Idle':
-      return -1;
-    case 'Probing':
-    case 'Observing':
-    case 'Deciding':
-    case 'Guarding':
-    case 'Acting':
-    case 'Verifying':
-    case 'Done':
-      return SEVEN_PHASES.indexOf(phase);
-    case 'Failed':
-    case 'Aborted':
-    case 'BudgetExhausted':
-      return SEVEN_PHASES.length - 1;
-    case 'Paused':
-    case 'AwaitingAuthorization':
-    case 'CorrectionPending':
-    case 'PendingSideEffectConfirmation':
-      return undefined;
-  }
-}
-
 export type CurrentStepView = {
   stepId: string;
   actionKind: AgentAction['kind'] | undefined;
@@ -677,13 +649,6 @@ export function upsertCandidateCard(
   return { ...state, cards: { ...state.cards, [merged.candidateId]: merged } };
 }
 
-export function setOpenCandidate(
-  state: CandidateStoreState,
-  candidateId: string | undefined,
-): CandidateStoreState {
-  return { ...state, openCandidateId: candidateId };
-}
-
 /**
  * 卡片内编辑生成新 Candidate（TRD §7.5.2）：旧卡保留并指向新 ID，新卡随后由
  * `candidate:get` 填充。未知来源 ID 不臆造卡片。
@@ -782,38 +747,6 @@ export function applyAuthReceipt(
   };
 }
 
-/** 运行结束、版本变化或动作摘要不匹配 → 卡片只读并注明「授权已失效」。 */
-export function invalidateAuthorizationCards(
-  state: RunViewState,
-  reason: AuthorizationInvalidReason,
-): RunViewState {
-  let changed = false;
-  const cards: Record<string, AuthorizationCardView> = { ...state.authorizationCards };
-  for (const [authId, card] of Object.entries(state.authorizationCards)) {
-    if (card.status !== 'pending') continue;
-    cards[authId] = { ...card, status: 'invalid', invalidReason: reason };
-    changed = true;
-  }
-  if (!changed) return state;
-  return {
-    ...state,
-    authorizationCards: cards,
-    pendingAuthIds: state.pendingAuthIds.filter((id) => cards[id]?.status === 'pending'),
-  };
-}
-
-/** 授权卡与提交的决策必须同源（runId/stepId 与动作摘要）。 */
-export function matchesAuthorizationCard(
-  card: AuthorizationCardView,
-  decision: { scope: { runId: string; stepId: string } },
-): boolean {
-  return (
-    card.status === 'pending' &&
-    card.runId === decision.scope.runId &&
-    card.stepId === decision.scope.stepId
-  );
-}
-
 /* -------------------------------------------------- capability store reducers */
 
 export function applyCapabilityEvent(
@@ -846,42 +779,4 @@ export function applyCapabilityEvent(
       return exhaustive;
     }
   }
-}
-
-export function setCapabilitySnapshot(
-  state: CapabilityStoreState,
-  snapshot: CapabilitySnapshot,
-): CapabilityStoreState {
-  return { ...state, snapshot };
-}
-
-/* ------------------------------------------------------------- ui reducers */
-
-export function setLeftWidth(state: UiStoreState, width: number): UiStoreState {
-  const clamped = Math.min(LEFT_RAIL_MAX_WIDTH, Math.max(LEFT_RAIL_MIN_WIDTH, Math.round(width)));
-  return { ...state, leftWidth: clamped };
-}
-
-export function setRightCollapsed(state: UiStoreState, collapsed: boolean): UiStoreState {
-  return { ...state, rightCollapsed: collapsed };
-}
-
-export function setOpenSheet(state: UiStoreState, sheet: UiSheet | undefined): UiStoreState {
-  return { ...state, openSheet: sheet };
-}
-
-export function toggleSection(state: UiStoreState, sectionId: string): UiStoreState {
-  const current = state.collapsedSections[sectionId] ?? false;
-  return { ...state, collapsedSections: { ...state.collapsedSections, [sectionId]: !current } };
-}
-
-export function pushToast(state: UiStoreState, toast: UiToast): UiStoreState {
-  if (state.toasts.some((existing) => existing.toastId === toast.toastId)) return state;
-  return { ...state, toasts: [...state.toasts, toast] };
-}
-
-export function dismissToast(state: UiStoreState, toastId: string): UiStoreState {
-  const toasts = state.toasts.filter((toast) => toast.toastId !== toastId);
-  if (toasts.length === state.toasts.length) return state;
-  return { ...state, toasts };
 }

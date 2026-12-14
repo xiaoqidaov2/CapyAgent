@@ -34,6 +34,9 @@ export type GuiService = {
   chooseWorkspace(
     payload: InvokeRequestOf<'lingyi:workspace:choose'>,
   ): Awaitable<InvokeResponseOf<'lingyi:workspace:choose'>>;
+  choosePath(
+    payload: InvokeRequestOf<'lingyi:path:choose'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:path:choose'>>;
   startRecording(
     payload: InvokeRequestOf<'lingyi:record:start'>,
   ): Awaitable<InvokeResponseOf<'lingyi:record:start'>>;
@@ -107,6 +110,9 @@ export type GuiService = {
   saveRuntimeConfig(
     payload: InvokeRequestOf<'lingyi:runtime-config:save'>,
   ): Awaitable<InvokeResponseOf<'lingyi:runtime-config:save'>>;
+  openRuntimeConfig(
+    payload: InvokeRequestOf<'lingyi:runtime-config:open'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:runtime-config:open'>>;
   listAssets(
     payload: InvokeRequestOf<'lingyi:asset:list'>,
   ): Awaitable<InvokeResponseOf<'lingyi:asset:list'>>;
@@ -143,6 +149,7 @@ export const CHANNEL_METHOD: Readonly<Record<InvokeChannelName, keyof GuiService
   'lingyi:goal:submit': 'submitGoal',
   'lingyi:workspace:check': 'checkWorkspace',
   'lingyi:workspace:choose': 'chooseWorkspace',
+  'lingyi:path:choose': 'choosePath',
   'lingyi:record:start': 'startRecording',
   'lingyi:record:stop': 'stopRecording',
   'lingyi:record:status': 'recordingStatus',
@@ -172,6 +179,7 @@ export const CHANNEL_METHOD: Readonly<Record<InvokeChannelName, keyof GuiService
   'lingyi:activity:today': 'todayActivity',
   'lingyi:runtime-config:get': 'getRuntimeConfig',
   'lingyi:runtime-config:save': 'saveRuntimeConfig',
+  'lingyi:runtime-config:open': 'openRuntimeConfig',
   'lingyi:asset:list': 'listAssets',
   'lingyi:asset:get': 'getAsset',
   'lingyi:asset:versions': 'assetVersions',

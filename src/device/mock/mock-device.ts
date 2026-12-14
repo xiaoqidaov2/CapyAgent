@@ -40,6 +40,7 @@ import {
 } from '../../contracts/device.js';
 import type { ErrorCode } from '../../contracts/errors.js';
 import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { rememberFrameDigest } from '../../contracts/frame-hash.js';
 import type { ProbeTarget, WindowMode } from '../../contracts/game.js';
 import type { AssertionResult } from '../../contracts/workflow.js';
 import { recoverProbeTarget } from '../probe-recovery.js';
@@ -556,6 +557,8 @@ export class MockDevice implements DevicePort {
         ? regionToPixels(opts.region, full)
         : { x: 0, y: 0, width: full.width, height: full.height };
       const data = solidPng(box.width, box.height, this.nextFrameRgb());
+      const contentHash = sha256(data);
+      rememberFrameDigest(data, contentHash);
       const frame = frameSchema.parse({
         data,
         mime: 'image/png',
@@ -565,7 +568,7 @@ export class MockDevice implements DevicePort {
         mode: opts.mode ?? this.frame.mode,
         capturedAt: this.nowIso(),
         captureMs: Math.max(0, this.clock() - started),
-        contentHash: sha256(data),
+        contentHash,
       });
       this.lastCapture = { width: full.width, height: full.height };
       this.lastFrameHash = frame.contentHash;

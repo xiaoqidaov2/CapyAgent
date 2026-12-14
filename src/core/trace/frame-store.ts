@@ -4,6 +4,7 @@ import path from 'node:path';
 import { type FrameRef, frameRefSchema } from '../../contracts/common.js';
 import { type Frame, frameSchema } from '../../contracts/device.js';
 import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { cachedFrameDigest } from '../../contracts/frame-hash.js';
 import type { FrameStore } from '../loop/ports.js';
 import { isErrnoCode, writeFileAtomic } from './fs-utils.js';
 
@@ -33,7 +34,8 @@ export class FileFrameStore implements FrameStore {
       );
     }
     const value = parsed.data;
-    const digest = createHash('sha256').update(value.data).digest('hex');
+    const digest =
+      cachedFrameDigest(value.data) ?? createHash('sha256').update(value.data).digest('hex');
     if (digest !== value.contentHash) {
       throw new LingyiError(
         ERROR.STORE_CHECKSUM_MISMATCH,

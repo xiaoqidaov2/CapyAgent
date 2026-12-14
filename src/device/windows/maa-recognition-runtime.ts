@@ -3,7 +3,7 @@ import { access, readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { ERROR, LingyiError, messageOf } from '../../contracts/errors.js';
 import type { Recognizer } from '../../contracts/recognition.js';
 import { MAA_JOB_SUCCEEDED, toMaaImageBuffer } from './maa-recognition-mapping.js';
 import {
@@ -61,10 +61,6 @@ export type MaaRecognitionRuntime = {
 };
 
 const OCR_MODEL_FILES = ['det.onnx', 'rec.onnx', 'keys.txt'] as const;
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function isMissingPath(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';

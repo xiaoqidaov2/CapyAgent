@@ -198,10 +198,10 @@ Workflow，哈希或版本不符在受理前拒绝；执行走 `runWorkflowRepla
   版本」的 Workflow；创建时先跑 `findUnattendedViolation`，含 `dangerous` 或
   `unattendedAllowed=false` 的步骤直接拒绝（`AUTHORIZATION_REQUIRED` /
   `dangerous_step_unconfirmed`），不写文件。
-- 绑定 Workflow 的任务到点按 `rerun` 触发：goal 与断言来自该 Workflow，执行体是确定性
-  回放（`modelCalls=0`），预算缺省用 rerun 默认。重启加载时按 `workflowRef` 重新解析并恢复
-  步骤，`findUnattendedViolation` 对恢复后的步骤继续生效；解析失败保留原记录并显式报错，
-  不降级 explore。
+- **执行范围**：绑定 Workflow 的任务到点按 `mode=rerun` 触发：goal 与断言来自该 Workflow，
+  执行体是确定性回放（`modelCalls=0`），预算缺省用 rerun 默认。重启加载时按 `workflowRef`
+  重新解析并恢复步骤，`findUnattendedViolation` 对恢复后的步骤继续生效；解析失败保留原记录
+  并显式报错，不降级 explore。
 - 未绑定 Workflow 的任务仍按 `goalText` 走 explore。
 
 ## 证据帧协议（`lingyi-frame://`）

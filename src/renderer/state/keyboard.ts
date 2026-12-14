@@ -28,8 +28,3 @@ export function intentForComposerKey(input: KeyInput): KeyboardIntent {
   }
   return { kind: 'none' };
 }
-
-/** 原生按钮/链接在 Enter 与 Space 上都应激活；返回该键是否属于激活键。 */
-export function isActivationKey(key: string): boolean {
-  return key === 'Enter' || key === ' ' || key === 'Spacebar';
-}

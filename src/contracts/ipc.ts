@@ -25,7 +25,6 @@ import {
   pendingSideEffectSchema,
   runEventSchema,
   runReportSchema,
-  runStateSchema,
 } from './run.js';
 import { workflowRefSchema } from './workflow.js';
 
@@ -372,6 +371,13 @@ export const workspaceChooseResponseSchema = z.strictObject({
 });
 export type WorkspaceChooseResponse = z.infer<typeof workspaceChooseResponseSchema>;
 
+/** 原生文件/目录选择器：只返回用户选中的路径，取消时没有 `path`。 */
+export const pathChooseRequestSchema = z.strictObject({
+  kind: z.enum(['file', 'directory']),
+  title: z.string().min(1).max(80),
+});
+export type PathChooseRequest = z.infer<typeof pathChooseRequestSchema>;
+
 /* ---------------------------------------------------------------------- record */
 
 /**
@@ -690,22 +696,39 @@ export const runtimeConfigIssueSchema = z.strictObject({
 });
 export type RuntimeConfigIssue = z.infer<typeof runtimeConfigIssueSchema>;
 
+/**
+ * 密钥状态只描述「哪里配了」，从不包含明文，也不读取文件内容。
+ * `keyFile` 是旧配置里的路径；`secretsPath` 是本机密钥文件位置。
+ */
+export const credentialStatusSchema = z.strictObject({
+  envDetected: z.boolean(),
+  envNames: z.array(z.string().min(1)).max(8),
+  secretsDetected: z.boolean(),
+  secretsPath: z.string().min(1).optional(),
+  keyFile: z.string().min(1).optional(),
+});
+export type CredentialStatus = z.infer<typeof credentialStatusSchema>;
+
 export const runtimeConfigGetResponseSchema = z.strictObject({
   path: z.string().min(1),
   exists: z.boolean(),
   config: runtimeConfigDocumentSchema.nullable(),
   error: runtimeConfigIssueSchema.nullable(),
+  credential: credentialStatusSchema,
 });
 export type RuntimeConfigGetResponse = z.infer<typeof runtimeConfigGetResponseSchema>;
 
 export const runtimeConfigSaveRequestSchema = z.strictObject({
   config: runtimeConfigDocumentSchema,
+  /** 只写不读；服务端写入 `.secrets/model-key` 后不回显。 */
+  apiKey: z.string().min(1).max(8192).optional(),
 });
 export type RuntimeConfigSaveRequest = z.infer<typeof runtimeConfigSaveRequestSchema>;
 
 export const runtimeConfigSaveResponseSchema = z.strictObject({
   path: z.string().min(1),
   savedAt: z.iso.datetime(),
+  credential: credentialStatusSchema,
 });
 export type RuntimeConfigSaveResponse = z.infer<typeof runtimeConfigSaveResponseSchema>;
 
@@ -901,6 +924,10 @@ export const IPC_INVOKE_CHANNELS = {
     response: workspaceCheckResponseSchema,
   },
   'lingyi:workspace:choose': { request: emptyRequest, response: workspaceChooseResponseSchema },
+  'lingyi:path:choose': {
+    request: pathChooseRequestSchema,
+    response: workspaceChooseResponseSchema,
+  },
   'lingyi:record:start': { request: recordStartRequestSchema, response: recordStartResponseSchema },
   'lingyi:record:stop': { request: recordStopRequestSchema, response: recordStopResponseSchema },
   'lingyi:record:status': {
@@ -1002,6 +1029,7 @@ export const IPC_INVOKE_CHANNELS = {
     request: runtimeConfigSaveRequestSchema,
     response: runtimeConfigSaveResponseSchema,
   },
+  'lingyi:runtime-config:open': { request: emptyRequest, response: voidResponse },
   'lingyi:asset:list': {
     request: assetListRequestSchema,
     response: z.array(assetSummarySchema),
@@ -1039,14 +1067,10 @@ export const INVOKE_CHANNELS = Object.keys(IPC_INVOKE_CHANNELS) as InvokeChannel
 export const EVENT_CHANNELS = Object.keys(IPC_EVENT_CHANNELS) as EventChannelName[];
 
 const CHANNEL_NAME_PATTERN =
-  /^lingyi:(session|goal|record|run|candidate|auth|capability|budget|schedule|activity|runtime-config|asset|settings|logs):[a-z][A-Za-z]*$/;
+  /^lingyi:(session|goal|record|run|candidate|auth|capability|budget|schedule|activity|runtime-config|asset|settings|logs|path):[a-z][A-Za-z]*$/;
 
 export function isInvokeChannel(channel: string): channel is InvokeChannelName {
   return Object.hasOwn(IPC_INVOKE_CHANNELS, channel);
-}
-
-export function isEventChannel(channel: string): channel is EventChannelName {
-  return Object.hasOwn(IPC_EVENT_CHANNELS, channel);
 }
 
 export type IpcFailure = {
@@ -1118,24 +1142,3 @@ export function parseInvokeResult<C extends InvokeChannelName>(
   }
   return { ok: true, data: envelope.data.data as InvokeResponseOf<C> };
 }
-
-/** 事件通道校验；`lingyi:run:event` 的批次连续性由 `runEventBatchSchema` 保证。 */
-export function parseEventPayload(
-  channel: EventChannelName,
-  payload: unknown,
-): { ok: true; payload: RunEventBatch | CapabilityEvent } | IpcFailure {
-  const parsed = IPC_EVENT_CHANNELS[channel].safeParse(payload);
-  if (!parsed.success) {
-    return {
-      ok: false,
-      code: ERROR.IPC_PAYLOAD_INVALID,
-      message: `invalid event payload for ${channel}`,
-      issues: issuesOf(parsed.error),
-    };
-  }
-  return { ok: true, payload: parsed.data };
-}
-
-/** 运行状态枚举的中文键集合，供文案字典做键完整性检查。 */
-export const RUN_STATES = runStateSchema.options;
-export const SIDE_EFFECT_LEVELS = sideEffectLevelSchema.options;

@@ -4,8 +4,9 @@
  *
  * Rules (importer -> allowed imports):
  *   contracts -> zod, its own files
- *   core      -> contracts, Node built-ins, its own files
- *   device    -> contracts, @maaxyz/maa-node, Node built-ins, its own files
+ *   shared    -> contracts, Node built-ins, its own files
+ *   core      -> contracts, shared, Node built-ins, its own files
+ *   device    -> contracts, shared, @maaxyz/maa-node, Node built-ins, its own files
  *   model     -> contracts, @earendil-works/pi-ai, Node built-ins, its own files
  *   app       -> core, contracts, its own files
  *   main      -> app, core, device, model, contracts, electron, Node built-ins;
@@ -30,7 +31,17 @@ import path from 'node:path';
 import process from 'node:process';
 import ts from 'typescript';
 
-const SRC_MODULES = ['contracts', 'core', 'device', 'model', 'app', 'main', 'renderer', 'cli'];
+const SRC_MODULES = [
+  'contracts',
+  'shared',
+  'core',
+  'device',
+  'model',
+  'app',
+  'main',
+  'renderer',
+  'cli',
+];
 
 const RULES = {
   contracts: {
@@ -39,17 +50,23 @@ const RULES = {
     nodeBuiltins: false,
     allow: 'zod and its own files',
   },
-  core: {
+  shared: {
     src: ['contracts'],
     packages: [],
     nodeBuiltins: true,
     allow: 'contracts, Node built-ins and its own files',
   },
+  core: {
+    src: ['contracts', 'shared'],
+    packages: [],
+    nodeBuiltins: true,
+    allow: 'contracts, shared, Node built-ins and its own files',
+  },
   device: {
-    src: ['contracts'],
+    src: ['contracts', 'shared'],
     packages: ['@maaxyz/maa-node'],
     nodeBuiltins: true,
-    allow: 'contracts, @maaxyz/maa-node, Node built-ins and its own files',
+    allow: 'contracts, shared, @maaxyz/maa-node, Node built-ins and its own files',
   },
   model: {
     src: ['contracts'],

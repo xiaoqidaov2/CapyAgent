@@ -2,7 +2,6 @@ import type {
   CandidateView,
   CapabilityEvent,
   ConversationItem,
-  ProgressLine,
   RunEventBatch,
   RunEvidenceStep,
   RunSnapshot,
@@ -12,7 +11,6 @@ import type { ActionDescriptor } from './action-labels.js';
 import { recordActionLabel } from './action-labels.js';
 import { applyRunEvent, rebuildRunView } from './apply-run-event.js';
 import {
-  appendProgressLines,
   applyAuthReceipt,
   applyCandidateEditResult,
   applyCapabilityEvent,
@@ -29,7 +27,6 @@ import {
   type RunViewState,
   setCurrentSession,
   upsertCandidateCard,
-  upsertConversationItem,
 } from './stores.js';
 
 /**
@@ -42,6 +39,7 @@ import {
 export type GuiDialog =
   | { kind: 'publish'; candidateId: string }
   | { kind: 'edit'; candidateId: string }
+  | { kind: 'reject'; candidateId: string }
   | { kind: 'interrupt'; runId: string };
 
 export type GuiAppState = {
@@ -356,17 +354,6 @@ export function applySnapshot(
   };
 }
 
-export function applyProgress(
-  state: GuiAppState,
-  itemId: string,
-  lines: readonly ProgressLine[],
-): GuiAppState {
-  return {
-    ...state,
-    gui: { ...state.gui, session: appendProgressLines(state.gui.session, itemId, lines) },
-  };
-}
-
 export function applyAuth(
   state: GuiAppState,
   runId: string,
@@ -519,13 +506,6 @@ export function failRunEvidence(state: GuiAppState, runId: string, message: stri
     evidenceLoading: false,
     evidenceError: message,
   }));
-}
-
-export function upsertItem(state: GuiAppState, item: ConversationItem): GuiAppState {
-  return {
-    ...state,
-    gui: { ...state.gui, session: upsertConversationItem(state.gui.session, item) },
-  };
 }
 
 /** 授权卡查询：卡片只存 authId，动作摘要与版本信息在运行状态里。 */

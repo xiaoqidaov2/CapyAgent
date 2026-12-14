@@ -377,11 +377,9 @@ async function commandReview(
     );
     return 0;
   }
-  const runs = optionalFlag(flags, 'runs');
-  const passRate = optionalFlag(flags, 'pass-rate');
-  if (runs !== undefined || passRate !== undefined) {
+  if (flags.has('runs') || flags.has('pass-rate')) {
     throw new UsageError(
-      '--runs/--pass-rate 已移除：发布验证由复跑执行器写入，手填数字不能打开发布门',
+      '--runs/--pass-rate 已移除：验证结果只能由发布前的复跑执行器写入逐次证据，审查不能手填数字打开发布门',
     );
   }
   const record = await store.candidates.approve(candidateId, {

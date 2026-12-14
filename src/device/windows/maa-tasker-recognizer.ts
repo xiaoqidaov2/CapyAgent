@@ -1,4 +1,4 @@
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { ERROR, LingyiError, messageOf } from '../../contracts/errors.js';
 import type {
   RecognitionImage,
   RecognitionRequest,
@@ -71,10 +71,6 @@ function abortReason(signal: AbortSignal | undefined): unknown {
 
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** 等待任务结束，同时响应 AbortSignal；任务本身由 Maa 继续跑完，结果丢弃。 */

@@ -5,16 +5,16 @@ skill = **可复用的确定性流程** + 前置条件 + 验证规则。它是�
 ## 生命周期
 
 ```
-record → compile → verify → publish → reuse → evolve
- 会话      编译       回放断言    注册表     复用     版本迭代
+record → compile → verify → publish → reuse → revise
+ 会话      编译       回放断言    注册表     复用     人工修订
 ```
 
 1. **record**：Agent 会话录制，产出 trace（帧、动作、时间戳、模型输出）。
 2. **compile**：把 trace 压成确定性步骤，模型只保留在 fallback 里。
-3. **verify**：回放 N 次，断言全过才算通过。
+3. **verify**：发布前由执行器自动复跑 ≥3 次并写 validation，断言全过才允许发布。
 4. **publish**：写入注册表，带版本与前置条件。
 5. **reuse**：下次同场景直接跑，零模型调用。
-6. **evolve**：游戏更新导致断言失败 → 标记 stale → 重新录制 → 发新版本。
+6. **revise**：游戏更新导致断言失败 → 标记 stale → 人工重新录制 → 发新版本（0.1 不做自动修复或自进化）。
 
 ## 结构
 
@@ -73,7 +73,7 @@ record → compile → verify → publish → reuse → evolve
 
 ## 验证规则
 
-- 回放 **≥3 次**，`pass_rate` 必须 1.0 才可 publish。
+- 回放 **≥3 次**，`pass_rate` 必须 1.0 才可 publish；validation 只由发布前执行器写入，审查不能手填。
 - 断言失败 → 该版本标记 `stale`，不进注册表。
 - 连续 7 天无失败 → 可提升为 `stable`。
 

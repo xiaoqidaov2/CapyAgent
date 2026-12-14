@@ -344,5 +344,3 @@ export function matchesCronMinute(
     matchesDay(spec, parts.date, parts.weekday)
   );
 }
-
-export const CRON_MAX_SEARCH_DAYS = MAX_SEARCH_DAYS;

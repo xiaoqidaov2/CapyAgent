@@ -28,6 +28,7 @@ import {
   SEARCH_MAX_FILE_BYTES,
   SEARCH_MAX_FILES_SCANNED,
   SEARCH_MAX_RESULTS,
+  SEARCH_PATTERN_MAX_CHARS,
   type SearchFilesResult,
   type SearchMatch,
   SHELL_OUTPUT_LIMIT_BYTES,
@@ -171,6 +172,88 @@ export function globToRegExp(glob: string): RegExp {
     source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
   return new RegExp(`${source}$`);
+}
+
+type Quantifier = { readonly unbounded: boolean };
+
+function quantifierAt(source: string, index: number): Quantifier | undefined {
+  const char = source.charAt(index);
+  if (char === '*' || char === '+') return { unbounded: true };
+  if (char === '?') return { unbounded: false };
+  if (char !== '{') return undefined;
+  const match = /^\{(\d+)(?:,(\d*))?\}/.exec(source.slice(index));
+  if (match === null) return undefined;
+  return { unbounded: match[2] === '' };
+}
+
+/**
+ * 拒绝模型可控正则里的常见病态结构（ReDoS）。
+ *
+ * 这是保守白名单而不是完整证明：长度上限、反向引用、环视、以及「带无限量词的
+ * 分组再被无限量词修饰」或「带分支的分组被无限量词修饰」都直接拒绝。合法但被误拒
+ * 的表达式会得到明确错误，而不是让主进程卡死。
+ */
+export function assertSafeSearchPattern(pattern: string): void {
+  const unsafe = (reason: string): never => {
+    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `unsafe search pattern: ${reason}`, {
+      detail: 'search_pattern',
+    });
+  };
+  if (pattern.length > SEARCH_PATTERN_MAX_CHARS) {
+    unsafe(`too long (max ${SEARCH_PATTERN_MAX_CHARS} characters)`);
+  }
+  if (/\\(?:[1-9]|k<)/.test(pattern)) unsafe('backreferences are not allowed');
+  if (/\(\?<?[=!]/.test(pattern)) unsafe('lookarounds are not allowed');
+
+  const groups: { unbounded: boolean; alternation: boolean }[] = [];
+  let inClass = false;
+  let escaped = false;
+  for (let index = 0; index < pattern.length; index += 1) {
+    const char = pattern.charAt(index);
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (inClass) {
+      if (char === ']') inClass = false;
+      continue;
+    }
+    if (char === '[') {
+      inClass = true;
+      continue;
+    }
+    if (char === '(') {
+      groups.push({ unbounded: false, alternation: false });
+      continue;
+    }
+    if (char === '|') {
+      const group = groups.at(-1);
+      if (group !== undefined) group.alternation = true;
+      continue;
+    }
+    if (char === ')') {
+      const group = groups.pop();
+      if (group === undefined) continue;
+      const quantifier = quantifierAt(pattern, index + 1);
+      if (quantifier?.unbounded && (group.unbounded || group.alternation)) {
+        unsafe('nested or ambiguous unbounded quantifier');
+      }
+      if (quantifier?.unbounded) {
+        const parent = groups.at(-1);
+        if (parent !== undefined) parent.unbounded = true;
+      }
+      continue;
+    }
+    const quantifier = quantifierAt(pattern, index);
+    if (quantifier?.unbounded) {
+      const group = groups.at(-1);
+      if (group !== undefined) group.unbounded = true;
+    }
+  }
 }
 
 /** Text files never contain a NUL byte in their first block; binaries almost always do. */
@@ -920,6 +1003,7 @@ export class WindowsHost implements HostPort {
     const glob = args.glob === undefined ? undefined : globToRegExp(args.glob);
     let pattern: RegExp | undefined;
     if (args.pattern !== undefined) {
+      assertSafeSearchPattern(args.pattern);
       try {
         pattern = new RegExp(args.pattern);
       } catch (error) {

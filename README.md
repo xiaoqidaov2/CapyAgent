@@ -1,6 +1,6 @@
 # 灵弈（LingYi）
 
-灵弈是一个面向游戏界面的 Agent Harness。它不靠模型每一步临场发挥：一次成功操作会被记录成 Trace，编译为带断言的 Workflow，之后由确定性运行时复跑；正常路径不调用模型。
+灵弈是一个面向游戏界面的 Agent Harness。它不靠模型每一步临场发挥：一次成功操作会被记录成 Trace，编译为带断言的 Workflow，之后由确定性运行时复跑；正常路径不调用模型，模型不在回路里。0.1 只包含编译、复跑与人工审查发布；失败修复与 Skill 自进化不在 0.1 范围内。
 
 当前状态：0.1 候选（Windows x64），尚未发布。核心链路（录制 → 编译 → 确定性复跑）、work 模式与 checkpoint 恢复已在 Windows 11 真机验收；安装包未签名；Windows 10 干净机未走查，端到端延迟已实测（#108：p95 2.62s/步）。
 
@@ -77,7 +77,7 @@ shadcn/ui（Radix）与 zustand 已接入；构建由 `electron-vite`（`electro
 
 ```text
 src/contracts/     Zod schema 与类型，跨模块唯一来源
-src/core/          运行时循环、编译、Workflow 复跑、会话、调度、Skill 相关性注入、Trace、护栏、存储
+src/core/          运行时循环、编译、Workflow 复跑、会话、上下文、调度、Skill 相关性注入、Trace、护栏、存储
 src/device/        DevicePort、Maa 宿主客户端、探测、Mock
 src/model/         ModelPort、OpenAI 兼容适配器、FakeModel
 src/app/           应用服务层（GUI 与 CLI 共用）
@@ -102,7 +102,7 @@ compliance/        原生组件与许可证记录
 
 - 贡献约定见 [`CONTRIBUTING.md`](CONTRIBUTING.md)；Issue 模板见 `.github/ISSUE_TEMPLATE/`（bug / task，固定目标 / 范围 / 验收 / 依赖）。
 - 发布由 [`.github/workflows/release.yml`](.github/workflows/release.yml) 在 `v*` 标签或手动触发：verify 与验收 → NSIS 打包 → 静默安装 → 安装版 `灵弈.exe --smoke` → 静默卸载，任一失败即阻断发布；证据随 workflow artifact 保留。
-- 安装包签名是外部条件（Authenticode 证书，经 `CSC_LINK` / `CSC_KEY_PASSWORD` 注入）；未提供证书时保持未签名，不使用自签或伪造证书。
+- 安装包当前未签名：`release.yml` 与 `electron-builder.yml` 没有签名步骤，也不读取 `CSC_LINK` / `CSC_KEY_PASSWORD`。仓库不含证书或私钥；接入 Authenticode 时只从 CI secrets 注入，不使用自签或伪造证书。
 
 ## 许可
 

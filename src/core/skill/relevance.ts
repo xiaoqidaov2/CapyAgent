@@ -129,7 +129,7 @@ export type RelevanceOptions = {
   allowedPermissions?: readonly string[];
 };
 
-/** 固定名 `RelevanceSelector`：契约 `SkillRegistry.select` 的选择语义。 */
+/** `RelevanceSelector`：确定性相关性选择接口，输入与输出由 `RelevanceDecision` 契约约束。 */
 export interface RelevanceSelector {
   select(query: SkillQuery): RelevanceDecision;
 }
@@ -288,7 +288,7 @@ function buildCandidate(
 }
 
 /**
- * 确定性相关性选择器（`SkillRegistry.select` 的实现）。
+ * 确定性相关性选择器（`RelevanceSelector` 的实现）。
  *
  * 用户覆盖：`query.explicitSkillId` 命中一个硬过滤 `passed` 且总分 ≥ 阈值的候选时记为
  * 覆盖并选中它；未命中、被过滤或低于阈值时记为“覆盖被拒绝”，退回普通排序结果——契约

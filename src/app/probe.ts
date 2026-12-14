@@ -349,8 +349,3 @@ export class DeviceRuntimeProbe implements RuntimeProbe {
     throw new LingyiError(ERROR.DEVICE_PROBE_FAILED, `probe failed (${summary})`);
   }
 }
-
-/** 组合根用的工厂；构造参数与 `DeviceRuntimeProbe` 相同。 */
-export function createRuntimeProbe(options: DeviceRuntimeProbeOptions): RuntimeProbe {
-  return new DeviceRuntimeProbe(options);
-}

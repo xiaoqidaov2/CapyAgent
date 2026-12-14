@@ -38,7 +38,7 @@
 docs/
   PRD.md TRD.md HARNESS.md SKILL.md REFERENCES.md CONVENTIONS.md
   archive/                历史 REQUIREMENTS.md、ARCH.md 等
-src/{contracts,core,device,model,app,cli,main,renderer}
+src/{contracts,shared,core,device,model,app,cli,main,renderer}
 test/
 ```
 

@@ -27,7 +27,6 @@
     "compliance": "node scripts/build/compliance.mjs",
     "package": "npm run check:ocr && npm run build:gui && node scripts/accept/replace-check.mjs && node scripts/build/compliance.mjs && node node_modules/electron-builder/out/cli/cli.js --win nsis --publish never && node scripts/check/directml.mjs dist-gui && node scripts/check/gui-package.mjs dist-gui",
     "accept:compile": "npm run build && node scripts/accept/compile.mjs",
-    "accept:repair": "npm run build && node scripts/accept/repair.mjs",
     "accept:pilot": "npm run build && node scripts/accept/pilot.mjs",
     "check:gui-package": "node scripts/check/gui-package.mjs dist-gui",
     "build:tailwind": "node scripts/build/tailwind.mjs"

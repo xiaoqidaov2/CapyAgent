@@ -341,17 +341,25 @@ test('a dangerous step needs explicit per-step acknowledgement in review', async
     ),
   );
 
-  await store.candidates.approve(dangerous.candidateId, {
+  const confirmed = await store.candidates.approve(dangerous.candidateId, {
     actor: 'reviewer:ui',
     at: LATER,
     acknowledgedDangerousStepIds: [stepId],
   });
-  const validated = await store.candidates.recordValidation(
+  // 危险步骤确认后只剩验证阻塞；执行器逐次证据落库后发布门打开。
+  assert.deepEqual(confirmed.publishBlockers, [
+    {
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'validation_missing',
+      message: 'candidate has no replay validation; run the validation executor first',
+    },
+  ]);
+  const verified = await store.candidates.recordValidation(
     dangerous.candidateId,
     passedValidation(),
     { actor: 'system:validation', at: LATER },
   );
-  assert.deepEqual(validated.publishBlockers, []);
+  assert.deepEqual(verified.publishBlockers, []);
 });
 
 test('a workflow that references process-injection APIs is blocked', async (t) => {
@@ -493,5 +501,22 @@ test('a migration candidate stays read-only: no approve, no edit, no publish', a
       error instanceof LingyiError &&
       error.code === ERROR.CANDIDATE_INVALID &&
       error.detail === 'migration_read_only',
+  );
+});
+
+test('a malformed candidate record fails list instead of being treated as missing', async (t) => {
+  const root = await tempRoot(t);
+  const store = storeAt(root);
+  const candidate = await compiledCandidate();
+  await store.saveCandidate(candidate);
+  await writeFile(
+    path.join(root, 'candidates', candidate.candidateId, 'candidate.json'),
+    '{ not json',
+    'utf8',
+  );
+
+  await assert.rejects(
+    store.candidates.list(),
+    (error) => error instanceof LingyiError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
   );
 });

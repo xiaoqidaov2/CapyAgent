@@ -6,7 +6,7 @@ import process from 'node:process';
 import test, { after, before } from 'node:test';
 import type { ErrorCode } from '../../src/contracts/errors.js';
 import { ERROR, LingyiError } from '../../src/contracts/errors.js';
-import type { HostPolicy } from '../../src/contracts/host.js';
+import { type HostPolicy, SEARCH_PATTERN_MAX_CHARS } from '../../src/contracts/host.js';
 import { WindowsHost, type WindowsHostOptions } from '../../src/device/windows/host-actions.js';
 
 let root = '';
@@ -499,6 +499,30 @@ test('searchFiles matches globs and line patterns, skipping binaries', async () 
   });
   assert.equal(limited.matches.length, 1);
   assert.equal(limited.truncated, true);
+});
+
+test('searchFiles rejects unsafe or oversized regex patterns', async () => {
+  const tree = join(root, 'search-safe');
+  await mkdir(tree, { recursive: true });
+  await writeFile(join(tree, 'a.txt'), 'abab\n', 'utf8');
+
+  const unsafePatterns = [
+    '(a+)+$',
+    '(a|aa)+$',
+    '(?=a)',
+    '(a)\\1',
+    'a'.repeat(SEARCH_PATTERN_MAX_CHARS + 1),
+  ];
+  for (const pattern of unsafePatterns) {
+    await expectCode(
+      host.searchFiles({ path: tree, pattern }),
+      ERROR.CONTRACT_PARAM_INVALID,
+      'search_pattern',
+    );
+  }
+
+  const safe = await host.searchFiles({ path: tree, pattern: '(?:ab)+' });
+  assert.deepEqual(safe.matches, [{ path: 'a.txt', line: 1, text: 'abab' }]);
 });
 
 test('new edit primitives reject paths outside the allowed roots', async () => {

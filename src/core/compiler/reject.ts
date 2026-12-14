@@ -48,10 +48,6 @@ export const DIAGNOSTIC_DETAILS = {
 export type DiagnosticDetail = keyof typeof DIAGNOSTIC_DETAILS;
 
 /** 已登记、可参与控制流的 detail 清单（测试与审查卡直接读取）。 */
-export function registeredDetails(code: RejectionCode): readonly string[] {
-  return REGISTERED_DETAILS[code] ?? [];
-}
-
 export function isControlFlowDetail(code: RejectionCode, detail: string): boolean {
   return (REGISTERED_DETAILS[code] ?? []).includes(detail);
 }

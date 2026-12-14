@@ -19,12 +19,7 @@ import { semverSchema, workflowSchema } from './workflow.js';
 /** 单次 diff 的原子编辑预算（§5.10）。超限须由语义校验返回 edit_budget_exceeded。 */
 export const MAX_ATOMIC_EDITS_PER_CANDIDATE = 4;
 
-export const reviewBadgeSchema = z.enum([
-  'not_golden_validated',
-  'canary_insufficient',
-  'canary_insufficient_with_overlap',
-  'migration_read_only',
-]);
+export const reviewBadgeSchema = z.enum(['not_golden_validated', 'migration_read_only']);
 export type ReviewBadge = z.infer<typeof reviewBadgeSchema>;
 
 /** 编译拒绝码：首版只有 5 个顶层码，细分原因在 `detail`（PRD §7.3）。 */
@@ -209,51 +204,6 @@ export const evidencePackageSchema = z
   });
 export type EvidencePackage = z.infer<typeof evidencePackageSchema>;
 
-export const canaryResultSchema = z
-  .strictObject({
-    status: z.enum([
-      'not_run',
-      'insufficient_evidence',
-      'insufficient_evidence_with_overlap',
-      'completed',
-    ]),
-    evidenceTraceIds: z.array(z.string().min(1)),
-    candidatePoolTraceIds: z.array(z.string().min(1)),
-    canaryTraceIds: z.array(z.string().min(1)),
-    overlapTraceIds: z.array(z.string().min(1)),
-    metrics: z
-      .strictObject({
-        oldExplorationSteps: z.number().nonnegative(),
-        newExplorationSteps: z.number().nonnegative(),
-        oldReplayPassRate: z.number().min(0).max(1),
-        newReplayPassRate: z.number().min(0).max(1),
-        userCorrections: z.number().int().nonnegative(),
-      })
-      .optional(),
-    verdict: z.enum(['new_better', 'old_better', 'inconclusive']).optional(),
-  })
-  .refine((canary) => canary.canaryTraceIds.every((id) => !canary.evidenceTraceIds.includes(id)), {
-    message: 'evidence traces must not enter the canary sample',
-  })
-  .refine(
-    (canary) => canary.status !== 'insufficient_evidence' || canary.overlapTraceIds.length === 0,
-    { message: 'plain insufficient_evidence means no overlap' },
-  )
-  .refine(
-    (canary) =>
-      canary.status !== 'insufficient_evidence_with_overlap' || canary.overlapTraceIds.length > 0,
-    { message: 'insufficient_evidence_with_overlap needs overlap trace ids' },
-  )
-  .refine(
-    (canary) =>
-      canary.status !== 'completed' ||
-      (canary.canaryTraceIds.length === 3 &&
-        canary.metrics !== undefined &&
-        canary.verdict !== undefined),
-    { message: 'completed canaries need 3 isolated traces, metrics and a verdict' },
-  );
-export type CanaryResult = z.infer<typeof canaryResultSchema>;
-
 export const skillCandidateKindSchema = z.enum([
   'create',
   'revise',
@@ -287,7 +237,6 @@ export const skillCandidateSchema = z
     evidence: evidencePackageSchema,
     expectedBenefit: z.string().min(1),
     regressionSurface: z.array(z.string().min(1)),
-    canary: canaryResultSchema.optional(),
     badges: z.array(reviewBadgeSchema).optional(),
     status: skillCandidateStatusSchema,
     rejectionHistoryRefs: z.array(z.string().min(1)),

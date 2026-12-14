@@ -55,7 +55,6 @@ export function RightRail(props: RightRailProps): ReactNode {
       <div className="banner" data-severity="privacy" style={{ margin: '10px 12px 0' }}>
         <span aria-hidden="true">▣</span>
         <span>{T.rightRail.privacy}</span>
-        <span style={{ marginLeft: 'auto', textDecoration: 'underline' }}>{T.rightRail.learnMore}</span>
       </div>
 
       <section className="section">

@@ -140,6 +140,11 @@ export function isErrorCode(value: string): value is ErrorCode {
   return (ERROR_CODE_VALUES as readonly string[]).includes(value);
 }
 
+/** 统一的「错误 → 可读消息」转换；非 Error 值走 String()，不吞内容。 */
+export function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function isRegisteredDetail(code: ErrorCode, detail: string): boolean {
   const details = ERROR_DETAILS[code as keyof typeof ERROR_DETAILS];
   return details === undefined ? false : (details as readonly string[]).includes(detail);

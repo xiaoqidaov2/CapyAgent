@@ -51,6 +51,7 @@ import type {
   CapabilitySnapshot,
   ConversationItem,
   CorrectionReceipt,
+  CredentialStatus,
   GoalAcceptance,
   GoalSubmitRequest,
   InvokeRequestOf,
@@ -81,8 +82,7 @@ import { runRequestSchema, workspaceContextSchema } from '../../contracts/run.js
 import type { Assertion, Workflow, WorkflowRef } from '../../contracts/workflow.js';
 import { assertionSchema, workflowSchema } from '../../contracts/workflow.js';
 import { LocalLogReader } from '../../core/logs/log-reader.js';
-import type { LoopControlChannel } from '../../core/loop/control.js';
-import { LoopControl } from '../../core/loop/control.js';
+import { LoopControl, type LoopControlChannel } from '../../core/loop/control.js';
 import { RunController, type RunHandle } from '../../core/loop/controller.js';
 import { ledgerDigest } from '../../core/loop/integrity.js';
 import type { LoopResult } from '../../core/loop/loop.js';
@@ -1078,6 +1078,10 @@ export type RealGuiServiceOptions = {
   readonly runtimeConfig?: GuiRuntimeConfig;
   /** 原生文件夹选择器由主进程注入；缺省表示没有对话框（返回取消）。 */
   readonly chooseWorkspace?: () => Promise<string | undefined>;
+  /** 原生文件/目录选择器；缺省表示没有对话框（返回取消）。 */
+  readonly choosePath?: (kind: 'file' | 'directory', title: string) => Promise<string | undefined>;
+  /** 在主进程用系统默认程序打开运行配置文件。 */
+  readonly openPath?: (file: string) => Promise<void>;
   /** 测试注入 Workflow 解析；缺省从本地资产库读取已发布版本。 */
   readonly resolveWorkflow?: (ref: WorkflowRef) => Promise<Workflow>;
   readonly recording?: GuiRecordingSeams;
@@ -1183,6 +1187,8 @@ export class RealGuiService implements GuiService {
   private injectedConfig: GuiRuntimeConfig | undefined;
   private workConfigPromise: Promise<GuiWorkConfig> | undefined;
   private readonly chooseWorkspaceDialog: (() => Promise<string | undefined>) | undefined;
+  private readonly choosePathDialog: RealGuiServiceOptions['choosePath'];
+  private readonly openPathFile: RealGuiServiceOptions['openPath'];
   private device: DevicePortLike | undefined;
   private devicePromise: Promise<DevicePortLike> | undefined;
   private recognitionRuntime: CreatedRecognizer | undefined;
@@ -1213,6 +1219,8 @@ export class RealGuiService implements GuiService {
     this.deviceSeams = options.deviceSeams ?? {};
     this.injectedConfig = options.runtimeConfig;
     this.chooseWorkspaceDialog = options.chooseWorkspace;
+    this.choosePathDialog = options.choosePath;
+    this.openPathFile = options.openPath;
     this.resolveWorkflowOverride = options.resolveWorkflow;
     this.recordingSeams = options.recording ?? {};
     this.sessionsFile = path.join(this.dataRoot, 'gui', 'sessions.json');
@@ -1230,20 +1238,31 @@ export class RealGuiService implements GuiService {
     this.scheduleStore = new ScheduleStore(path.join(this.dataRoot, 'schedules.json'));
     this.schedulerController = new RunController({
       clock: this.clock,
-      run: (args) => {
-        const request = args.request;
-        // 绑定 Workflow 的定时任务按 rerun 触发：goal、断言与预算来自 Workflow，
-        // 执行体换成确定性回放，不经过模型。未绑定的任务仍是 explore。
-        return this.startReserved(() =>
-          this.beginRun({
+      run: (args) =>
+        this.startReserved(async () => {
+          // 绑定 Workflow 的定时任务按 rerun 触发：goal、断言与预算来自 Workflow，
+          // 执行体是确定性回放，不经过模型；绝不能在触发时退回 explore，让模型把
+          // 已发布的流程重新探索一遍。危险步骤在加载时已由调度核心拦截；这里在
+          // 启动前再解析一次，覆盖「加载时解析失败、触发时又能解析」的空步骤窗口。
+          const request = args.request;
+          const ref = request.mode === 'rerun' ? request.workflowRef : undefined;
+          if (ref !== undefined) {
+            const workflow = await this.resolveWorkflow(ref);
+            const violation = findUnattendedViolation(workflow.steps);
+            if (violation !== undefined) {
+              throw new LingyiError(ERROR.AUTHORIZATION_REQUIRED, `定时任务未启动：${violation}`, {
+                detail: 'dangerous_step_unconfirmed',
+              });
+            }
+          }
+          return this.beginRun({
             text: request.goal.text,
             mode: request.mode === 'rerun' ? 'rerun' : 'explore',
-            ...(request.workflowRef === undefined ? {} : { workflowRef: request.workflowRef }),
+            ...(ref === undefined ? {} : { workflowRef: ref }),
             budget: request.budget,
             ...(args.options.runId === undefined ? {} : { runId: args.options.runId }),
-          }),
-        ).then((started) => started.done);
-      },
+          });
+        }).then((started) => started.done),
     });
     this.scheduler = new Scheduler({
       controller: this.schedulerController,
@@ -1375,6 +1394,15 @@ export class RealGuiService implements GuiService {
     const choose = this.chooseWorkspaceDialog;
     if (choose === undefined) return {};
     const chosen = await choose();
+    return chosen === undefined ? {} : { path: chosen };
+  }
+
+  async choosePath(
+    payload: InvokeRequestOf<'lingyi:path:choose'>,
+  ): Promise<InvokeResponseOf<'lingyi:path:choose'>> {
+    const choose = this.choosePathDialog;
+    if (choose === undefined) return {};
+    const chosen = await choose(payload.kind, payload.title);
     return chosen === undefined ? {} : { path: chosen };
   }
 
@@ -2704,9 +2732,7 @@ export class RealGuiService implements GuiService {
     // rerun 用默认复跑预算；缺省沿用窗口配置（首次加载尚无模式）。
     let policy: BudgetPolicy;
     if (payload.mode === 'work') {
-      policy = await this.workConfigOrLoad()
-        .then((config) => config.budget)
-        .catch(() => DEFAULT_BUDGET);
+      policy = (await this.workConfigOrLoad()).budget;
     } else if (payload.mode === 'rerun') {
       policy = DEFAULT_RERUN_BUDGET;
     } else {
@@ -2896,6 +2922,46 @@ export class RealGuiService implements GuiService {
 
   /* ------------------------------------------------------------ runtime config */
 
+  private secretsDirectory(): string {
+    const configured = process.env.LINGYI_SECRETS_DIR?.trim();
+    return configured !== undefined && configured.length > 0
+      ? configured
+      : path.join(this.dataRoot, '.secrets');
+  }
+
+  /**
+   * 只探测密钥「存在哪里」，不读取文件内容、不返回明文。环境变量只报名字。
+   * 旧的 `model.apiKeyFile` 原样带回路径，供界面提示迁移。
+   */
+  private credentialStatus(keyFile: string | undefined): CredentialStatus {
+    const envNames = ['LINGYI_API_KEY', 'DEEPSEEK_API_KEY'].filter(
+      (name) => (process.env[name] ?? '').trim().length > 0,
+    );
+    const paths = [
+      path.join(this.secretsDirectory(), 'model-key'),
+      path.join(this.secretsDirectory(), 'deepseek-key'),
+      path.join(process.cwd(), '.secrets', 'model-key'),
+      path.join(process.cwd(), '.secrets', 'deepseek-key'),
+    ];
+    const secretsDetected = paths.some((candidate) => existsSync(candidate));
+    return {
+      envDetected: envNames.length > 0,
+      envNames,
+      secretsDetected,
+      ...(secretsDetected ? { secretsPath: this.secretsDirectory() } : {}),
+      ...(keyFile === undefined || keyFile.trim().length === 0 ? {} : { keyFile }),
+    };
+  }
+
+  /** 写 `.secrets/model-key`：目录 0700、文件 0600，失败只上抛，不回显内容。 */
+  private async writeModelKey(apiKey: string): Promise<string> {
+    const directory = this.secretsDirectory();
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const file = path.join(directory, 'model-key');
+    await writeFileAtomic(file, `${apiKey.trim()}\n`, 0o600);
+    return file;
+  }
+
   /**
    * 读取配置供界面回填。缺文件是首次启动的正常状态；文件存在但不可用时把结构化
    * 原因放在 `error` 里返回，不让渲染进程靠捕获异常判断字段。
@@ -2907,13 +2973,20 @@ export class RealGuiService implements GuiService {
       text = await readFile(file, 'utf8');
     } catch (cause) {
       if (isErrnoCode(cause, 'ENOENT')) {
-        return { path: file, exists: false, config: null, error: null };
+        return {
+          path: file,
+          exists: false,
+          config: null,
+          error: null,
+          credential: this.credentialStatus(undefined),
+        };
       }
       return {
         path: file,
         exists: true,
         config: null,
         error: { code: ERROR.CONTRACT_PARAM_INVALID, message: 'gui-runtime.json 无法读取' },
+        credential: this.credentialStatus(undefined),
       };
     }
 
@@ -2926,6 +2999,7 @@ export class RealGuiService implements GuiService {
         exists: true,
         config: null,
         error: { code: ERROR.CONTRACT_PARAM_INVALID, message: 'gui-runtime.json 不是合法 JSON' },
+        credential: this.credentialStatus(undefined),
       };
     }
 
@@ -2936,6 +3010,7 @@ export class RealGuiService implements GuiService {
         exists: true,
         config: runtimeConfigDocumentOf(parsed),
         error: null,
+        credential: this.credentialStatus(parsed.model.apiKeyFile),
       };
     } catch (error) {
       return {
@@ -2946,23 +3021,46 @@ export class RealGuiService implements GuiService {
           error instanceof LingyiError
             ? { code: error.code, message: error.message }
             : { code: ERROR.CONTRACT_PARAM_INVALID, message: 'gui-runtime.json 无法解析' },
+        credential: this.credentialStatus(undefined),
       };
     }
   }
 
   /**
    * 校验后原子保存（临时文件 + fsync + rename）。校验失败时不触碰磁盘；成功后清掉
-   * 配置缓存，下一次提交目标/能力读取立即拿到新值，无需重启。
+   * 配置缓存，下一次提交目标/能力读取立即拿到新值，无需重启。粘贴的密钥只写
+   * `.secrets/model-key` 并把路径写回配置，绝不回显。
    */
   async saveRuntimeConfig(
     payload: InvokeRequestOf<'lingyi:runtime-config:save'>,
   ): Promise<InvokeResponseOf<'lingyi:runtime-config:save'>> {
     await parseGuiRuntimeConfig(payload.config, this.dataRoot);
+    const config = { ...payload.config };
+    if (payload.apiKey !== undefined) {
+      const keyFile = await this.writeModelKey(payload.apiKey);
+      const model = isRecord(config.model) ? { ...config.model } : {};
+      config.model = { ...model, apiKeyFile: keyFile };
+    }
     const file = path.join(this.dataRoot, RUNTIME_CONFIG_FILE);
-    await writeFileAtomic(file, `${JSON.stringify(payload.config, null, 2)}\n`);
+    await writeFileAtomic(file, `${JSON.stringify(config, null, 2)}\n`);
     this.configPromise = undefined;
     this.workConfigPromise = undefined;
-    return { path: file, savedAt: this.nowIso() };
+    const model = isRecord(config.model) ? config.model : {};
+    const keyFile = typeof model.apiKeyFile === 'string' ? model.apiKeyFile : undefined;
+    return {
+      path: file,
+      savedAt: this.nowIso(),
+      credential: this.credentialStatus(keyFile),
+    };
+  }
+
+  async openRuntimeConfig(): Promise<InvokeResponseOf<'lingyi:runtime-config:open'>> {
+    const file = path.join(this.dataRoot, RUNTIME_CONFIG_FILE);
+    if (this.openPathFile === undefined) {
+      throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, '当前环境不支持打开配置文件');
+    }
+    await this.openPathFile(file);
+    return null;
   }
 
   /* ------------------------------------------------------------ assets/settings */
@@ -3070,8 +3168,9 @@ export class RealGuiService implements GuiService {
   private async configOrNull(): Promise<GuiRuntimeConfig | null> {
     try {
       return await this.configOrThrow();
-    } catch {
-      return null;
+    } catch (error) {
+      if (error instanceof LingyiError && isErrnoCode(error.cause, 'ENOENT')) return null;
+      throw error;
     }
   }
 
@@ -3169,6 +3268,8 @@ export class RealGuiService implements GuiService {
       const added: string[] = [];
       try {
         for (const record of stored) {
+          // 重启后必须把绑定的 Workflow 重新解析出来：调度核心的无人值守检查
+          // 读的就是 job.workflow.steps，空步骤会让危险任务漏过拦截。
           const workflow = await this.resolveScheduledWorkflow(record);
           this.scheduler.add(this.jobOf(record, workflow));
           added.push(record.scheduleId);
@@ -3236,40 +3337,49 @@ export class RealGuiService implements GuiService {
   /**
    * 调度核心要求一个 `RunRequest` 才能取锁；触发时 `beginRun` 会用真实
    * `gui-runtime.json` 重建运行配置。绑定 Workflow 的任务在这里就用 Workflow 的
-   * goal/断言/预算构造 rerun 请求，触发路径不再猜一个 explore 目标。
+   * goal/断言/预算构造 rerun 请求，触发路径不再猜一个 explore 目标；未绑定的
+   * 仍是 explore。种子请求不参与断言评估，因此不塞占位像素。绑定任务的
+   * Workflow 解析失败已在加载时显式报错（见 `resolveScheduledWorkflow`），
+   * 这里保留 rerun 标记与引用只是防御，触发时仍会显式失败、不降级 explore。
    */
   private scheduleRequest(record: StoredSchedule, workflow: Workflow | undefined): RunRequest {
-    if (record.workflowRef !== undefined && workflow !== undefined) {
-      return buildRerunRequest({
-        workflow,
-        workflowRef: record.workflowRef,
-        sessionId: `schedule:${record.scheduleId}`,
-        windowBindingId: 'scheduled',
-        gameProfileRef: { id: 'scheduled', version: '0.0.0', contentHash: '0'.repeat(64) },
-        ...(record.budget === undefined ? {} : { budget: record.budget }),
-      });
-    }
-    return runRequestSchema.parse({
-      schemaVersion: 1,
+    const ref = record.workflowRef;
+    const budget = record.budget ?? (ref === undefined ? DEFAULT_BUDGET : DEFAULT_RERUN_BUDGET);
+    const base = {
+      schemaVersion: 1 as const,
       sessionId: `schedule:${record.scheduleId}`,
-      mode: 'explore',
-      goal: { text: record.goalText, taskGoalType: 'scheduled' },
       gameProfileRef: { id: 'scheduled', version: '0.0.0', contentHash: '0'.repeat(64) },
       windowBindingId: 'scheduled',
       params: {},
-      goalAssertions: [
-        {
-          kind: 'pixel',
-          mode: 'point',
-          color: '#000000',
-          region: { x: 0, y: 0, width: 1, height: 1 },
-          point: { x: 0, y: 0 },
-        },
-      ],
+      goalAssertions: [] as Assertion[],
       authorizationRefs: [],
-      budget: record.budget ?? DEFAULT_BUDGET,
+      budget,
+    };
+    if (ref !== undefined) {
+      if (workflow !== undefined) {
+        return buildRerunRequest({
+          workflow,
+          workflowRef: ref,
+          sessionId: base.sessionId,
+          windowBindingId: base.windowBindingId,
+          gameProfileRef: base.gameProfileRef,
+          budget,
+        });
+      }
+      // Workflow 解析失败：保留 rerun 标记与引用，让触发在 beginRun 里显式报错。
+      return {
+        ...base,
+        mode: 'rerun',
+        goal: { text: record.goalText, taskGoalType: 'scheduled' },
+        workflowRef: ref,
+      };
+    }
+    return {
+      ...base,
+      mode: 'explore',
+      goal: { text: record.goalText, taskGoalType: 'scheduled' },
       modelProfileId: 'gui-runtime',
-    });
+    };
   }
 
   /** 只接受本地资产库中「已发布且为当前版本」的 Workflow（PRD §11.2）。 */
@@ -3501,7 +3611,7 @@ export class RealGuiService implements GuiService {
     }
     this.broker.finish(active.runId);
 
-    const sessions = await this.loadSessions().catch(() => [] as StoredSession[]);
+    const sessions = await this.loadSessions();
     const session = sessions.find((entry) => entry.sessionId === active.sessionId);
     if (session === undefined) return;
 

@@ -1,5 +1,7 @@
 # 灵弈（LingYi）技术设计文档（TRD）v1.12
 
+> **历史设计文档（2026-12-13）**：0.1 已删除 `src/core/repair`、`src/core/evolve` 与 Skill 自进化链；文中 `npm run accept:repair`、Canary、strength、Skill 注册表等条目是历史设计，不再可执行。当前行为以 README 与代码为准。
+
 状态：修订稿（基于 PRD v3.0；参考游戏与参考任务仍未选定）
 日期：2026-12-11
 维护：MausBot（Chief of Staff）；分章作者与章节归属见 §1.5。
@@ -211,8 +213,9 @@
 | 模块 | 允许导入 | 禁止导入 |
 |---|---|---|
 | `contracts` | `zod` | 其余全部 |
-| `core/*` | `contracts`、Node 内置 | `electron`、`react`、具体设备/模型实现 |
-| `device/*` | `contracts`、Maa 绑定 | `core/*`、`app/*`、`electron` |
+| `shared/*` | `contracts`、Node 内置 | `core/*`、`device/*`、`app/*`、`electron`、`react` |
+| `core/*` | `contracts`、`shared`、Node 内置 | `electron`、`react`、具体设备/模型实现 |
+| `device/*` | `contracts`、`shared`、Maa 绑定 | `core/*`、`app/*`、`electron` |
 | `model/*` | `contracts`、Pi 适配依赖 | `core/*`、`device/*`、`electron` |
 | `core/store` | `contracts`、Node 内置 | `electron`（路径由 app 注入） |
 | `app/*` | `core/*`、`contracts` | `electron`、`react` |

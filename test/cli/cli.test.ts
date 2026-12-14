@@ -69,9 +69,11 @@ async function approveAsset(root: string, candidateId: string): Promise<void> {
     now: NOW,
   });
   assert.equal(code, 0, captured.err.join('\n'));
-  // 手填数字已移除；发布前验证由执行器写入逐次证据，测试在这里模拟执行器结果。
+  // 手填数字已移除；发布前验证由执行器写入逐次证据，CLI 测试用同一审查库
+  // （与 GUI 共用数据根）模拟执行器落库。
   const at = NOW().toISOString();
-  await new CandidateStore(root).recordValidation(
+  const store = new CandidateStore(root, { clock: { now: () => NOW().getTime() } });
+  await store.recordValidation(
     candidateId,
     {
       runs: 3,
@@ -90,7 +92,7 @@ async function approveAsset(root: string, candidateId: string): Promise<void> {
         tracePath: `traces/val-${index + 1}/trace.jsonl`,
       })),
     },
-    { actor: 'test:validation', at },
+    { actor: 'test:executor', at },
   );
 }
 
@@ -158,6 +160,28 @@ test('list prints saved assets and rejects an unknown kind', async (t) => {
     1,
   );
   assert.match(badKind.err.join('\n'), /--kind/);
+});
+
+test('review refuses hand-filled validation numbers', async (t) => {
+  const root = await tempRoot(t);
+  const compiled = await compileAsset(root);
+  const captured = capture();
+  const code = await runCli(
+    [
+      '--root',
+      root,
+      'review',
+      compiled.candidateId,
+      '--approve',
+      '--runs',
+      '3',
+      '--pass-rate',
+      '1',
+    ],
+    { io: captured.io, now: NOW },
+  );
+  assert.equal(code, 1);
+  assert.match(captured.err.join('\n'), /只能由发布前的复跑执行器写入/);
 });
 
 test('publish switches the current version and refuses an unknown version', async (t) => {

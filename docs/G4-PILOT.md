@@ -188,7 +188,7 @@ npm run check:reports   # 扫描 artifacts/accept/*/report.json 与 artifacts/pi
 
 没有报告时打印 `no reports` 并以 0 退出（干净 checkout 的 `verify` 不受影响）；
 有报告但不合法以 1 退出。`verify` 在 `npm test` 之后执行它。`release.yml` 在
-`verify` 之后依次跑 `accept:compile`、`accept:repair`、`check:reports`，再把
+`verify` 之后依次跑 `accept:compile`、`check:reports`，再把
 `artifacts/accept/**/report.json`、`summary.md`、G4 报告与 `artifacts/pilot/report.json`
 上传为 `lingyi-reports-<tag>`；G4 真机报告可能不存在，上传用 `if-no-files-found: warn`，
 不因缺单个 gate 失败。G4 真机报告由人工执行 `npm run accept:pilot` 后产出。

@@ -1,5 +1,6 @@
 import type { Region } from '../../contracts/common.js';
 import type { Frame } from '../../contracts/device.js';
+import { messageOf } from '../../contracts/errors.js';
 import type {
   OcrCandidate,
   OcrRecognitionResult,
@@ -79,10 +80,6 @@ export type AssertionEngineOptions = {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function childAssertions(assertion: Assertion): readonly Assertion[] {

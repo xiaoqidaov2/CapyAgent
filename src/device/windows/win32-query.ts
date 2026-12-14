@@ -142,17 +142,6 @@ export function buildWindowState(facts: WindowFacts, sampledAt: string): WindowS
   };
 }
 
-/** 不可用平台的占位实现：永远返回 `null`（TRD §6.11 待决 3 的降级路径）。 */
-export class NullWindowQuery implements WindowQueryBackend {
-  async query(): Promise<WindowFacts | null> {
-    return null;
-  }
-
-  async close(): Promise<void> {
-    // 无宿主进程。
-  }
-}
-
 /* ------------------------------------------------------------- powershell host */
 
 /**

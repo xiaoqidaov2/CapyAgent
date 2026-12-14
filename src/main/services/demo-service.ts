@@ -11,7 +11,7 @@ import type {
   SessionView,
   StopReceipt,
 } from '../../contracts/ipc.js';
-import type { RunEvent, RunReport } from '../../contracts/run.js';
+import type { RunReport } from '../../contracts/run.js';
 import {
   DEMO_NOW,
   demoActivity,
@@ -99,6 +99,17 @@ export class DemoGuiService implements GuiService {
     _payload: InvokeRequestOf<'lingyi:workspace:choose'>,
   ): InvokeResponseOf<'lingyi:workspace:choose'> {
     return { path: 'C:/Games/SlayTheSpire2' };
+  }
+
+  choosePath(
+    payload: InvokeRequestOf<'lingyi:path:choose'>,
+  ): InvokeResponseOf<'lingyi:path:choose'> {
+    return {
+      path:
+        payload.kind === 'file'
+          ? 'C:/Games/SlayTheSpire2/SlayTheSpire2.exe'
+          : 'C:/Games/SlayTheSpire2',
+    };
   }
 
   /**
@@ -355,6 +366,12 @@ export class DemoGuiService implements GuiService {
       exists: false,
       config: demoRuntimeConfig,
       error: null,
+      credential: {
+        envDetected: false,
+        envNames: [],
+        secretsDetected: false,
+        keyFile: 'C:/LingYi/model-key.txt',
+      },
     };
   }
 
@@ -362,6 +379,10 @@ export class DemoGuiService implements GuiService {
     _payload: InvokeRequestOf<'lingyi:runtime-config:save'>,
   ): Promise<InvokeResponseOf<'lingyi:runtime-config:save'>> {
     throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '演示模式不会写入 gui-runtime.json');
+  }
+
+  openRuntimeConfig(): never {
+    throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, '演示模式没有可打开的配置文件');
   }
 
   listAssets(payload: InvokeRequestOf<'lingyi:asset:list'>): InvokeResponseOf<'lingyi:asset:list'> {
@@ -535,10 +556,3 @@ export const demoRuntimeConfig: Record<string, unknown> = {
   settleMs: 0,
   foreground: false,
 };
-
-/** 事件脚本的公开只读视图，供测试断言「哪条事件驱动哪张卡」。 */
-export function demoEventScript(): readonly RunEvent[] {
-  return demoRunEvents();
-}
-
-export const DEMO_TIMESTAMP = DEMO_NOW;

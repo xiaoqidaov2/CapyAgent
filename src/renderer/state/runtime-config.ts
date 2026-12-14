@@ -4,7 +4,8 @@ import { T } from '../i18n/zh-CN.js';
  * 运行配置表单的纯状态逻辑：配置文档 ⇄ 草稿字符串，以及保存前的逐字段校验。
  *
  * 表单把数字与数组都当文本编辑（逐行、JSON 文本域），提交时统一转换；这里不访问
- * IPC 也不读文件，服务端 `parseGuiRuntimeConfig` 仍是唯一权威校验。
+ * IPC 也不读文件，服务端 `parseGuiRuntimeConfig` 仍是唯一权威校验。时长在界面上
+ * 用秒/分钟，写入配置时换算回毫秒，存储口径不变。
  */
 
 export const HOST_INTEGRITY_LEVELS = ['untrusted', 'low', 'medium', 'high', 'system'] as const;
@@ -12,6 +13,11 @@ export type HostIntegrityLevel = (typeof HOST_INTEGRITY_LEVELS)[number];
 
 export const RECOGNIZER_CHOICES = ['maa', 'none'] as const;
 export type RecognizerChoice = (typeof RECOGNIZER_CHOICES)[number];
+
+export const MODEL_PROVIDERS = ['deepseek', 'custom'] as const;
+export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
+
+export type CredentialMode = 'keep' | 'env';
 
 export type RuntimeConfigDraft = {
   executable: string;
@@ -22,24 +28,38 @@ export type RuntimeConfigDraft = {
   recognizer: RecognizerChoice;
   taskGoalType: string;
   goalAssertions: string;
+  modelProvider: ModelProvider;
   modelBaseUrl: string;
   modelEndpointId: string;
   modelId: string;
   apiKeyFile: string;
-  modelTimeoutMs: string;
+  credentialMode: CredentialMode;
+  modelTimeoutSeconds: string;
   maxSteps: string;
-  maxDurationMs: string;
+  maxDurationMinutes: string;
   maxTokens: string;
-  settleMs: string;
+  maxCostUsd: string;
+  settleSeconds: string;
   foreground: boolean;
 };
 
 export type RuntimeConfigErrors = Partial<Record<keyof RuntimeConfigDraft, string>>;
 
-const DEFAULT_BUDGET = { maxSteps: 12, maxDurationMs: 600_000, maxTokens: 200_000 } as const;
-/** 与服务端 `DEFAULT_GUI_MODEL_TIMEOUT_MS` 同值：带图调用 25–45s，30s 太短（#91）。 */
-const DEFAULT_MODEL_TIMEOUT_MS = 120_000;
-const MIN_MODEL_TIMEOUT_MS = 1_000;
+export const DEFAULT_RUNTIME_BUDGET = {
+  maxSteps: 12,
+  maxDurationMs: 600_000,
+  maxTokens: 200_000,
+} as const;
+
+export const DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
+
+/** 未填地址或指向默认端点时按 DeepSeek 处理，其余地址都是自定义 OpenAI 兼容服务。 */
+export function providerForBaseUrl(baseUrl: string): ModelProvider {
+  const trimmed = baseUrl.trim();
+  return trimmed.length === 0 || trimmed.replace(/\/+$/, '') === DEEPSEEK_BASE_URL
+    ? 'deepseek'
+    : 'custom';
+}
 
 function textOf(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -59,6 +79,18 @@ function numberTextOf(value: unknown, fallback: number): string {
   return typeof value === 'number' && Number.isFinite(value) ? String(value) : String(fallback);
 }
 
+/** 毫秒 → 分钟文本；600000 → "10"，90000 → "1.5"。 */
+function minutesTextOf(value: unknown, fallbackMs: number): string {
+  const ms = typeof value === 'number' && Number.isFinite(value) ? value : fallbackMs;
+  return String(Number((ms / 60_000).toFixed(3)));
+}
+
+/** 毫秒 → 秒文本；缺省时返回空串，交给占位提示说明默认值。 */
+function secondsTextOf(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '';
+  return String(Number((value / 1_000).toFixed(3)));
+}
+
 /** 配置文档（或缺失）→ 可编辑草稿；缺失时只给预算/识别默认值，不伪造路径。 */
 export function runtimeConfigDraft(config: Record<string, unknown> | null): RuntimeConfigDraft {
   const source = config ?? {};
@@ -67,6 +99,8 @@ export function runtimeConfigDraft(config: Record<string, unknown> | null): Runt
   const integrity =
     HOST_INTEGRITY_LEVELS.find((level) => level === source.hostIntegrity) ?? 'medium';
   const recognizer: RecognizerChoice = source.recognizer === 'none' ? 'none' : 'maa';
+  const baseUrl = textOf(model.baseUrl);
+  const apiKeyFile = textOf(model.apiKeyFile);
   return {
     executable: textOf(source.executable),
     executableArgs: lineTextOf(source.executableArgs),
@@ -78,15 +112,21 @@ export function runtimeConfigDraft(config: Record<string, unknown> | null): Runt
     goalAssertions: Array.isArray(source.goalAssertions)
       ? JSON.stringify(source.goalAssertions, null, 2)
       : '',
-    modelBaseUrl: textOf(model.baseUrl),
+    modelProvider: providerForBaseUrl(baseUrl),
+    modelBaseUrl: baseUrl,
     modelEndpointId: textOf(model.endpointId),
     modelId: textOf(model.modelId),
-    apiKeyFile: textOf(model.apiKeyFile),
-    modelTimeoutMs: numberTextOf(source.modelTimeoutMs, DEFAULT_MODEL_TIMEOUT_MS),
-    maxSteps: numberTextOf(budget.maxSteps, DEFAULT_BUDGET.maxSteps),
-    maxDurationMs: numberTextOf(budget.maxDurationMs, DEFAULT_BUDGET.maxDurationMs),
-    maxTokens: numberTextOf(budget.maxTokens, DEFAULT_BUDGET.maxTokens),
-    settleMs: typeof source.settleMs === 'number' ? String(source.settleMs) : '',
+    apiKeyFile,
+    credentialMode: apiKeyFile.length > 0 ? 'keep' : 'env',
+    modelTimeoutSeconds: secondsTextOf(source.modelTimeoutMs),
+    maxSteps: numberTextOf(budget.maxSteps, DEFAULT_RUNTIME_BUDGET.maxSteps),
+    maxDurationMinutes: minutesTextOf(budget.maxDurationMs, DEFAULT_RUNTIME_BUDGET.maxDurationMs),
+    maxTokens: numberTextOf(budget.maxTokens, DEFAULT_RUNTIME_BUDGET.maxTokens),
+    maxCostUsd:
+      typeof recordOf(budget.maxCost).amount === 'number'
+        ? String(recordOf(budget.maxCost).amount)
+        : '',
+    settleSeconds: secondsTextOf(source.settleMs),
     foreground: source.foreground === true,
   };
 }
@@ -96,6 +136,20 @@ function linesOf(text: string): string[] {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
+}
+
+function positiveIntegerText(text: string): number | undefined {
+  if (!/^[1-9]\d*$/.test(text.trim())) return undefined;
+  const value = Number(text.trim());
+  return Number.isSafeInteger(value) ? value : undefined;
+}
+
+/** 非负十进制数；返回数值，格式不对返回 undefined。 */
+function decimalText(text: string): number | undefined {
+  const trimmed = text.trim();
+  if (!/^(0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) return undefined;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : undefined;
 }
 
 /**
@@ -129,43 +183,60 @@ export function validateRuntimeConfigDraft(draft: RuntimeConfigDraft): {
     }
   }
 
-  const positive = (key: 'maxSteps' | 'maxDurationMs' | 'maxTokens'): number | undefined => {
-    const raw = draft[key].trim();
-    if (!/^[1-9]\d*$/.test(raw)) {
-      errors[key] = T.runtimeConfig.errors.positiveInteger;
-      return undefined;
+  const maxSteps = positiveIntegerText(draft.maxSteps);
+  if (maxSteps === undefined) errors.maxSteps = T.runtimeConfig.errors.positiveInteger;
+  const maxTokens = positiveIntegerText(draft.maxTokens);
+  if (maxTokens === undefined) errors.maxTokens = T.runtimeConfig.errors.positiveInteger;
+
+  const durationMinutes = decimalText(draft.maxDurationMinutes);
+  const maxDurationMs =
+    durationMinutes === undefined ? undefined : Math.round(durationMinutes * 60_000);
+  if (
+    durationMinutes === undefined ||
+    durationMinutes <= 0 ||
+    maxDurationMs === undefined ||
+    !Number.isSafeInteger(maxDurationMs) ||
+    maxDurationMs <= 0
+  ) {
+    errors.maxDurationMinutes = T.runtimeConfig.errors.durationMinutes;
+  }
+
+  let maxCost: { amount: number; currency: 'USD' } | undefined;
+  const costText = draft.maxCostUsd.trim();
+  if (costText.length > 0) {
+    const amount = decimalText(costText);
+    if (amount === undefined || amount < 0) {
+      errors.maxCostUsd = T.runtimeConfig.errors.maxCost;
+    } else {
+      maxCost = { amount, currency: 'USD' };
     }
-    const value = Number(raw);
-    if (!Number.isSafeInteger(value)) {
-      errors[key] = T.runtimeConfig.errors.positiveInteger;
-      return undefined;
-    }
-    return value;
-  };
-  const maxSteps = positive('maxSteps');
-  const maxDurationMs = positive('maxDurationMs');
-  const maxTokens = positive('maxTokens');
+  }
 
   let modelTimeoutMs: number | undefined;
-  const timeoutText = draft.modelTimeoutMs.trim();
-  const timeoutValue = /^[1-9]\d*$/.test(timeoutText) ? Number(timeoutText) : Number.NaN;
-  if (!Number.isSafeInteger(timeoutValue) || timeoutValue < MIN_MODEL_TIMEOUT_MS) {
-    errors.modelTimeoutMs = T.runtimeConfig.errors.modelTimeoutMs;
-  } else {
-    modelTimeoutMs = timeoutValue;
+  const timeoutText = draft.modelTimeoutSeconds.trim();
+  if (timeoutText.length > 0) {
+    const seconds = positiveIntegerText(timeoutText);
+    if (seconds === undefined)
+      errors.modelTimeoutSeconds = T.runtimeConfig.errors.modelTimeoutSeconds;
+    else modelTimeoutMs = seconds * 1_000;
   }
 
   let settleMs: number | undefined;
-  const settleText = draft.settleMs.trim();
+  const settleText = draft.settleSeconds.trim();
   if (settleText.length > 0) {
-    const value = /^(0|[1-9]\d*)$/.test(settleText) ? Number(settleText) : Number.NaN;
-    if (!Number.isSafeInteger(value)) errors.settleMs = T.runtimeConfig.errors.settleMs;
-    else settleMs = value;
+    const seconds = decimalText(settleText);
+    if (seconds === undefined || seconds < 0) {
+      errors.settleSeconds = T.runtimeConfig.errors.settleSeconds;
+    } else {
+      settleMs = Math.round(seconds * 1_000);
+    }
   }
 
   const modelBaseUrl = draft.modelBaseUrl.trim();
   if (modelBaseUrl.length > 0 && !/^https?:\/\//i.test(modelBaseUrl)) {
     errors.modelBaseUrl = T.runtimeConfig.errors.modelUrl;
+  } else if (draft.modelProvider === 'custom' && modelBaseUrl.length === 0) {
+    errors.modelBaseUrl = T.runtimeConfig.errors.customBaseUrl;
   }
   const modelEndpointId = draft.modelEndpointId.trim();
   const modelId = draft.modelId.trim();
@@ -175,12 +246,14 @@ export function validateRuntimeConfigDraft(draft: RuntimeConfigDraft): {
     Object.keys(errors).length > 0 ||
     goalAssertions === undefined ||
     maxSteps === undefined ||
-    maxDurationMs === undefined ||
     maxTokens === undefined ||
-    modelTimeoutMs === undefined
+    maxDurationMs === undefined
   ) {
     return { errors, config: null };
   }
+
+  const budget: Record<string, unknown> = { maxSteps, maxDurationMs, maxTokens };
+  if (maxCost !== undefined) budget.maxCost = maxCost;
 
   const config: Record<string, unknown> = {
     executable,
@@ -190,19 +263,19 @@ export function validateRuntimeConfigDraft(draft: RuntimeConfigDraft): {
     recognizer: draft.recognizer,
     taskGoalType: draft.taskGoalType.trim() || 'custom',
     goalAssertions,
-    budget: { maxSteps, maxDurationMs, maxTokens },
-    modelTimeoutMs,
+    budget,
     foreground: draft.foreground,
   };
   const allowRoots = linesOf(draft.allowRoots);
   if (allowRoots.length > 0) config.allowRoots = allowRoots;
   if (settleMs !== undefined) config.settleMs = settleMs;
+  if (modelTimeoutMs !== undefined) config.modelTimeoutMs = modelTimeoutMs;
 
   const model: Record<string, unknown> = {};
   if (modelBaseUrl.length > 0) model.baseUrl = modelBaseUrl;
   if (modelEndpointId.length > 0) model.endpointId = modelEndpointId;
   if (modelId.length > 0) model.modelId = modelId;
-  if (apiKeyFile.length > 0) model.apiKeyFile = apiKeyFile;
+  if (draft.credentialMode === 'keep' && apiKeyFile.length > 0) model.apiKeyFile = apiKeyFile;
   if (Object.keys(model).length > 0) config.model = model;
 
   return { errors, config };

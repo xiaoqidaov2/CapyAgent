@@ -1025,19 +1025,30 @@ export class AssetStore {
 
   async readPointer(id: string): Promise<AssetPointer | null> {
     const assetId = assertAssetId(id);
+    let text: string;
     try {
-      const raw = JSON.parse(await readFile(this.pointerFile(assetId), 'utf8')) as unknown;
-      if (!isRecord(raw) || raw.schemaVersion !== 1 || typeof raw.currentVersion !== 'string') {
-        throw new LingyiError(
-          ERROR.STORE_ATOMIC_WRITE_FAILED,
-          `CURRENT pointer is malformed for ${assetId}`,
-        );
-      }
-      return raw as unknown as AssetPointer;
+      text = await readFile(this.pointerFile(assetId), 'utf8');
     } catch (error) {
       if (isErrnoCode(error, 'ENOENT')) return null;
       throw error;
     }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch (cause) {
+      throw new LingyiError(
+        ERROR.STORE_ATOMIC_WRITE_FAILED,
+        `CURRENT pointer is not valid JSON for ${assetId}`,
+        { cause },
+      );
+    }
+    if (!isRecord(raw) || raw.schemaVersion !== 1 || typeof raw.currentVersion !== 'string') {
+      throw new LingyiError(
+        ERROR.STORE_ATOMIC_WRITE_FAILED,
+        `CURRENT pointer is malformed for ${assetId}`,
+      );
+    }
+    return raw as unknown as AssetPointer;
   }
 
   /* ----------------------------------------------------------------------- list */
@@ -1063,8 +1074,9 @@ export class AssetStore {
         versionNames = entries
           .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
           .map((entry) => entry.name);
-      } catch {
-        continue;
+      } catch (error) {
+        if (isErrnoCode(error, 'ENOENT') || isErrnoCode(error, 'ENOTDIR')) continue;
+        throw error;
       }
 
       const versions: AssetSummary['versions'] = [];
@@ -1086,7 +1098,7 @@ export class AssetStore {
       }
       if (kind === undefined) continue;
 
-      const pointer = await this.readPointer(id).catch(() => null);
+      const pointer = await this.readPointer(id);
       const currentVersion = pointer?.currentVersion;
       const currentStatus = versions.find((item) => item.version === currentVersion)?.status;
 

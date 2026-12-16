@@ -89,6 +89,8 @@ import {
   dangerStepsOf,
 } from './state/gui-reducer.js';
 import type { AppAction } from './state/app-reducer.js';
+import { revealCard } from './state/card-navigation.js';
+import { layoutForWidth, type LayoutBreakpoint } from './state/responsive.js';
 import { useGuiStore } from './state/gui-store.js';
 import { deriveRunCard, latestRunIdOf, runCardStatus, type RunCardView } from './state/stores.js';
 import {
@@ -221,6 +223,12 @@ function savedWorkspacePath(): string {
 export function App(): ReactNode {
   const state = useGuiStore((store) => store.app);
   const dispatch = useGuiStore((store) => store.dispatch);
+  const [layout, setLayout] = useState<LayoutBreakpoint>(() =>
+    typeof window === 'undefined' ? 'wide' : layoutForWidth(window.innerWidth),
+  );
+  const [leftOpen, setLeftOpen] = useState(false);
+  const flowRef = useRef<HTMLDivElement | null>(null);
+  const previousLayout = useRef<LayoutBreakpoint | undefined>(undefined);
   const [snapshot, setSnapshot] = useState<Snapshots>(initialSnapshot);
   /** 已在途的 checkpoint 重建；按钮禁用之外再加一道去重，绝不重复发 resume。 */
   const rebuilds = useRef<Set<string>>(new Set());
@@ -263,6 +271,26 @@ export function App(): ReactNode {
   const [picker, setPicker] = useState<WindowPickerState>(INITIAL_WINDOW_PICKER);
   const probeBaseline = useRef<string | undefined>(undefined);
   const probeErrorBaseline = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = (): void => setLayout(layoutForWidth(window.innerWidth));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // 窄于 1200px 默认收成 48px 图标条/抽屉；跨断点时关闭自动展开，宽屏恢复默认展开。
+  useEffect(() => {
+    const previous = previousLayout.current;
+    previousLayout.current = layout;
+    if (previous === undefined) {
+      if (layout !== 'wide') dispatch({ kind: 'rightRailCollapsed', collapsed: true });
+      return;
+    }
+    if (layout === previous) return;
+    dispatch({ kind: 'rightRailCollapsed', collapsed: layout !== 'wide' });
+    if (layout !== 'narrow') setLeftOpen(false);
+  }, [layout, dispatch]);
 
   const refreshCapability = useCallback(async (): Promise<CapabilitySnapshot | undefined> => {
     if (bridge === undefined) return undefined;
@@ -952,6 +980,23 @@ export function App(): ReactNode {
       : run.pendingSideEffects.length + (run.recovery?.pendingSideEffects.length ?? 0);
   const running = runCard !== undefined && runCardStatus(run as never) !== undefined && runCard.canStop;
 
+  const jumpToCard = useCallback((): void => {
+    const target =
+      pendingAuth !== undefined
+        ? ({ cardType: 'authorization', id: pendingAuth } as const)
+        : run === undefined
+          ? undefined
+          : ({ cardType: 'run', id: run.runId } as const);
+    if (target === undefined) return;
+    if (
+      !revealCard(flowRef.current, target) &&
+      target.cardType === 'authorization' &&
+      run !== undefined
+    ) {
+      revealCard(flowRef.current, { cardType: 'run', id: run.runId });
+    }
+  }, [pendingAuth, run]);
+
   const actions: GuiActions = useMemo(() => {
     const send = (channel: string, payload: unknown): void => {
       if (bridge === undefined) return;
@@ -1474,7 +1519,12 @@ export function App(): ReactNode {
   );
 
   return (
-    <div className="shell" data-right-collapsed={state.gui.ui.rightCollapsed}>
+    <div
+      className="shell"
+      data-right-collapsed={state.gui.ui.rightCollapsed}
+      data-left-open={leftOpen}
+      data-layout={layout}
+    >
       <LeftRail
         sessions={state.gui.session.sessions}
         currentSessionId={state.gui.session.currentSessionId}
@@ -1488,10 +1538,34 @@ export function App(): ReactNode {
         onRefreshWorkflows={loadWorkflows}
         onRetryWorkflow={retryWorkflow}
         onOpenEntry={openRailEntry}
+        onClose={layout === 'narrow' ? () => setLeftOpen(false) : undefined}
       />
 
       <main className="center">
         <header className="titlebar">
+          <Button
+            variant="quiet"
+            className="narrow-entry"
+            onClick={() => setLeftOpen((open) => !open)}
+            ariaLabel={leftOpen ? T.app.closeNavigation : T.app.openNavigation}
+            aria-expanded={leftOpen}
+          >
+            {T.app.sessions}
+          </Button>
+          <Button
+            variant="quiet"
+            className="narrow-entry"
+            onClick={() =>
+              dispatch({
+                kind: 'rightRailCollapsed',
+                collapsed: !state.gui.ui.rightCollapsed,
+              })
+            }
+            ariaLabel={state.gui.ui.rightCollapsed ? T.rightRail.expand : T.rightRail.collapse}
+            aria-expanded={!state.gui.ui.rightCollapsed}
+          >
+            {T.rightRail.status}
+          </Button>
           <h1 title={sessionHeading(session, round)}>
             {session?.title ?? sessionHeading(session, round)}
           </h1>
@@ -1552,6 +1626,7 @@ export function App(): ReactNode {
           streamNotice={state.streamNotice}
           runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
           onOpenRuntimeConfig={() => openSettings('runtime')}
+          flowRef={flowRef}
         />
 
         <RecordingBar
@@ -1618,6 +1693,7 @@ export function App(): ReactNode {
 
       <RightRail
         collapsed={state.gui.ui.rightCollapsed}
+        sectionsCollapsed={state.gui.ui.collapsedSections}
         mode={mode}
         workspacePath={workspace.path.trim().length === 0 ? undefined : workspace.path}
         capability={snapshot.capability}
@@ -1628,12 +1704,19 @@ export function App(): ReactNode {
         probing={picker.probing}
         pendingAuthCount={run?.pendingAuthIds.length ?? 0}
         pendingSideEffectCount={pendingSideEffects}
+        onExpand={() => dispatch({ kind: 'rightRailCollapsed', collapsed: false })}
+        onCollapse={() => dispatch({ kind: 'rightRailCollapsed', collapsed: true })}
+        onToggleSection={(section) =>
+          dispatch({
+            kind: 'sectionCollapsed',
+            section,
+            collapsed: !state.gui.ui.collapsedSections[section],
+          })
+        }
         onChooseWindow={openWindowPicker}
         onReprobe={() => reprobe('user_request')}
         onMarkAnomaly={() => reprobe('input_anomaly')}
-        onJumpToCard={() => {
-          if (pendingAuth !== undefined) dispatch({ kind: 'toggle', id: pendingAuth });
-        }}
+        onJumpToCard={jumpToCard}
         onManageSchedules={() => {
           setScheduleError(undefined);
           openSettings('schedule');

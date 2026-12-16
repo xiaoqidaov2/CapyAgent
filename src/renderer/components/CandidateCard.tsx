@@ -61,7 +61,7 @@ export function CandidateCard(props: CandidateCardProps): ReactNode {
       role="region"
       aria-label={`${T.candidateCard.title} · ${status}`}
     >
-      <header className="card-head">
+      <header className="card-head" data-card-focus tabIndex={-1}>
         <h3>{T.candidateCard.title}</h3>
         <Badge>
           {view.candidateType === 'workflow' ? T.candidateCard.workflow : T.candidateCard.skill}

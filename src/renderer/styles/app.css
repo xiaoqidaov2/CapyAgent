@@ -42,22 +42,88 @@
   display: grid;
   grid-template-columns: var(--rail-left) minmax(var(--center-min), 1fr) var(--rail-right);
   height: 100vh;
-  min-width: 900px;
+  min-width: 0;
 }
 
 .shell[data-right-collapsed="true"] {
   grid-template-columns: var(--rail-left) minmax(var(--center-min), 1fr) var(--rail-right-collapsed);
 }
 
-@media (max-width: 1200px) {
-  .shell {
-    grid-template-columns: var(--rail-left) minmax(var(--center-min), 1fr) var(--rail-right-collapsed);
+.narrow-entry {
+  display: none;
+}
+
+/* 900–1199px：右栏收为 48px 图标条；手动展开时以 320px overlay 覆盖，不挤压中栏。 */
+@media (min-width: 900px) and (max-width: 1199.98px) {
+  .shell,
+  .shell[data-right-collapsed="true"],
+  .shell[data-right-collapsed="false"] {
+    grid-template-columns: var(--rail-left) minmax(0, 1fr) var(--rail-right-collapsed);
+  }
+
+  .shell[data-right-collapsed="false"] > .rail-right {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: var(--rail-right);
+    max-width: 88vw;
+    z-index: 18;
+    box-shadow: var(--shadow-sheet);
   }
 }
 
-@media (max-width: 900px) {
-  .shell {
-    grid-template-columns: 0 minmax(var(--center-min), 1fr) var(--rail-right-collapsed);
+/* <900px：中栏全宽；左栏与右栏都以抽屉覆盖，不在窄列里压缩完整内容。 */
+@media (max-width: 899.98px) {
+  .shell,
+  .shell[data-right-collapsed="true"],
+  .shell[data-right-collapsed="false"] {
+    grid-template-columns: 0 minmax(0, 1fr) 0;
+  }
+
+  .narrow-entry {
+    display: inline-flex;
+  }
+
+  .rail-left {
+    display: none;
+  }
+
+  .shell[data-left-open="true"] > .rail-left {
+    display: flex;
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: var(--rail-left);
+    max-width: 88vw;
+    z-index: 20;
+    box-shadow: var(--shadow-sheet);
+  }
+
+  .rail-right {
+    display: none;
+  }
+
+  .shell[data-right-collapsed="false"] > .rail-right {
+    display: flex;
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: var(--rail-right);
+    max-width: 88vw;
+    z-index: 20;
+    box-shadow: var(--shadow-sheet);
+  }
+
+  .titlebar {
+    gap: var(--sp-6);
+    padding: 0 var(--sp-10);
+  }
+
+  .titlebar-meta {
+    display: none;
   }
 }
 
@@ -79,6 +145,45 @@
   min-height: 0;
   overflow: auto;
   padding: 4px 0 12px;
+}
+
+.rail-top {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-6);
+  padding: 6px 8px 0 12px;
+}
+
+.rail-top .banner {
+  flex: 1;
+  min-width: 0;
+}
+
+.rail-collapse,
+.rail-expand,
+.rail-close {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+  flex: none;
+}
+
+.rail-close {
+  margin-left: auto;
+}
+
+.rail-chevron {
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  flex: none;
+}
+
+.rail-chevron[data-direction="left"] {
+  transform: rotate(135deg);
 }
 
 .center {
@@ -891,7 +996,6 @@
   font-weight: 600;
   letter-spacing: 0.4px;
   color: var(--text-2);
-  cursor: pointer;
   text-align: left;
 }
 
@@ -900,6 +1004,41 @@
   font-size: var(--fs-meta);
   font-weight: 600;
   color: var(--text-1);
+}
+
+.section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-height: 24px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--text-1);
+  font: inherit;
+  cursor: pointer;
+}
+
+.section-chevron {
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  flex: none;
+}
+
+.section-chevron[data-collapsed="true"] {
+  transform: rotate(-45deg);
+}
+
+.section-summary {
+  padding: 0 var(--sp-12) var(--sp-8);
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .section-body {
@@ -953,13 +1092,23 @@
   display: inline-flex;
   align-items: center;
   gap: var(--sp-4);
-  border: 1px solid var(--red-border);
-  background: var(--red-soft);
-  color: var(--red);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-1);
   border-radius: var(--r-button);
   padding: 3px var(--sp-8);
   font-size: var(--fs-meta);
   cursor: pointer;
+}
+
+.jump:hover {
+  background: var(--hover);
+}
+
+.jump[data-blocking="true"] {
+  border-color: var(--red-border);
+  background: var(--red-soft);
+  color: var(--red);
 }
 
 .collapsed-rail {

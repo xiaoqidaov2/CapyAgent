@@ -407,6 +407,19 @@ export type CapabilityStoreState = {
 
 export type UiSheet = 'assets' | 'versions' | 'logs' | 'settings' | 'schedules';
 
+export const RIGHT_RAIL_SECTIONS = ['connection', 'currentRun', 'schedules', 'activity'] as const;
+
+export type RightRailSectionId = (typeof RIGHT_RAIL_SECTIONS)[number];
+
+export type RightRailSectionCollapse = Record<RightRailSectionId, boolean>;
+
+export const DEFAULT_COLLAPSED_SECTIONS: RightRailSectionCollapse = {
+  connection: false,
+  currentRun: false,
+  schedules: true,
+  activity: true,
+};
+
 export type UiToast = {
   toastId: string;
   severity: Notice['severity'];
@@ -417,7 +430,7 @@ export type UiStoreState = {
   leftWidth: number;
   rightCollapsed: boolean;
   openSheet: UiSheet | undefined;
-  collapsedSections: Record<string, boolean>;
+  collapsedSections: RightRailSectionCollapse;
   toasts: UiToast[];
 };
 
@@ -483,7 +496,7 @@ export function initialGuiState(): GuiState {
       leftWidth: LEFT_RAIL_DEFAULT_WIDTH,
       rightCollapsed: false,
       openSheet: undefined,
-      collapsedSections: {},
+      collapsedSections: { ...DEFAULT_COLLAPSED_SECTIONS },
       toasts: [],
     },
   };

@@ -22,10 +22,12 @@ import {
   markRunRebuilding,
   setDialog,
   setDraft,
+  setRightRailCollapsed,
+  setSectionCollapsed,
   settleRunRebuilt,
   toggleExpanded,
 } from './gui-reducer.js';
-import { mergeSessions } from './stores.js';
+import { mergeSessions, type RightRailSectionId } from './stores.js';
 
 /**
  * GUI 应用动作与纯 reducer（TRD §7.8）。
@@ -62,6 +64,8 @@ export type AppAction =
   | { kind: 'evidence'; runId: string; steps: Parameters<typeof applyRunEvidence>[2] }
   | { kind: 'evidenceFailed'; runId: string; message: string }
   | { kind: 'toggle'; id: string }
+  | { kind: 'rightRailCollapsed'; collapsed: boolean }
+  | { kind: 'sectionCollapsed'; section: RightRailSectionId; collapsed: boolean }
   | { kind: 'dialog'; dialog: GuiAppState['dialog'] }
   | { kind: 'draft'; text: string }
   | { kind: 'notice'; severity: 'info' | 'warning' | 'error'; text: string };
@@ -105,6 +109,10 @@ export function reduceAppState(state: GuiAppState, action: AppAction): GuiAppSta
       return failRunEvidence(state, action.runId, action.message);
     case 'toggle':
       return toggleExpanded(state, action.id);
+    case 'rightRailCollapsed':
+      return setRightRailCollapsed(state, action.collapsed);
+    case 'sectionCollapsed':
+      return setSectionCollapsed(state, action.section, action.collapsed);
     case 'dialog':
       return setDialog(state, action.dialog);
     case 'draft':

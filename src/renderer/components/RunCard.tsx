@@ -159,7 +159,7 @@ export function RunCard(props: RunCardProps): ReactNode {
       data-card-id={view.runId}
       data-status={view.status}
     >
-      <header className="card-head">
+      <header className="card-head" data-card-focus tabIndex={-1}>
         <StatusDot tone={tone} />
         <h3>{T.runCard.title}</h3>
         <span aria-live="polite">

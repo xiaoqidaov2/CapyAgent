@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import type {
   CandidateView,
   ConversationItem,
@@ -34,12 +34,14 @@ export type ConversationProps = {
   /** 缺少 gui-runtime.json：空态给出可操作的配置入口。 */
   runtimeConfigMissing: boolean;
   onOpenRuntimeConfig: () => void;
+  /** 对话流滚动容器；右栏定位卡片时用它查找目标。 */
+  flowRef?: RefObject<HTMLDivElement | null>;
 };
 
 export function Conversation(props: ConversationProps): ReactNode {
   if (props.empty) {
     return (
-      <div className="flow" data-empty="true">
+      <div className="flow" data-empty="true" ref={props.flowRef}>
         <div className="empty-state">
           <h2>{T.empty.title}</h2>
           <p>{T.empty.body}</p>
@@ -72,7 +74,7 @@ export function Conversation(props: ConversationProps): ReactNode {
   }
 
   return (
-    <div className="flow">
+    <div className="flow" ref={props.flowRef}>
       {props.streamNotice === undefined ? null : (
         <div className="banner" data-severity="warning" role="status">
           {props.streamNotice}

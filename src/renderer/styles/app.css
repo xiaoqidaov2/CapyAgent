@@ -32,8 +32,8 @@
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 /* ---------------------------------------------------------------- shell */
@@ -62,7 +62,8 @@
 }
 
 .rail-left {
-  background: linear-gradient(180deg, var(--rail-bg-top), var(--rail-bg-bottom));
+  background: var(--surface);
+  border-right: 1px solid var(--border);
   color: var(--rail-text);
   display: flex;
   flex-direction: column;
@@ -70,9 +71,8 @@
   padding: 14px 12px 10px;
   gap: 12px;
 }
-
 .rail-right {
-  background: #f7f9f6;
+  background: var(--panel);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -108,12 +108,11 @@
   width: 28px;
   height: 28px;
   flex: none;
-  border-radius: 8px;
-  background: linear-gradient(145deg, var(--accent-bright), var(--accent));
-  color: #ffffff;
+  border-radius: var(--r-button);
+  background: var(--subtle);
+  color: var(--text-1);
   font-size: 13px;
   font-weight: 700;
-  box-shadow: 0 2px 8px #0b6b5b4d;
 }
 
 .rail-heading {
@@ -190,10 +189,10 @@
 }
 
 .session[aria-current="true"] {
-  background: var(--rail-surface);
-  border-color: var(--rail-border);
+  background: var(--selected-bg);
+  border-color: var(--border);
   color: var(--rail-text);
-  box-shadow: inset 2px 0 0 var(--accent-bright);
+  border-left: 2px solid var(--focus);
 }
 
 .session-title {
@@ -215,8 +214,8 @@
 }
 
 .rail-left .session-meta .badge {
-  background: #1d3129;
-  border-color: #2a463b;
+  background: var(--selected-bg);
+  border-color: var(--border);
   color: var(--rail-text-dim);
 }
 
@@ -240,16 +239,16 @@
   color: var(--rail-text);
 }
 
-/* 版本状态未知（Issue #66）：保留条目与重试，不显示旧 published 徽标。 */
+/* 版本状态未知：保留条目与重试，不显示不存在的生命周期徽标。 */
 .workflow-item-unknown {
   gap: var(--sp-2);
   cursor: default;
-  border-color: #5b2a26;
-  background: #2a1714;
+  border-color: var(--red-border);
+  background: var(--red-soft);
 }
 
 .workflow-item-unknown:hover {
-  background: #2a1714;
+  background: var(--red-soft);
   color: var(--rail-text-dim);
 }
 
@@ -389,22 +388,21 @@
 }
 
 .banner[data-severity="privacy"] {
-  border-color: var(--border-strong);
-  background: var(--blue-soft);
-  color: var(--blue);
+  border-color: var(--info-border);
+  background: var(--info-soft);
+  color: var(--info);
 }
 
 .bubble-user {
   align-self: flex-end;
   max-width: 72%;
   margin: var(--sp-4) 0 var(--sp-2);
-  background: var(--ink);
-  color: #f2f5f2;
-  border-radius: 10px;
+  background: var(--selected-bg);
+  color: var(--text-1);
+  border-radius: var(--r-card);
   padding: 9px 13px;
   font-size: var(--fs-card-title);
   line-height: 1.5;
-  box-shadow: 0 2px 10px #0c151314;
 }
 
 .progress-group {
@@ -430,7 +428,7 @@
 }
 
 .progress-reason {
-  color: var(--blue);
+  color: var(--info);
   font-size: var(--fs-meta);
 }
 
@@ -530,18 +528,18 @@
   padding-right: 6px;
   font-size: 8.5px;
   letter-spacing: 0.2px;
-  color: #9aa7a1;
+  color: var(--text-3);
   line-height: 1.1;
 }
 
 .phase-bar {
   height: 3px;
   border-radius: 2px;
-  background: #e6eae7;
+  background: var(--border);
 }
 
 .phase[data-state="done"] .phase-bar {
-  background: #4fb8a0;
+  background: var(--success);
 }
 
 .phase[data-state="done"] {
@@ -550,13 +548,12 @@
 }
 
 .phase[data-state="current"] {
-  color: var(--accent);
+  color: var(--text-1);
   font-weight: 700;
 }
 
 .phase[data-state="current"] .phase-bar {
-  background: var(--accent);
-  box-shadow: 0 0 0 2px #0e7c6b26;
+  background: var(--text-1);
 }
 
 /* -------------------------------------------------------------- budgets */
@@ -583,8 +580,7 @@
 .run-shot .frame-thumb {
   max-width: 100%;
   margin-top: 0;
-  border-radius: 8px;
-  box-shadow: 0 2px 10px #0e16131a;
+  border-radius: var(--r-card);
 }
 
 .budgets {
@@ -615,13 +611,13 @@
   order: 2;
   height: 4px;
   border-radius: 2px;
-  background: #edf0ee;
+  background: var(--border);
   overflow: hidden;
 }
 
 .budget-fill {
   height: 100%;
-  background: var(--accent);
+  background: var(--text-2);
 }
 
 .budget-fill[data-warn="true"] {
@@ -822,9 +818,8 @@
 }
 
 .segmented button[data-state="on"] {
-  background: var(--surface);
+  background: var(--selected-bg);
   color: var(--text-1);
-  box-shadow: 0 1px 2px #12182014;
 }
 
 .segmented[data-locked="true"] button {
@@ -857,13 +852,11 @@
 }
 
 .composer-input textarea::placeholder {
-  color: #93a09a;
+  color: var(--placeholder);
 }
 
 .composer-input textarea:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px #0e7c6b1f;
+  border-color: var(--focus);
 }
 
 .composer-input textarea[disabled] {
@@ -882,7 +875,7 @@
 /* ------------------------------------------------------------ right rail */
 
 .section {
-  border-bottom: 1px solid #e9edea;
+  border-bottom: 1px solid var(--border);
   padding: 2px 0;
 }
 
@@ -942,7 +935,7 @@
   border-radius: var(--r-input);
   padding: 7px 4px;
   text-align: center;
-  background: #f4f6f4;
+  background: var(--subtle);
 }
 
 .metric b {
@@ -982,7 +975,7 @@
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: #12182059;
+  background: var(--sheet-backdrop);
   display: grid;
   place-items: center;
   z-index: 20;
@@ -1114,9 +1107,8 @@
   justify-content: center;
   margin-top: var(--sp-4);
   border: 1px dashed var(--border-strong);
-  border-radius: 8px;
-  background:
-    radial-gradient(120% 90% at 20% 0%, #ffffff 0%, #eef3f0 60%, #e7eeea 100%);
+  border-radius: var(--r-card);
+  background: var(--subtle);
   padding: 14px;
   min-height: 96px;
   font-size: var(--fs-meta);
@@ -1658,9 +1650,7 @@
 }
 
 .workspace-field input:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px #0e7c6b1f;
+  border-color: var(--focus);
 }
 
 .workspace-status {
@@ -1780,10 +1770,10 @@
   gap: var(--sp-4);
   align-items: flex-start;
   padding: 6px 8px;
-  border: 1px solid #5b2a26;
+  border: 1px solid var(--red-border);
   border-radius: var(--r-input);
-  background: #2a1714;
-  color: #f4b9b2;
+  background: var(--red-soft);
+  color: var(--red);
   font-size: var(--fs-micro);
 }
 
@@ -1816,7 +1806,7 @@
   z-index: 30;
   display: flex;
   justify-content: flex-end;
-  background: #0b141159;
+  background: var(--sheet-backdrop);
 }
 
 .sheet {
@@ -1825,7 +1815,7 @@
   width: min(560px, 94vw);
   height: 100%;
   background: var(--surface);
-  box-shadow: -18px 0 48px #0e161333;
+  box-shadow: var(--shadow-sheet);
   animation: sheet-in 140ms ease-out;
 }
 

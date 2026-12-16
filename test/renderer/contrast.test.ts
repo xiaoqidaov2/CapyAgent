@@ -33,25 +33,20 @@ const CSS_TOKEN: Record<string, string> = {
   text1: 'text-1',
   text2: 'text-2',
   text3: 'text-3',
-  accent: 'accent',
-  accentSoft: 'accent-soft',
-  accentBorder: 'accent-border',
   amber: 'amber',
   amberSoft: 'amber-soft',
   amberBorder: 'amber-border',
   red: 'red',
   redSoft: 'red-soft',
   redBorder: 'red-border',
-  blue: 'blue',
-  blueSoft: 'blue-soft',
-  ink: 'ink',
-  // v0.2 会话栏（深色）令牌：同一套 4.5:1 门槛。
-  railSurface: 'rail-surface',
-  railBorder: 'rail-border',
-  railText: 'rail-text',
-  railTextDim: 'rail-text-dim',
-  railMuted: 'rail-muted',
-  railFaint: 'rail-faint',
+  info: 'info',
+  infoSoft: 'info-soft',
+  infoBorder: 'info-border',
+  focus: 'focus',
+  selectedBg: 'selected-bg',
+  success: 'success',
+  successSoft: 'success-soft',
+  successBorder: 'success-border',
 };
 
 type DesignRow = { token: string; hex: string; ratio: number | null; note: string };
@@ -81,7 +76,7 @@ function documentedBackground(note: string): string {
 }
 
 /** 非文本边界令牌（输入框、次级按钮）：WCAG 1.4.11 用 3:1。 */
-const BOUNDARY_TOKENS: Record<string, true> = { borderStrong: true };
+const BOUNDARY_TOKENS: Record<string, true> = { borderStrong: true, focus: true };
 
 function designPairs(rows: readonly DesignRow[]): ContrastPair[] {
   return rows
@@ -138,11 +133,14 @@ test('配对达到各自门槛（正文 4.5:1 / 边界 3:1），且实际比值�
   }
 });
 
-test('text-3 在 panel 与 bg 上也达到正文 4.5:1', (t) => {
+test('元信息和占位提示在浅色表面达到正文 4.5:1', (t) => {
   const tokens = parseColorTokens(readFileSync(TOKENS_PATH, 'utf8'));
   const pairs: ContrastPair[] = [
     { name: 'text-3 / panel', fg: 'text-3', bg: 'panel', size: 'body' },
     { name: 'text-3 / bg', fg: 'text-3', bg: 'bg', size: 'body' },
+    { name: 'text-3 / selected-bg', fg: 'text-3', bg: 'selected-bg', size: 'body' },
+    { name: 'placeholder / surface', fg: 'placeholder', bg: 'surface', size: 'body' },
+    { name: 'rail-faint / rail-surface', fg: 'rail-faint', bg: 'rail-surface', size: 'body' },
   ];
   for (const result of auditPairs(tokens, pairs)) {
     t.diagnostic(
@@ -162,11 +160,12 @@ test('border-strong 在 surface 上达到 3:1 组件边界门槛', (t) => {
   assert.equal(result.passed, true, `border-strong / surface 只有 ${result.ratio.toFixed(2)}:1`);
 });
 
-test('实际组件配对（accent 徽标、主按钮）也达到 4.5:1', (t) => {
+test('实际组件配对（当前徽标、主按钮、危险按钮）达到 4.5:1', (t) => {
   const tokens = parseColorTokens(readFileSync(TOKENS_PATH, 'utf8'));
   const pairs: ContrastPair[] = [
-    { name: 'accent / accent-soft', fg: 'accent', bg: 'accent-soft', size: 'body' },
-    { name: 'white / accent（主按钮）', fg: 'surface', bg: 'accent', size: 'body' },
+    { name: 'text-1 / selected-bg（当前徽标）', fg: 'text-1', bg: 'selected-bg', size: 'body' },
+    { name: 'surface / text-1（主按钮）', fg: 'surface', bg: 'text-1', size: 'body' },
+    { name: 'red / surface（危险按钮）', fg: 'red', bg: 'surface', size: 'body' },
   ];
   for (const result of auditPairs(tokens, pairs)) {
     t.diagnostic(

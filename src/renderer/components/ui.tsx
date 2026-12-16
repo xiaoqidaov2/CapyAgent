@@ -13,12 +13,12 @@ export { Badge, Button };
 /** 状态点：颜色之外必须有文字（设计规范 §8「图标 + 文字 + 颜色」）。 */
 export function StatusDot(props: { tone: Tone }): ReactNode {
   const color =
-    props.tone === 'accent'
-      ? 'var(--accent)'
-      : props.tone === 'warning'
-        ? 'var(--amber)'
-        : props.tone === 'danger'
-          ? 'var(--red)'
+    props.tone === 'warning'
+      ? 'var(--amber)'
+      : props.tone === 'danger'
+        ? 'var(--red)'
+        : props.tone === 'info'
+          ? 'var(--info)'
           : 'var(--text-3)';
   return (
     <span

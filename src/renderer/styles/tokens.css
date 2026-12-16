@@ -1,46 +1,58 @@
-/*
- * 设计令牌 — 逐项对照 docs/ui/DESIGN.md §2（v0.2：深色会话栏 + 玉色强调）。
- * 语义名 + 单一色值；加 dark 值时不改组件。生产字体栈按 TRD §7.9。
- */
+/* 设计令牌：纯白层级、黑灰文字与低饱和状态色。 */
 
 :root {
-  /* 2.1 主色板 */
-  --bg: #f1f4f2;
-  --panel: #fbfcfa;
+  /* surfaces, boundaries, and text */
+  --bg: #fafafa;
+  --panel: #fcfcfc;
   --surface: #ffffff;
-  --subtle: #f2f5f3;
-  --border: #e2e8e4;
-  --border-strong: #7a9083;
-  --text-1: #0e1613;
-  --text-2: #56635d;
-  --text-3: #64726b;
-  --accent: #0e7c6b;
-  --accent-bright: #17a085;
-  --accent-soft: #e8f4ef;
-  --accent-border: #bfe0d6;
-  --amber: #955700;
-  --amber-soft: #fbf2e1;
-  --amber-border: #efd5ac;
-  --red: #b42318;
-  --red-soft: #fdf0ee;
-  --red-border: #f0c7c2;
-  --blue: #1d5fa8;
-  --blue-soft: #edf3fb;
-  --ink: #0c1513;
-  --disabled-fg: #98a4b2;
-  --disabled-bg: #e9edf2;
+  --subtle: #f6f6f6;
+  --hover: #f7f7f8;
+  --selected-bg: #f3f4f6;
+  --border: #e7e7e9;
+  --border-strong: #898b90;
+  --text-1: #202124;
+  --text-2: #55575c;
+  --text-3: #6b6e74;
+  --placeholder: #6b6e74;
+  --focus: #4b4d52;
 
-  /* 2.1b 会话栏（深色） */
-  --rail-bg-top: #132019;
-  --rail-bg-bottom: #0a1310;
-  --rail-surface: #16211d;
-  --rail-border: #26352f;
-  --rail-text: #eaf1ec;
-  --rail-text-dim: #c9d6cf;
-  --rail-muted: #8fa39b;
-  --rail-faint: #7d9188;
+  /* neutral action and selection aliases retained for existing callers */
+  --accent: #202124;
+  --accent-bright: #4b4d52;
+  --accent-soft: #f3f4f6;
+  --accent-border: #c9cace;
+  --primary-hover: #111214;
 
-  /* 2.2 字体 */
+  /* restrained semantic signals */
+  --success: #52705a;
+  --success-soft: #f3f7f4;
+  --success-border: #dce7df;
+  --amber: #806845;
+  --amber-soft: #faf7f1;
+  --amber-border: #e9e0d2;
+  --red: #8a5551;
+  --red-soft: #faf4f3;
+  --red-border: #eadbd9;
+  --info: #60636a;
+  --info-soft: #f6f6f7;
+  --info-border: #e4e4e6;
+
+  --ink: #202124;
+  --disabled-fg: #92959b;
+  --disabled-bg: #f0f0f1;
+  --sheet-backdrop: rgba(32, 33, 36, 0.18);
+
+  /* all rails use the same white/gray surface hierarchy */
+  --rail-bg-top: #fafafa;
+  --rail-bg-bottom: #fafafa;
+  --rail-surface: #f6f6f6;
+  --rail-border: #e7e7e9;
+  --rail-text: #202124;
+  --rail-text-dim: #55575c;
+  --rail-muted: #6b6e74;
+  --rail-faint: #6b6e74;
+
+  /* typography */
   --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-mono: "Cascadia Mono", Consolas, monospace;
   --fs-board: 20px;
@@ -55,7 +67,7 @@
   --lh-title: 1.25;
   --lh-micro: 1.25;
 
-  /* 2.3 间距 / 圆角 / 阴影 */
+  /* spacing, geometry, and elevation */
   --sp-2: 2px;
   --sp-4: 4px;
   --sp-5: 5px;
@@ -69,15 +81,16 @@
   --sp-18: 18px;
   --sp-20: 20px;
   --r-badge: 4px;
-  --r-button: 6px;
-  --r-input: 8px;
-  --r-card: 11px;
-  --r-dialog: 12px;
-  --shadow-card: 0 8px 20px #0e16130d;
-  --shadow-dialog: 0 18px 48px #0e161333;
-  --shadow-menu: 0 10px 24px #0e161326;
+  --r-button: 5px;
+  --r-input: 6px;
+  --r-card: 8px;
+  --r-dialog: 8px;
+  --shadow-card: none;
+  --shadow-sheet: 0 8px 24px rgba(0, 0, 0, 0.08);
+  --shadow-dialog: 0 10px 30px rgba(0, 0, 0, 0.1);
+  --shadow-menu: 0 6px 18px rgba(0, 0, 0, 0.08);
 
-  /* 3.1 三栏（1440×900 基准） */
+  /* three-column shell */
   --rail-left: 280px;
   --rail-left-min: 240px;
   --rail-left-max: 360px;

@@ -17,11 +17,13 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-1)] hover:border-[var(--text-3)]',
-        primary: 'border-[var(--accent)] bg-[var(--accent)] text-[var(--surface)]',
-        danger: 'border-[var(--red)] bg-[var(--red)] text-[var(--surface)]',
+          'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-1)] hover:bg-[var(--hover)]',
+        primary:
+          'border-[var(--text-1)] bg-[var(--text-1)] text-[var(--surface)] hover:border-[var(--primary-hover)] hover:bg-[var(--primary-hover)]',
+        danger:
+          'border-[var(--red-border)] bg-[var(--surface)] text-[var(--red)] hover:border-[var(--red)]',
         stop: 'border-[var(--red-border)] bg-[var(--surface)] text-[var(--red)]',
-        quiet: 'border-transparent bg-transparent text-[var(--text-2)]',
+        quiet: 'border-transparent bg-transparent text-[var(--text-2)] hover:bg-[var(--hover)]',
       },
     },
     defaultVariants: { variant: 'default' },

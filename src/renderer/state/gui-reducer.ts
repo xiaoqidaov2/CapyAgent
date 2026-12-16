@@ -22,6 +22,7 @@ import {
   initialGuiState,
   initialRunView,
   mergeSessions,
+  type RightRailSectionId,
   type RunRecoveryBlockedReason,
   type RunRecoveryView,
   type RunViewState,
@@ -401,6 +402,34 @@ export function applyRejected(
 
 export function toggleExpanded(state: GuiAppState, id: string): GuiAppState {
   return { ...state, expanded: { ...state.expanded, [id]: state.expanded[id] !== true } };
+}
+
+/** 右栏整栏折叠/展开；相同值保持原引用。 */
+export function setRightRailCollapsed(state: GuiAppState, collapsed: boolean): GuiAppState {
+  if (state.gui.ui.rightCollapsed === collapsed) return state;
+  return {
+    ...state,
+    gui: { ...state.gui, ui: { ...state.gui.ui, rightCollapsed: collapsed } },
+  };
+}
+
+/** 右栏分区折叠/展开；连接、当前运行、定时任务、今日活动共用同一状态映射。 */
+export function setSectionCollapsed(
+  state: GuiAppState,
+  section: RightRailSectionId,
+  collapsed: boolean,
+): GuiAppState {
+  if (state.gui.ui.collapsedSections[section] === collapsed) return state;
+  return {
+    ...state,
+    gui: {
+      ...state.gui,
+      ui: {
+        ...state.gui.ui,
+        collapsedSections: { ...state.gui.ui.collapsedSections, [section]: collapsed },
+      },
+    },
+  };
 }
 
 export function setDialog(state: GuiAppState, dialog: GuiDialog | undefined): GuiAppState {

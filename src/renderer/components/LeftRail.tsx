@@ -5,7 +5,7 @@ import { fill, T } from '../i18n/zh-CN.js';
 import type { WorkflowChoice } from '../state/rerun-workflows.js';
 import type { UnknownWorkflow } from '../state/workflow-list.js';
 import { filterSessions, filterWorkflows } from '../state/rail-filter.js';
-import { Badge, StatusDot } from './ui.js';
+import { Badge, Button, StatusDot } from './ui.js';
 
 /**
  * 左栏（设计规范 §3.1）：搜索同时过滤会话与已发布 Workflow；
@@ -38,6 +38,7 @@ export type LeftRailProps = {
   readonly onRefreshWorkflows: () => void;
   readonly onRetryWorkflow: (assetId: string) => void;
   readonly onOpenEntry: (entry: RailEntry) => void;
+  readonly onClose?: (() => void) | undefined;
 };
 
 function isSelected(selected: WorkflowChoice | undefined, choice: WorkflowChoice): boolean {
@@ -72,6 +73,17 @@ export function LeftRail(props: LeftRailProps): ReactNode {
           {T.app.name}{' '}
           <span style={{ color: 'var(--rail-faint)', fontWeight: 400 }}>{T.app.subtitle}</span>
         </span>
+        {props.onClose === undefined ? null : (
+          <Button
+            variant="quiet"
+            className="rail-close"
+            onClick={props.onClose}
+            ariaLabel={T.app.closeNavigation}
+            title={T.app.closeNavigation}
+          >
+            <span aria-hidden="true">×</span>
+          </Button>
+        )}
       </div>
 
       <div className="rail-heading">

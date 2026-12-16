@@ -25,34 +25,9 @@
 | 令牌 | `styles/tokens.css`（值）、`styles/app.css`（组件皮肤） |
 | 文案 | `i18n/zh-CN.ts` |
 
-## 2. 令牌对照（DESIGN.md §2 → CSS 变量）
+## 2. 令牌对照
 
-| 设计令牌 | CSS 变量 | 值 | 用途 |
-|---|---|---|---|
-| `bg` | `--bg` | `#F1F4F2` | 应用底色 |
-| `panel` | `--panel` | `#FBFCFA` | 右栏 |
-| `surface` | `--surface` | `#FFFFFF` | 卡片、弹窗、输入区 |
-| `subtle` | `--subtle` | `#F2F5F3` | 搜索框、分段控件底 |
-| `border` | `--border` | `#E2E8E4` | 常规描边 |
-| `borderStrong` | `--border-strong` | `#7A9083` | 次级按钮、输入框 |
-| `text1` | `--text-1` | `#0E1613` | 标题、正文 |
-| `text2` | `--text-2` | `#56635D` | 次要信息 |
-| `text3` | `--text-3` | `#64726B` | 元信息（≥9.5px） |
-| `accent` | `--accent` | `#0E7C6B` | 运行中、主按钮 |
-| `accentSoft` / `accentBorder` | `--accent-soft` / `--accent-border` | `#E8F4EF` / `#BFE0D6` | 运行/成功徽标、激活会话 |
-| `amber` / `amberSoft` / `amberBorder` | `--amber` / `--amber-soft` / `--amber-border` | `#955700` / `#FBF2E1` / `#EFD5AC` | 警告、待确认 |
-| `red` / `redSoft` / `redBorder` | `--red` / `--red-soft` / `--red-border` | `#B42318` / `#FDF0EE` / `#F0C7C2` | 危险、阻断 |
-| `blue` / `blueSoft` | `--blue` / `--blue-soft` | `#1D5FA8` / `#EDF3FB` | 信息、隐私 |
-| `ink` | `--ink` | `#0C1513` | 用户气泡 |
-| 会话栏 | `--rail-*` | `#132019→#0A1310` / `#16211D` | 左栏深色渐变、搜索与选中底 |
-| 禁用态 | `--disabled-fg` / `--disabled-bg` | `#98A4B2` / `#E9EDF2` | 非活动控件（旁附禁用原因） |
-| 字体栈 | `--font-ui` / `--font-mono` | TRD §7.9 系统栈 | 不打包第三方字体 |
-| 字号阶梯 | `--fs-board` 20 / `--fs-title` 13.5 / `--fs-card-title` 12.5 / `--fs-body` 12 / `--fs-body-sm` 11 / `--fs-meta` 10.5 / `--fs-meta-sm` 10 / `--fs-micro` 9.5 | — | 与 §2.2 一致 |
-| 间距 | `--sp-2` … `--sp-20` | 2/4/6/8/10/12/14/16/20 | — |
-| 圆角 | `--r-badge` 4 / `--r-button` 6 / `--r-input` 8 / `--r-card` 11 / `--r-dialog` 12 | — | 与 DESIGN §2.3 一致 |
-| 阴影 | `--shadow-card` / `--shadow-dialog` / `--shadow-menu` | `0 8 20 #0E16130D` / `0 18 48 #0E161333` / `0 10 24 #0E161326` | 卡片用极浅阴影，浮层用深阴影 |
-| 三栏 | `--rail-left` 280 / `--rail-left-min` 240 / `--rail-left-max` 360 / `--rail-right` 320 / `--rail-right-collapsed` 48 / `--center-min` 560 | — | 断点 1200 / 900 |
-| 标题栏 / 输入区 | `--titlebar-h` 48 / `--composer-h` 128 | — | 输入区按内容自适应 |
+现行颜色、字号与几何见 [DESIGN.md §2](DESIGN.md#2-设计令牌)，实际值由 `src/renderer/styles/tokens.css` 提供。`test/renderer/contrast.test.ts` 核对令牌与正文/边界对比度。
 
 动效：`prefers-reduced-motion` 下动画与过渡时长归零（§8）。
 
@@ -106,7 +81,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 | # | 设计稿 / 要求 | 实现 | 原因与状态 |
 |---|---|---|---|
 | 1 | 组件映射 shadcn/ui（Radix + Tailwind）；PRD §14 列为 G4 组件 | **已迁移（#43 阶段 B）**：Dialog（发布/中断/编辑、运行配置、定时任务、窗口选择）、DropdownMenu（运行卡「更多」）、Tooltip（标题栏与运行卡图标按钮）改用 Radix 基础件；Button/Badge/ToggleGroup 此前已迁；Sheet 仍是手写侧栏（非模态 Dialog） | Radix/CVA/clsx/tailwind-merge 自 #56 起由 electron-vite（Vite/Rollup）在构建期打包，不再依赖手写模块注册表；Portaled 内容用 jsdom + react-dom/client 测试（`test/renderer/dom.ts`），覆盖打开、焦点陷阱、Esc、键盘导航与焦点归还。Radix 的 `use-layout-effect` 在模块求值时读取 `document`，DOM 测试必须先 import `dom-setup.ts`。令牌与 v0.2 像素不变 |
-| 2 | 卡片视觉 | 11px 圆角 + 1px 描边 + 极浅外阴影；浮层用深阴影 | 与 DESIGN v0.2 §2.3 一致；卡片阴影只用于把纸面从画布抬起，不替代层级 |
+| 2 | 卡片视觉 | 8px 圆角 + 1px 描边；无阴影 | 仅 Sheet、Dialog、Menu 等浮层用轻阴影 |
 | 3 | 自绘 36px 标题条 | 不画标题条，中栏标题栏 48px 是应用内容 | TRD §7.1 使用系统原生标题栏 |
 | 4 | 右栏可折叠 48px | 断点与折叠宽度按令牌实现，折叠状态由 `uiStore.rightCollapsed` 控制 | 与 §3.1 一致 |
 | 5 | 资产/版本/日志/设置 Sheet；PRD §11.1 要求它们作为次级入口从左栏或右栏进入 | **已实现（#42）**：左栏底部四个入口；资产/版本双栏 Sheet、设置 Sheet、只读日志 Sheet。资产/版本复用 `asset:list/versions`，设置复用 `settings:get/set`，日志新增 `logs:list/read`（路径围栏 + 1 MiB 上限 + 行数上限） | 四态（加载/失败/空/成功）与重试齐备；日志无清空/写入通道。`docs/LOGS.md` 记录围栏与上限 |

@@ -55,7 +55,7 @@ export function ConfirmCard(props: ConfirmCardProps): ReactNode {
       aria-label={`${T.confirmCard.title} · ${statusText}`}
       aria-live={pending ? 'assertive' : 'polite'}
     >
-      <header className="card-head">
+      <header className="card-head" data-card-focus tabIndex={-1}>
         <Badge tone={tone}>{statusText}</Badge>
         {props.blockingRun && pending ? (
           <Badge tone="danger">{T.confirmCard.blocking}</Badge>

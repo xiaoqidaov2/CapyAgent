@@ -11,6 +11,10 @@ import type {
 } from '../../contracts/ipc.js';
 import { errorText, fill, T } from '../i18n/zh-CN.js';
 import {
+  assertionKindLabel,
+  parseAssertionText,
+} from '../state/assertion-editor.js';
+import {
   DEFAULT_RUNTIME_BUDGET,
   validateRuntimeConfigDraft,
   providerForBaseUrl,
@@ -44,6 +48,7 @@ export type SettingsPanelProps = {
     kind: 'file' | 'directory',
     title: string,
   ) => Promise<string | undefined>;
+  readonly onRerunOnboarding: () => void;
   readonly schedules: readonly ScheduleSummary[];
   readonly scheduleBusy: boolean;
   readonly scheduleError: string | undefined;
@@ -58,6 +63,7 @@ const ADVANCED_FIELDS: Readonly<Record<string, true>> = {
   hostIntegrity: true,
   recognizer: true,
   taskGoalType: true,
+  goalAssertions: true,
   executableArgs: true,
   allowRoots: true,
   modelBaseUrl: true,
@@ -65,6 +71,8 @@ const ADVANCED_FIELDS: Readonly<Record<string, true>> = {
   modelId: true,
   apiKeyFile: true,
   modelTimeoutSeconds: true,
+  maxTokens: true,
+  maxCostUsd: true,
   settleSeconds: true,
   foreground: true,
 };
@@ -174,7 +182,8 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
   const [apiKey, setApiKey] = useState('');
   const [errors, setErrors] = useState<RuntimeConfigErrors>({});
   const [dirty, setDirty] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [runtimeAdvancedOpen, setRuntimeAdvancedOpen] = useState(false);
+  const [modelAdvancedOpen, setModelAdvancedOpen] = useState(false);
   const [confirm, setConfirm] = useState<'close' | 'reload' | undefined>(undefined);
   const focusables = useRef<Record<string, HTMLElement | null>>({});
 
@@ -183,7 +192,8 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
     setErrors({});
     setDirty(false);
     setApiKey('');
-    setAdvancedOpen(false);
+    setRuntimeAdvancedOpen(false);
+    setModelAdvancedOpen(false);
   }, [props.runtime]);
 
   useEffect(() => {
@@ -214,11 +224,13 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
     setErrors(result.errors);
     const keys = Object.keys(result.errors);
     if (keys.length > 0) {
-      if (keys.some((key) => ADVANCED_FIELDS[key] === true)) setAdvancedOpen(true);
       const first = keys[0];
-      if (first !== undefined) {
-        setPane(MODEL_FIELDS[first] === true ? 'model' : 'runtime');
+      const targetPane = first !== undefined && MODEL_FIELDS[first] === true ? 'model' : 'runtime';
+      if (keys.some((key) => ADVANCED_FIELDS[key] === true)) {
+        if (targetPane === 'model') setModelAdvancedOpen(true);
+        else setRuntimeAdvancedOpen(true);
       }
+      setPane(targetPane);
       setTimeout(() => {
         if (first !== undefined) focusables.current[first]?.focus();
       }, 0);
@@ -231,7 +243,18 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
 
   const credential = props.runtimeSaved?.credential ?? props.runtime?.credential;
   const credentialLines = credentialSummary(credential);
-  const advancedSummary = [
+  const parsedAssertions = parseAssertionText(draft.goalAssertions);
+  const assertionSummary = !parsedAssertions.ok
+    ? T.runtimeConfig.assertions.summaryInvalid
+    : parsedAssertions.rows.length === 0
+      ? T.runtimeConfig.assertions.summaryEmpty
+      : fill(T.runtimeConfig.assertions.summary, {
+          n: parsedAssertions.rows.length,
+          kinds: [
+            ...new Set(parsedAssertions.rows.map((row) => assertionKindLabel(row.kind))),
+          ].join('、'),
+        });
+  const runtimeAdvancedSummary = [
     ...(props.developerMode
       ? [
           `${T.runtimeConfig.fields.hostIntegrity}：${
@@ -240,7 +263,11 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
         ]
       : []),
     `${T.runtimeConfig.fields.recognizer}：${T.runtimeConfig.recognizerOptions[draft.recognizer]}`,
+    `${T.runtimeConfig.fields.maxTokens}：${draft.maxTokens}`,
   ].join(' · ');
+  const modelAdvancedSummary = `${T.runtimeConfig.fields.baseUrl}：${
+    draft.modelBaseUrl.trim().length === 0 ? '—' : draft.modelBaseUrl
+  }`;
 
   const runtimeState = (): ReactNode => {
     if (props.runtimeLoadError !== undefined) {
@@ -289,7 +316,10 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
               name="runtime-model-provider"
               value={provider}
               checked={draft.modelProvider === provider}
-              onChange={() => edit({ modelProvider: provider, modelBaseUrl: '' })}
+              onChange={() => {
+                if (provider === 'custom') setModelAdvancedOpen(true);
+                edit({ modelProvider: provider, modelBaseUrl: '' });
+              }}
             />
             <span>
               <strong>{T.runtimeConfig.model.providerOptions[provider]}</strong>
@@ -327,25 +357,23 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
           <p>{T.runtimeConfig.model.credentialSaved}</p>
         )}
       </div>
-      {draft.apiKeyFile.length > 0 ? (
-        <p className="field-hint">{T.runtimeConfig.hints.oldKeyFile}</p>
-      ) : null}
-      <label className="field-check">
-        <input
-          type="checkbox"
-          checked={advancedOpen}
-          onChange={(event) => setAdvancedOpen(event.currentTarget.checked)}
-        />
-        <span>
-          {advancedOpen
-            ? T.runtimeConfig.advanced.collapse
-            : T.runtimeConfig.advanced.expand}
-          <br />
-          <span className="field-hint">{advancedSummary}</span>
-        </span>
-      </label>
-      {advancedOpen ? (
+      <div className="advanced-toggle">
+        <Button
+          aria-expanded={modelAdvancedOpen}
+          onClick={() => setModelAdvancedOpen((previous) => !previous)}
+        >
+          {modelAdvancedOpen
+            ? T.runtimeConfig.advanced.collapseModel
+            : T.runtimeConfig.advanced.expandModel}
+        </Button>
+        <span className="field-hint">{modelAdvancedSummary}</span>
+      </div>
+      {modelAdvancedOpen ? (
         <div className="advanced-fields">
+          <p className="field-hint">{T.runtimeConfig.advanced.modelHint}</p>
+          {draft.apiKeyFile.length > 0 ? (
+            <p className="field-hint">{T.runtimeConfig.hints.oldKeyFile}</p>
+          ) : null}
           <Field
             id="runtime-base-url"
             label={T.runtimeConfig.fields.baseUrl}
@@ -446,16 +474,11 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
 
       <h3>{T.runtimeConfig.sections.recognition}</h3>
       <div
-        ref={fieldRef('goalAssertions')}
-        className="assertion-focus"
-        tabIndex={-1}
+        className="assertion-summary"
+        role="status"
+        data-status={parsedAssertions.ok ? 'ready' : 'invalid'}
       >
-        <AssertionEditor
-          value={draft.goalAssertions}
-          error={errors.goalAssertions}
-          developerMode={props.developerMode}
-          onChange={(value) => edit({ goalAssertions: value })}
-        />
+        {assertionSummary}
       </div>
 
       <h3>{T.runtimeConfig.sections.budget}</h3>
@@ -497,58 +520,74 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
             onChange={(event) => edit({ maxDurationMinutes: event.currentTarget.value })}
           />
         </Field>
-        <Field
-          id="runtime-max-tokens"
-          label={T.runtimeConfig.fields.maxTokens}
-          required
-          error={errors.maxTokens}
-          hint={T.runtimeConfig.hints.budgetTokens}
-        >
-          <input
-            id="runtime-max-tokens"
-            ref={fieldRef('maxTokens')}
-            type="number"
-            min={1}
-            step={1}
-            value={draft.maxTokens}
-            placeholder={`${DEFAULT_RUNTIME_BUDGET.maxTokens}`}
-            onChange={(event) => edit({ maxTokens: event.currentTarget.value })}
-          />
-        </Field>
-        <Field
-          id="runtime-max-cost"
-          label={T.runtimeConfig.fields.maxCostUsd}
-          error={errors.maxCostUsd}
-          hint={T.runtimeConfig.hints.budgetCost}
-        >
-          <input
-            id="runtime-max-cost"
-            ref={fieldRef('maxCostUsd')}
-            type="number"
-            min={0}
-            step={0.01}
-            value={draft.maxCostUsd}
-            placeholder={T.runtimeConfig.placeholders.maxCostUsd}
-            onChange={(event) => edit({ maxCostUsd: event.currentTarget.value })}
-          />
-        </Field>
       </div>
-      {draft.maxCostUsd.trim().length === 0 ? (
-        <p className="field-hint">{T.runtimeConfig.budget.noCostLimit}</p>
-      ) : null}
 
       <div className="advanced-toggle">
         <Button
-          aria-expanded={advancedOpen}
-          onClick={() => setAdvancedOpen((previous) => !previous)}
+          aria-expanded={runtimeAdvancedOpen}
+          onClick={() => setRuntimeAdvancedOpen((previous) => !previous)}
         >
-          {advancedOpen ? T.runtimeConfig.advanced.collapse : T.runtimeConfig.advanced.expand}
+          {runtimeAdvancedOpen
+            ? T.runtimeConfig.advanced.collapseRuntime
+            : T.runtimeConfig.advanced.expandRuntime}
         </Button>
-        <span className="field-hint">{advancedSummary}</span>
+        <span className="field-hint">{runtimeAdvancedSummary}</span>
       </div>
-      {advancedOpen ? (
+      {runtimeAdvancedOpen ? (
         <div className="advanced-fields">
           <p className="field-hint">{T.runtimeConfig.advanced.hint}</p>
+          <div className="field-grid">
+            <Field
+              id="runtime-max-tokens"
+              label={T.runtimeConfig.fields.maxTokens}
+              required
+              error={errors.maxTokens}
+              hint={T.runtimeConfig.hints.budgetTokens}
+            >
+              <input
+                id="runtime-max-tokens"
+                ref={fieldRef('maxTokens')}
+                type="number"
+                min={1}
+                step={1}
+                value={draft.maxTokens}
+                placeholder={`${DEFAULT_RUNTIME_BUDGET.maxTokens}`}
+                onChange={(event) => edit({ maxTokens: event.currentTarget.value })}
+              />
+            </Field>
+            <Field
+              id="runtime-max-cost"
+              label={T.runtimeConfig.fields.maxCostUsd}
+              error={errors.maxCostUsd}
+              hint={T.runtimeConfig.hints.budgetCost}
+            >
+              <input
+                id="runtime-max-cost"
+                ref={fieldRef('maxCostUsd')}
+                type="number"
+                min={0}
+                step={0.01}
+                value={draft.maxCostUsd}
+                placeholder={T.runtimeConfig.placeholders.maxCostUsd}
+                onChange={(event) => edit({ maxCostUsd: event.currentTarget.value })}
+              />
+            </Field>
+          </div>
+          {draft.maxCostUsd.trim().length === 0 ? (
+            <p className="field-hint">{T.runtimeConfig.budget.noCostLimit}</p>
+          ) : null}
+          <div
+            ref={fieldRef('goalAssertions')}
+            className="assertion-focus"
+            tabIndex={-1}
+          >
+            <AssertionEditor
+              value={draft.goalAssertions}
+              error={errors.goalAssertions}
+              developerMode={props.developerMode}
+              onChange={(value) => edit({ goalAssertions: value })}
+            />
+          </div>
           {props.developerMode ? (
             <Field
               id="runtime-host-integrity"
@@ -730,6 +769,11 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
       {props.developerMode ? (
         <p className="field-hint">{T.settingsSheet.general.audit}</p>
       ) : null}
+      <div className="settings-section">
+        <h3>{T.onboarding.title}</h3>
+        <p className="field-hint">{T.onboarding.rerunHint}</p>
+        <Button onClick={props.onRerunOnboarding}>{T.onboarding.rerun}</Button>
+      </div>
     </div>
   );
 
@@ -821,7 +865,7 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
                 </p>
               )}
               <div className="button-row">
-                <Button onClick={requestClose}>{T.runtimeConfig.cancel}</Button>
+                <Button onClick={requestClose}>{T.settingsSheet.close}</Button>
                 <Button onClick={requestReload}>{T.runtimeConfig.reload}</Button>
                 <Button
                   variant="primary"

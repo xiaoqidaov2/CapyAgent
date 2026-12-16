@@ -3,6 +3,7 @@ import test, { beforeEach } from 'node:test';
 import { type AppAction, reduceAppState } from '../../src/renderer/state/app-reducer.js';
 import { initialAppState } from '../../src/renderer/state/gui-reducer.js';
 import { useGuiStore } from '../../src/renderer/state/gui-store.js';
+import { initialGuiState } from '../../src/renderer/state/stores.js';
 
 /**
  * zustand 接管后的行为契约（Issue #43 阶段 C）。
@@ -17,6 +18,44 @@ beforeEach(() => {
 
 test('store 初值与纯 reducer 的初值一致', () => {
   assert.deepEqual(useGuiStore.getState().app, initialAppState());
+});
+
+test('RightRail 默认展开整栏、连接与当前运行，并折叠定时任务与活动', () => {
+  const ui = initialGuiState().ui;
+  assert.equal(ui.rightCollapsed, false);
+  assert.equal(ui.collapsedSections.connection, false);
+  assert.equal(ui.collapsedSections.currentRun, false);
+  assert.equal(ui.collapsedSections.schedules, true);
+  assert.equal(ui.collapsedSections.activity, true);
+});
+
+test('RightRail 整栏与分区折叠动作可往返切换，重复设置保持引用', () => {
+  const initial = initialAppState();
+  const collapsed = reduceAppState(initial, { kind: 'rightRailCollapsed', collapsed: true });
+  assert.equal(collapsed.gui.ui.rightCollapsed, true);
+  assert.equal(
+    reduceAppState(collapsed, { kind: 'rightRailCollapsed', collapsed: true }),
+    collapsed,
+  );
+
+  const expanded = reduceAppState(collapsed, { kind: 'rightRailCollapsed', collapsed: false });
+  assert.equal(expanded.gui.ui.rightCollapsed, false);
+
+  const openedSchedules = reduceAppState(expanded, {
+    kind: 'sectionCollapsed',
+    section: 'schedules',
+    collapsed: false,
+  });
+  assert.equal(openedSchedules.gui.ui.collapsedSections.schedules, false);
+  assert.equal(openedSchedules.gui.ui.collapsedSections.activity, true);
+  assert.equal(
+    reduceAppState(openedSchedules, {
+      kind: 'sectionCollapsed',
+      section: 'schedules',
+      collapsed: false,
+    }),
+    openedSchedules,
+  );
 });
 
 test('dispatch 与 reduceAppState 逐步一致', () => {

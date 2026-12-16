@@ -49,7 +49,12 @@ export type CandidateCardProps = {
 
 export function CandidateCard(props: CandidateCardProps): ReactNode {
   const { view } = props;
-  const status = T.candidateCard.status[view.cardStatus];
+  const status =
+    view.candidateType === 'skill'
+      ? (T.candidateCard.skillLifecycle[
+          view.status as keyof typeof T.candidateCard.skillLifecycle
+        ] ?? T.candidateCard.status[view.cardStatus])
+      : T.candidateCard.status[view.cardStatus];
   const tone = CARD_STATUS_TONE[view.cardStatus];
 
   return (
@@ -61,7 +66,7 @@ export function CandidateCard(props: CandidateCardProps): ReactNode {
       role="region"
       aria-label={`${T.candidateCard.title} · ${status}`}
     >
-      <header className="card-head">
+      <header className="card-head" data-card-focus tabIndex={-1}>
         <h3>{T.candidateCard.title}</h3>
         <Badge>
           {view.candidateType === 'workflow' ? T.candidateCard.workflow : T.candidateCard.skill}

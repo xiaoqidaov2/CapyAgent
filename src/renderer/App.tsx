@@ -41,10 +41,15 @@ import {
   RejectDialog,
 } from './components/Dialogs.js';
 import { type ScheduleDraft } from './components/ScheduleSection.js';
-import { AssetSheet, type AssetLoadError } from './components/AssetSheet.js';
+import {
+  AssetSheet,
+  type AssetLibraryKind,
+  type AssetLoadError,
+} from './components/AssetSheet.js';
 import { Composer } from './components/Composer.js';
 import { LeftRail, type RailEntry } from './components/LeftRail.js';
 import { LogsSheet, type LogsError } from './components/LogsSheet.js';
+import { OnboardingWizard } from './components/OnboardingWizard.js';
 import { RecordingBar } from './components/RecordingBar.js';
 import { RightRail } from './components/RightRail.js';
 import {
@@ -89,6 +94,15 @@ import {
   dangerStepsOf,
 } from './state/gui-reducer.js';
 import type { AppAction } from './state/app-reducer.js';
+import { revealCard } from './state/card-navigation.js';
+import {
+  readOnboardingComplete,
+  type OnboardingPath,
+  type OnboardingSaveRequest,
+  type OnboardingSaveResult,
+  writeOnboardingComplete,
+} from './state/onboarding.js';
+import { layoutForWidth, type LayoutBreakpoint } from './state/responsive.js';
 import { useGuiStore } from './state/gui-store.js';
 import { deriveRunCard, latestRunIdOf, runCardStatus, type RunCardView } from './state/stores.js';
 import {
@@ -154,8 +168,9 @@ const INITIAL_WORKFLOWS: WorkflowListState = {
   error: undefined,
 };
 
-/** 资产/版本 Sheet：列表与版本分开加载，失败各自保留错误与重试入口。 */
+/** 自动化库：按 Workflow / Skill 读取资产，版本只在右侧详情层加载。 */
 type AssetSheetState = {
+  readonly kind: AssetLibraryKind;
   readonly status: 'idle' | 'loading' | 'ready' | 'error';
   readonly assets: readonly AssetSummary[];
   readonly error: AssetLoadError | undefined;
@@ -167,6 +182,7 @@ type AssetSheetState = {
 };
 
 const INITIAL_ASSET_SHEET: AssetSheetState = {
+  kind: 'workflow',
   status: 'idle',
   assets: [],
   error: undefined,
@@ -221,6 +237,15 @@ function savedWorkspacePath(): string {
 export function App(): ReactNode {
   const state = useGuiStore((store) => store.app);
   const dispatch = useGuiStore((store) => store.dispatch);
+  const [layout, setLayout] = useState<LayoutBreakpoint>(() =>
+    typeof window === 'undefined' ? 'wide' : layoutForWidth(window.innerWidth),
+  );
+  const [leftOpen, setLeftOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(
+    () => typeof window !== 'undefined' && !readOnboardingComplete(),
+  );
+  const flowRef = useRef<HTMLDivElement | null>(null);
+  const previousLayout = useRef<LayoutBreakpoint | undefined>(undefined);
   const [snapshot, setSnapshot] = useState<Snapshots>(initialSnapshot);
   /** 已在途的 checkpoint 重建；按钮禁用之外再加一道去重，绝不重复发 resume。 */
   const rebuilds = useRef<Set<string>>(new Set());
@@ -263,6 +288,26 @@ export function App(): ReactNode {
   const [picker, setPicker] = useState<WindowPickerState>(INITIAL_WINDOW_PICKER);
   const probeBaseline = useRef<string | undefined>(undefined);
   const probeErrorBaseline = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = (): void => setLayout(layoutForWidth(window.innerWidth));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // 窄于 1200px 默认收成 48px 图标条/抽屉；跨断点时关闭自动展开，宽屏恢复默认展开。
+  useEffect(() => {
+    const previous = previousLayout.current;
+    previousLayout.current = layout;
+    if (previous === undefined) {
+      if (layout !== 'wide') dispatch({ kind: 'rightRailCollapsed', collapsed: true });
+      return;
+    }
+    if (layout === previous) return;
+    dispatch({ kind: 'rightRailCollapsed', collapsed: layout !== 'wide' });
+    if (layout !== 'narrow') setLeftOpen(false);
+  }, [layout, dispatch]);
 
   const refreshCapability = useCallback(async (): Promise<CapabilitySnapshot | undefined> => {
     if (bridge === undefined) return undefined;
@@ -550,39 +595,101 @@ export function App(): ReactNode {
     })();
   }, [bridge]);
 
+  const persistRuntimeConfig = useCallback(
+    async (
+      config: Record<string, unknown>,
+      apiKey?: string,
+    ): Promise<
+      { ok: true; data: RuntimeConfigSaveResponse } | { ok: false; message: string }
+    > => {
+      if (bridge === undefined) {
+        return { ok: false, message: T.rail.workflowBridgeUnavailable };
+      }
+      const saved = await bridge.invoke('lingyi:runtime-config:save', {
+        config,
+        ...(apiKey === undefined ? {} : { apiKey }),
+      });
+      if (!saved.ok) {
+        if (saved.detail !== undefined) {
+          return {
+            ok: false,
+            message: fill(T.runtimeConfig.fieldRejected, { field: saved.detail }),
+          };
+        }
+        if (saved.code === 'CONTRACT_PARAM_INVALID') {
+          return { ok: false, message: T.runtimeConfig.saveRejected };
+        }
+        return {
+          ok: false,
+          message: fill(T.runtimeConfig.saveFailed, {
+            code: saved.code,
+            message: errorText(saved.code) ?? saved.message,
+          }),
+        };
+      }
+      await refreshRuntimeConfig();
+      return { ok: true, data: saved.data as RuntimeConfigSaveResponse };
+    },
+    [bridge, refreshRuntimeConfig],
+  );
+
   const submitRuntimeConfig = useCallback(
     (config: Record<string, unknown>, apiKey?: string): void => {
-      if (bridge === undefined) return;
       setRuntimeConfigBusy(true);
       setRuntimeConfigSaveError(undefined);
       setRuntimeConfigSaved(undefined);
-      void (async () => {
-        const saved = await bridge.invoke('lingyi:runtime-config:save', {
-          config,
-          ...(apiKey === undefined ? {} : { apiKey }),
-        });
-        if (!saved.ok) {
-          if (saved.detail !== undefined) {
-            setRuntimeConfigSaveError(
-              fill(T.runtimeConfig.fieldRejected, { field: saved.detail }),
-            );
-          } else if (saved.code === 'CONTRACT_PARAM_INVALID') {
-            setRuntimeConfigSaveError(T.runtimeConfig.saveRejected);
-          } else {
-            setRuntimeConfigSaveError(
-              fill(T.runtimeConfig.saveFailed, {
-                code: saved.code,
-                message: errorText(saved.code) ?? saved.message,
-              }),
-            );
-          }
-          return;
-        }
-        setRuntimeConfigSaved(saved.data as RuntimeConfigSaveResponse);
-        await refreshRuntimeConfig();
-      })().finally(() => setRuntimeConfigBusy(false));
+      void persistRuntimeConfig(config, apiKey)
+        .then((result) => {
+          if (result.ok) setRuntimeConfigSaved(result.data);
+          else setRuntimeConfigSaveError(result.message);
+        })
+        .finally(() => setRuntimeConfigBusy(false));
     },
-    [bridge, refreshRuntimeConfig],
+    [persistRuntimeConfig],
+  );
+
+  const openOnboarding = useCallback((): void => {
+    setSettingsPane(undefined);
+    setRuntimeConfigSaveError(undefined);
+    setRuntimeConfigSaved(undefined);
+    setOnboardingOpen(true);
+  }, []);
+
+  const completeOnboarding = useCallback(
+    (path: OnboardingPath): void => {
+      writeOnboardingComplete(true);
+      setOnboardingOpen(false);
+      setMode(path === 'work' ? 'work' : 'explore');
+      if (path === 'work' && workspace.path.trim().length > 0) {
+        void checkWorkspace(workspace.path);
+      }
+    },
+    [checkWorkspace, workspace.path],
+  );
+
+  const demoRuntimeConfig = runtimeConfig?.path === 'demo/gui-runtime.json';
+
+  const saveOnboarding = useCallback(
+    async (request: OnboardingSaveRequest): Promise<OnboardingSaveResult> => {
+      if (demoRuntimeConfig) {
+        // 演示服务明确不写 gui-runtime.json；向导只完成本地首次使用状态。
+        return { ok: true };
+      }
+      if (request.config === null) {
+        if (request.path === 'work' && request.apiKey === undefined) {
+          // 本地任务不要求窗口配置；已有环境凭据时可以不写入窗口配置直接进入主界面。
+          return { ok: true };
+        }
+        if (request.path === 'work') {
+          return { ok: false, message: T.onboarding.workConfigAdvancedRequired };
+        }
+        const firstError = Object.values(request.errors)[0];
+        return { ok: false, message: firstError ?? T.runtimeConfig.saveRejected };
+      }
+      const saved = await persistRuntimeConfig(request.config, request.apiKey);
+      return saved.ok ? { ok: true } : { ok: false, message: saved.message };
+    },
+    [demoRuntimeConfig, persistRuntimeConfig],
   );
 
   const closeSheet = useCallback((): void => setSheet(undefined), []);
@@ -651,52 +758,91 @@ export function App(): ReactNode {
     [loadAssetVersions],
   );
 
-  const refreshAssets = useCallback((): void => {
-    if (bridge === undefined) return;
-    setAssetSheet((previous) => ({ ...previous, status: 'loading', error: undefined }));
-    void (async () => {
-      const listed = await bridge.invoke('lingyi:asset:list', {});
-      if (!listed.ok) {
-        setAssetSheet((previous) => ({
-          ...previous,
-          status: 'error',
-          assets: [],
-          error: { code: listed.code, message: listed.message },
-          selectedAssetId: undefined,
-          versionsAssetId: undefined,
-          versionsStatus: 'idle',
-          versions: [],
-          versionsError: undefined,
-        }));
-        return;
-      }
-      const rows = listed.data as AssetSummary[];
+  const loadAssetsForKind = useCallback(
+    (kind: AssetLibraryKind, preferAssetId?: string): void => {
+      if (bridge === undefined) return;
       setAssetSheet((previous) => ({
         ...previous,
-        status: 'ready',
-        assets: rows,
+        kind,
+        status: 'loading',
+        assets: [],
         error: undefined,
+        selectedAssetId: undefined,
+        versionsAssetId: undefined,
+        versionsStatus: 'idle',
+        versions: [],
+        versionsError: undefined,
       }));
-      const chosen =
-        assetSheet.selectedAssetId !== undefined &&
-        rows.some((asset) => asset.assetId === assetSheet.selectedAssetId)
-          ? assetSheet.selectedAssetId
-          : rows[0]?.assetId;
-      if (chosen === undefined) {
-        setAssetSheet((previous) => ({
-          ...previous,
-          selectedAssetId: undefined,
-          versionsAssetId: undefined,
-          versionsStatus: 'idle',
-          versions: [],
-          versionsError: undefined,
-        }));
-        return;
-      }
-      setAssetSheet((previous) => ({ ...previous, selectedAssetId: chosen }));
-      loadAssetVersions(chosen);
-    })();
-  }, [assetSheet.selectedAssetId, bridge, loadAssetVersions]);
+      void (async () => {
+        const listed = await bridge.invoke('lingyi:asset:list', { kind });
+        if (!listed.ok) {
+          setAssetSheet((previous) =>
+            previous.kind !== kind
+              ? previous
+              : {
+                  ...previous,
+                  status: 'error',
+                  assets: [],
+                  error: { code: listed.code, message: listed.message },
+                  selectedAssetId: undefined,
+                  versionsAssetId: undefined,
+                  versionsStatus: 'idle',
+                  versions: [],
+                  versionsError: undefined,
+                },
+          );
+          return;
+        }
+        const rows = listed.data as AssetSummary[];
+        setAssetSheet((previous) =>
+          previous.kind !== kind
+            ? previous
+            : {
+                ...previous,
+                status: 'ready',
+                assets: rows,
+                error: undefined,
+              },
+        );
+        const chosen =
+          preferAssetId !== undefined && rows.some((asset) => asset.assetId === preferAssetId)
+            ? preferAssetId
+            : rows[0]?.assetId;
+        if (chosen === undefined) {
+          setAssetSheet((previous) =>
+            previous.kind !== kind
+              ? previous
+              : {
+                  ...previous,
+                  selectedAssetId: undefined,
+                  versionsAssetId: undefined,
+                  versionsStatus: 'idle',
+                  versions: [],
+                  versionsError: undefined,
+                },
+          );
+          return;
+        }
+        setAssetSheet((previous) =>
+          previous.kind !== kind ? previous : { ...previous, selectedAssetId: chosen },
+        );
+        loadAssetVersions(chosen);
+      })();
+    },
+    [bridge, loadAssetVersions],
+  );
+
+  const refreshAssets = useCallback((): void => {
+    loadAssetsForKind(assetSheet.kind, assetSheet.selectedAssetId);
+  }, [assetSheet.kind, assetSheet.selectedAssetId, loadAssetsForKind]);
+
+  const changeAssetKind = useCallback(
+    (kind: AssetLibraryKind): void => {
+      if (kind === assetSheet.kind && assetSheet.status !== 'error') return;
+      loadAssetsForKind(kind);
+    },
+    [assetSheet.kind, assetSheet.status, loadAssetsForKind],
+  );
 
   const readLogFile = useCallback(
     (fileId: string): void => {
@@ -951,6 +1097,23 @@ export function App(): ReactNode {
       ? 0
       : run.pendingSideEffects.length + (run.recovery?.pendingSideEffects.length ?? 0);
   const running = runCard !== undefined && runCardStatus(run as never) !== undefined && runCard.canStop;
+
+  const jumpToCard = useCallback((): void => {
+    const target =
+      pendingAuth !== undefined
+        ? ({ cardType: 'authorization', id: pendingAuth } as const)
+        : run === undefined
+          ? undefined
+          : ({ cardType: 'run', id: run.runId } as const);
+    if (target === undefined) return;
+    if (
+      !revealCard(flowRef.current, target) &&
+      target.cardType === 'authorization' &&
+      run !== undefined
+    ) {
+      revealCard(flowRef.current, { cardType: 'run', id: run.runId });
+    }
+  }, [pendingAuth, run]);
 
   const actions: GuiActions = useMemo(() => {
     const send = (channel: string, payload: unknown): void => {
@@ -1474,7 +1637,12 @@ export function App(): ReactNode {
   );
 
   return (
-    <div className="shell" data-right-collapsed={state.gui.ui.rightCollapsed}>
+    <div
+      className="shell"
+      data-right-collapsed={state.gui.ui.rightCollapsed}
+      data-left-open={leftOpen}
+      data-layout={layout}
+    >
       <LeftRail
         sessions={state.gui.session.sessions}
         currentSessionId={state.gui.session.currentSessionId}
@@ -1488,10 +1656,34 @@ export function App(): ReactNode {
         onRefreshWorkflows={loadWorkflows}
         onRetryWorkflow={retryWorkflow}
         onOpenEntry={openRailEntry}
+        onClose={layout === 'narrow' ? () => setLeftOpen(false) : undefined}
       />
 
       <main className="center">
         <header className="titlebar">
+          <Button
+            variant="quiet"
+            className="narrow-entry"
+            onClick={() => setLeftOpen((open) => !open)}
+            ariaLabel={leftOpen ? T.app.closeNavigation : T.app.openNavigation}
+            aria-expanded={leftOpen}
+          >
+            {T.app.sessions}
+          </Button>
+          <Button
+            variant="quiet"
+            className="narrow-entry"
+            onClick={() =>
+              dispatch({
+                kind: 'rightRailCollapsed',
+                collapsed: !state.gui.ui.rightCollapsed,
+              })
+            }
+            ariaLabel={state.gui.ui.rightCollapsed ? T.rightRail.expand : T.rightRail.collapse}
+            aria-expanded={!state.gui.ui.rightCollapsed}
+          >
+            {T.rightRail.status}
+          </Button>
           <h1 title={sessionHeading(session, round)}>
             {session?.title ?? sessionHeading(session, round)}
           </h1>
@@ -1552,6 +1744,8 @@ export function App(): ReactNode {
           streamNotice={state.streamNotice}
           runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
           onOpenRuntimeConfig={() => openSettings('runtime')}
+          flowRef={flowRef}
+          onOpenOnboarding={openOnboarding}
         />
 
         <RecordingBar
@@ -1568,6 +1762,7 @@ export function App(): ReactNode {
           recording={recording.status === 'active'}
           unbound={mode !== 'work' && snapshot.capability?.binding === undefined}
           workReady={workspace.status === 'ready'}
+          workspacePath={mode === 'work' ? workspace.path : undefined}
           draft={state.gui.session.draft}
           onDraft={(text) => dispatch({ kind: 'draft', text })}
           onSubmit={running ? sendCorrection : submit}
@@ -1618,6 +1813,7 @@ export function App(): ReactNode {
 
       <RightRail
         collapsed={state.gui.ui.rightCollapsed}
+        sectionsCollapsed={state.gui.ui.collapsedSections}
         mode={mode}
         workspacePath={workspace.path.trim().length === 0 ? undefined : workspace.path}
         capability={snapshot.capability}
@@ -1628,12 +1824,19 @@ export function App(): ReactNode {
         probing={picker.probing}
         pendingAuthCount={run?.pendingAuthIds.length ?? 0}
         pendingSideEffectCount={pendingSideEffects}
+        onExpand={() => dispatch({ kind: 'rightRailCollapsed', collapsed: false })}
+        onCollapse={() => dispatch({ kind: 'rightRailCollapsed', collapsed: true })}
+        onToggleSection={(section) =>
+          dispatch({
+            kind: 'sectionCollapsed',
+            section,
+            collapsed: !state.gui.ui.collapsedSections[section],
+          })
+        }
         onChooseWindow={openWindowPicker}
         onReprobe={() => reprobe('user_request')}
         onMarkAnomaly={() => reprobe('input_anomaly')}
-        onJumpToCard={() => {
-          if (pendingAuth !== undefined) dispatch({ kind: 'toggle', id: pendingAuth });
-        }}
+        onJumpToCard={jumpToCard}
         onManageSchedules={() => {
           setScheduleError(undefined);
           openSettings('schedule');
@@ -1816,6 +2019,7 @@ export function App(): ReactNode {
       {sheet === 'assets' || sheet === 'versions' ? (
         <AssetSheet
           status={assetSheet.status}
+          kind={assetSheet.kind}
           assets={assetSheet.assets}
           error={assetSheet.error}
           selectedAsset={selectedAsset}
@@ -1823,6 +2027,7 @@ export function App(): ReactNode {
           versions={assetSheet.versions}
           versionsError={assetSheet.versionsError}
           focus={sheet === 'versions' ? 'versions' : 'assets'}
+          onKindChange={changeAssetKind}
           onSelectAsset={selectAsset}
           onReload={refreshAssets}
           onReloadVersions={() => {
@@ -1871,6 +2076,7 @@ export function App(): ReactNode {
           onSaveRuntime={submitRuntimeConfig}
           onOpenConfigFile={openRuntimeConfigFile}
           onChoosePath={choosePath}
+          onRerunOnboarding={openOnboarding}
           schedules={snapshot.schedules}
           scheduleBusy={scheduleBusy}
           scheduleError={scheduleError}
@@ -1879,6 +2085,41 @@ export function App(): ReactNode {
           onClose={closeSettings}
         />
       )}
+
+      {onboardingOpen ? (
+        <OnboardingWizard
+          runtime={runtimeConfig}
+          runtimeLoadError={runtimeConfigLoadError}
+          runtimeBusy={runtimeConfigBusy}
+          runtimeSaveError={runtimeConfigSaveError}
+          initialPath={mode === 'work' ? 'work' : 'window'}
+          windows={picker.windows}
+          windowsStatus={picker.status}
+          windowsError={picker.error}
+          capability={snapshot.capability}
+          probing={picker.probing}
+          bound={picker.bound}
+          busyHwnd={picker.busyHwnd}
+          workspace={workspace}
+          onWorkspacePath={(path) =>
+            setWorkspace({
+              path,
+              status: 'idle',
+              reason: undefined,
+              message: undefined,
+            })
+          }
+          onCheckWorkspace={() => void checkWorkspace(workspace.path)}
+          onChooseWorkspace={chooseWorkspace}
+          onRefreshWindows={refreshWindows}
+          onBindWindow={bindWindow}
+          onReprobe={() => reprobe('user_request')}
+          onChoosePath={choosePath}
+          onSave={saveOnboarding}
+          onComplete={completeOnboarding}
+          onReloadRuntime={() => void refreshRuntimeConfig()}
+        />
+      ) : null}
     </div>
   );
 }

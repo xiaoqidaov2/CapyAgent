@@ -60,6 +60,7 @@ const VERSIONS: readonly AssetVersionSummary[] = [
 function assetProps(overrides: Partial<AssetSheetProps> = {}): AssetSheetProps {
   return {
     status: 'ready',
+    kind: 'workflow',
     assets: ASSETS,
     error: undefined,
     selectedAsset: ASSETS[0],
@@ -67,6 +68,7 @@ function assetProps(overrides: Partial<AssetSheetProps> = {}): AssetSheetProps {
     versions: VERSIONS,
     versionsError: undefined,
     focus: 'assets',
+    onKindChange: () => undefined,
     onSelectAsset: () => undefined,
     onReload: () => undefined,
     onReloadVersions: () => undefined,
@@ -91,15 +93,21 @@ test('Sheet 有 dialog 语义、标题与关闭按钮', () => {
   assert.match(html, /测试抽屉/);
 });
 
-test('资产 Sheet 列出资产、当前版本与版本状态', () => {
-  const html = render(AssetSheet, assetProps());
-  assert.match(html, /workflow\.daily/);
-  assert.match(html, /skill\.quest/);
-  assert.match(html, /v2\.0\.0/);
-  assert.match(html, /已发布/);
-  assert.match(html, /候选/);
-  assert.match(html, /当前/);
-  assert.match(html, /aaaaaaaaaa/);
+test('自动化库列出当前分类的资产、当前版本与版本状态', () => {
+  const workflow = render(AssetSheet, assetProps());
+  assert.match(workflow, /workflow\.daily/);
+  assert.doesNotMatch(workflow, /skill\.quest/);
+  assert.match(workflow, /v2\.0\.0/);
+  assert.match(workflow, /已发布/);
+  assert.match(workflow, /候选版本/);
+  assert.match(workflow, /当前/);
+  assert.match(workflow, /aaaaaaaaaa/);
+
+  const skill = render(AssetSheet, assetProps({ kind: 'skill' }));
+  assert.match(skill, /skill\.quest/);
+  assert.doesNotMatch(skill, /workflow\.daily/);
+  assert.match(skill, /Workflow/);
+  assert.match(skill, /Skill/);
 });
 
 test('资产读取失败显示错误与重试，不显示空库文案', () => {

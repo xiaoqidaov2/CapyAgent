@@ -49,7 +49,12 @@ export type CandidateCardProps = {
 
 export function CandidateCard(props: CandidateCardProps): ReactNode {
   const { view } = props;
-  const status = T.candidateCard.status[view.cardStatus];
+  const status =
+    view.candidateType === 'skill'
+      ? (T.candidateCard.skillLifecycle[
+          view.status as keyof typeof T.candidateCard.skillLifecycle
+        ] ?? T.candidateCard.status[view.cardStatus])
+      : T.candidateCard.status[view.cardStatus];
   const tone = CARD_STATUS_TONE[view.cardStatus];
 
   return (

@@ -41,7 +41,11 @@ import {
   RejectDialog,
 } from './components/Dialogs.js';
 import { type ScheduleDraft } from './components/ScheduleSection.js';
-import { AssetSheet, type AssetLoadError } from './components/AssetSheet.js';
+import {
+  AssetSheet,
+  type AssetLibraryKind,
+  type AssetLoadError,
+} from './components/AssetSheet.js';
 import { Composer } from './components/Composer.js';
 import { LeftRail, type RailEntry } from './components/LeftRail.js';
 import { LogsSheet, type LogsError } from './components/LogsSheet.js';
@@ -164,8 +168,9 @@ const INITIAL_WORKFLOWS: WorkflowListState = {
   error: undefined,
 };
 
-/** 资产/版本 Sheet：列表与版本分开加载，失败各自保留错误与重试入口。 */
+/** 自动化库：按 Workflow / Skill 读取资产，版本只在右侧详情层加载。 */
 type AssetSheetState = {
+  readonly kind: AssetLibraryKind;
   readonly status: 'idle' | 'loading' | 'ready' | 'error';
   readonly assets: readonly AssetSummary[];
   readonly error: AssetLoadError | undefined;
@@ -177,6 +182,7 @@ type AssetSheetState = {
 };
 
 const INITIAL_ASSET_SHEET: AssetSheetState = {
+  kind: 'workflow',
   status: 'idle',
   assets: [],
   error: undefined,
@@ -746,52 +752,91 @@ export function App(): ReactNode {
     [loadAssetVersions],
   );
 
-  const refreshAssets = useCallback((): void => {
-    if (bridge === undefined) return;
-    setAssetSheet((previous) => ({ ...previous, status: 'loading', error: undefined }));
-    void (async () => {
-      const listed = await bridge.invoke('lingyi:asset:list', {});
-      if (!listed.ok) {
-        setAssetSheet((previous) => ({
-          ...previous,
-          status: 'error',
-          assets: [],
-          error: { code: listed.code, message: listed.message },
-          selectedAssetId: undefined,
-          versionsAssetId: undefined,
-          versionsStatus: 'idle',
-          versions: [],
-          versionsError: undefined,
-        }));
-        return;
-      }
-      const rows = listed.data as AssetSummary[];
+  const loadAssetsForKind = useCallback(
+    (kind: AssetLibraryKind, preferAssetId?: string): void => {
+      if (bridge === undefined) return;
       setAssetSheet((previous) => ({
         ...previous,
-        status: 'ready',
-        assets: rows,
+        kind,
+        status: 'loading',
+        assets: [],
         error: undefined,
+        selectedAssetId: undefined,
+        versionsAssetId: undefined,
+        versionsStatus: 'idle',
+        versions: [],
+        versionsError: undefined,
       }));
-      const chosen =
-        assetSheet.selectedAssetId !== undefined &&
-        rows.some((asset) => asset.assetId === assetSheet.selectedAssetId)
-          ? assetSheet.selectedAssetId
-          : rows[0]?.assetId;
-      if (chosen === undefined) {
-        setAssetSheet((previous) => ({
-          ...previous,
-          selectedAssetId: undefined,
-          versionsAssetId: undefined,
-          versionsStatus: 'idle',
-          versions: [],
-          versionsError: undefined,
-        }));
-        return;
-      }
-      setAssetSheet((previous) => ({ ...previous, selectedAssetId: chosen }));
-      loadAssetVersions(chosen);
-    })();
-  }, [assetSheet.selectedAssetId, bridge, loadAssetVersions]);
+      void (async () => {
+        const listed = await bridge.invoke('lingyi:asset:list', { kind });
+        if (!listed.ok) {
+          setAssetSheet((previous) =>
+            previous.kind !== kind
+              ? previous
+              : {
+                  ...previous,
+                  status: 'error',
+                  assets: [],
+                  error: { code: listed.code, message: listed.message },
+                  selectedAssetId: undefined,
+                  versionsAssetId: undefined,
+                  versionsStatus: 'idle',
+                  versions: [],
+                  versionsError: undefined,
+                },
+          );
+          return;
+        }
+        const rows = listed.data as AssetSummary[];
+        setAssetSheet((previous) =>
+          previous.kind !== kind
+            ? previous
+            : {
+                ...previous,
+                status: 'ready',
+                assets: rows,
+                error: undefined,
+              },
+        );
+        const chosen =
+          preferAssetId !== undefined && rows.some((asset) => asset.assetId === preferAssetId)
+            ? preferAssetId
+            : rows[0]?.assetId;
+        if (chosen === undefined) {
+          setAssetSheet((previous) =>
+            previous.kind !== kind
+              ? previous
+              : {
+                  ...previous,
+                  selectedAssetId: undefined,
+                  versionsAssetId: undefined,
+                  versionsStatus: 'idle',
+                  versions: [],
+                  versionsError: undefined,
+                },
+          );
+          return;
+        }
+        setAssetSheet((previous) =>
+          previous.kind !== kind ? previous : { ...previous, selectedAssetId: chosen },
+        );
+        loadAssetVersions(chosen);
+      })();
+    },
+    [bridge, loadAssetVersions],
+  );
+
+  const refreshAssets = useCallback((): void => {
+    loadAssetsForKind(assetSheet.kind, assetSheet.selectedAssetId);
+  }, [assetSheet.kind, assetSheet.selectedAssetId, loadAssetsForKind]);
+
+  const changeAssetKind = useCallback(
+    (kind: AssetLibraryKind): void => {
+      if (kind === assetSheet.kind && assetSheet.status !== 'error') return;
+      loadAssetsForKind(kind);
+    },
+    [assetSheet.kind, assetSheet.status, loadAssetsForKind],
+  );
 
   const readLogFile = useCallback(
     (fileId: string): void => {
@@ -1968,6 +2013,7 @@ export function App(): ReactNode {
       {sheet === 'assets' || sheet === 'versions' ? (
         <AssetSheet
           status={assetSheet.status}
+          kind={assetSheet.kind}
           assets={assetSheet.assets}
           error={assetSheet.error}
           selectedAsset={selectedAsset}
@@ -1975,6 +2021,7 @@ export function App(): ReactNode {
           versions={assetSheet.versions}
           versionsError={assetSheet.versionsError}
           focus={sheet === 'versions' ? 'versions' : 'assets'}
+          onKindChange={changeAssetKind}
           onSelectAsset={selectAsset}
           onReload={refreshAssets}
           onReloadVersions={() => {

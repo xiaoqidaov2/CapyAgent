@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type {
   AssetSummary,
   AssetVersionSummary,
@@ -10,16 +10,28 @@ import { Badge, Button } from './ui.js';
 import { Sheet } from './Sheet.js';
 
 /**
- * 资产与版本 Sheet（Issue #42、DESIGN.md §4）：左侧资产列表、右侧版本与状态。
+ * 自动化库（Workflow / Skill）：左侧资产列表、右侧资产摘要与版本。
  *
- * 所有数据来自 `asset:list` / `asset:versions`；加载失败显示错误和重试，空列表不伪装成
- * 「已加载但没有」。文件正文不在 IPC 里，因此这里只展示路径、哈希与字节数。
+ * 数据来自 `asset:list` 与 `asset:versions`；加载失败显示错误和重试，空列表不伪装
+ * 成「已加载但没有」。资产状态只使用 `candidate | published | stale | archived`，
+ * Candidate 生命周期留在具体候选详情，不在这里生成或聚合。
  */
+
+export const ASSET_LIBRARY_KINDS = ['workflow', 'skill'] as const;
+export type AssetLibraryKind = (typeof ASSET_LIBRARY_KINDS)[number];
+
+const ASSET_STATUSES: readonly AssetVersionStatus[] = [
+  'candidate',
+  'published',
+  'stale',
+  'archived',
+];
 
 export type AssetLoadError = { readonly code: string; readonly message: string };
 
 export type AssetSheetProps = {
   readonly status: 'idle' | 'loading' | 'ready' | 'error';
+  readonly kind: AssetLibraryKind;
   readonly assets: readonly AssetSummary[];
   readonly error: AssetLoadError | undefined;
   readonly selectedAsset: AssetSummary | undefined;
@@ -28,6 +40,7 @@ export type AssetSheetProps = {
   readonly versionsError: AssetLoadError | undefined;
   /** `versions` 从「版本」入口打开时优先把焦点放在右侧。 */
   readonly focus: 'assets' | 'versions';
+  readonly onKindChange: (kind: AssetLibraryKind) => void;
   readonly onSelectAsset: (assetId: string) => void;
   readonly onReload: () => void;
   readonly onReloadVersions: () => void;
@@ -58,6 +71,22 @@ function ListError(props: {
 }
 
 export function AssetSheet(props: AssetSheetProps): ReactNode {
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | AssetVersionStatus>('all');
+  const selectedAsset =
+    props.selectedAsset !== undefined && props.selectedAsset.kind === props.kind
+      ? props.selectedAsset
+      : undefined;
+  const kindAssets = props.assets.filter((asset) => asset.kind === props.kind);
+  const needle = query.trim().toLowerCase();
+  const visibleAssets = kindAssets
+    .filter((asset) => needle.length === 0 || asset.assetId.toLowerCase().includes(needle))
+    .filter(
+      (asset) =>
+        statusFilter === 'all' ||
+        (asset.currentStatus !== undefined && asset.currentStatus === statusFilter),
+    );
+
   return (
     <Sheet
       titleId="asset-sheet-title"
@@ -67,11 +96,55 @@ export function AssetSheet(props: AssetSheetProps): ReactNode {
       wide
       onClose={props.onClose}
     >
-      <div className="asset-sheet" data-focus={props.focus}>
+      <div className="asset-library-toolbar">
+        <div className="asset-kind-tabs" role="tablist" aria-label={T.assetSheet.kindsLabel}>
+          {ASSET_LIBRARY_KINDS.map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              role="tab"
+              className="asset-kind-tab"
+              aria-selected={props.kind === kind}
+              onClick={() => props.onKindChange(kind)}
+            >
+              {T.assetSheet.kinds[kind]}
+            </button>
+          ))}
+        </div>
+        <input
+          className="asset-search"
+          type="search"
+          value={query}
+          placeholder={T.assetSheet.searchPlaceholder}
+          aria-label={T.assetSheet.searchLabel}
+          onChange={(event) => setQuery(event.currentTarget.value)}
+        />
+        <select
+          className="asset-status-filter"
+          value={statusFilter}
+          aria-label={T.assetSheet.statusFilter}
+          onChange={(event) => {
+            const value = event.currentTarget.value;
+            setStatusFilter(
+              value === 'all' ? 'all' : (ASSET_STATUSES.find((status) => status === value) ?? 'all'),
+            );
+          }}
+        >
+          <option value="all">{T.assetSheet.statusAll}</option>
+          {ASSET_STATUSES.map((status) => (
+            <option key={status} value={status}>
+              {T.assetSheet.statuses[status]}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p className="asset-library-note">{T.assetSheet.scopeHint}</p>
+
+      <div className="asset-sheet" data-focus={props.focus} data-kind={props.kind}>
         <section className="asset-column" aria-label={T.assetSheet.assets}>
           <div className="sheet-section-head">
             <span>{T.assetSheet.assets}</span>
-            <span>{props.assets.length}</span>
+            <span>{visibleAssets.length}</span>
           </div>
           {props.status === 'loading' || props.status === 'idle' ? (
             <div className="sheet-note" role="status">
@@ -86,23 +159,27 @@ export function AssetSheet(props: AssetSheetProps): ReactNode {
               onRetry={props.onReload}
             />
           ) : null}
-          {props.status === 'ready' && props.assets.length === 0 ? (
+          {props.status === 'ready' && kindAssets.length === 0 ? (
             <div className="sheet-note" role="status">
               {T.assetSheet.empty}
             </div>
           ) : null}
-          {props.status === 'ready' && props.assets.length > 0 ? (
+          {props.status === 'ready' && kindAssets.length > 0 && visibleAssets.length === 0 ? (
+            <div className="sheet-note" role="status">
+              {T.assetSheet.filteredEmpty}
+            </div>
+          ) : null}
+          {props.status === 'ready' && visibleAssets.length > 0 ? (
             <ul className="asset-list">
-              {props.assets.map((asset) => (
+              {visibleAssets.map((asset) => (
                 <li key={asset.assetId}>
                   <button
                     type="button"
                     className="asset-row"
-                    aria-current={asset.assetId === props.selectedAsset?.assetId}
+                    aria-current={asset.assetId === selectedAsset?.assetId}
                     onClick={() => props.onSelectAsset(asset.assetId)}
                   >
                     <span className="asset-row-id">{asset.assetId}</span>
-                    <Badge tone="neutral">{T.assetSheet.kinds[asset.kind]}</Badge>
                     {asset.currentVersion === undefined ? null : (
                       <Badge tone="accent">
                         {T.rail.versionPrefix}
@@ -110,10 +187,13 @@ export function AssetSheet(props: AssetSheetProps): ReactNode {
                       </Badge>
                     )}
                     {asset.currentStatus === undefined ? null : (
-                      <span className="asset-row-status">
+                      <Badge tone={STATUS_TONE[asset.currentStatus]}>
                         {T.assetSheet.statuses[asset.currentStatus]}
-                      </span>
+                      </Badge>
                     )}
+                    <span className="asset-row-status">
+                      {fill(T.assetSheet.updated, { time: formatDateTime(asset.updatedAt) })}
+                    </span>
                   </button>
                 </li>
               ))}
@@ -124,22 +204,45 @@ export function AssetSheet(props: AssetSheetProps): ReactNode {
         <section className="version-column" aria-label={T.assetSheet.versions}>
           <div className="sheet-section-head">
             <span>{T.assetSheet.versions}</span>
-            {props.selectedAsset === undefined ? null : (
-              <code title={props.selectedAsset.assetId}>{props.selectedAsset.assetId}</code>
+            {selectedAsset === undefined ? null : (
+              <code title={selectedAsset.assetId}>{selectedAsset.assetId}</code>
             )}
           </div>
-          {props.selectedAsset === undefined ? (
+          {selectedAsset === undefined ? (
             <div className="sheet-note" role="status">
               {T.assetSheet.selectHint}
             </div>
-          ) : null}
-          {props.selectedAsset !== undefined &&
+          ) : (
+            <div className="asset-detail-summary">
+              <div className="kv">
+                <span>{T.assetSheet.summary.status}</span>
+                <span>
+                  {selectedAsset.currentStatus === undefined
+                    ? '—'
+                    : T.assetSheet.statuses[selectedAsset.currentStatus]}
+                </span>
+              </div>
+              <div className="kv">
+                <span>{T.assetSheet.summary.version}</span>
+                <span>
+                  {selectedAsset.currentVersion === undefined
+                    ? '—'
+                    : `${T.rail.versionPrefix}${selectedAsset.currentVersion}`}
+                </span>
+              </div>
+              <div className="kv">
+                <span>{T.assetSheet.summary.updated}</span>
+                <span>{formatDateTime(selectedAsset.updatedAt)}</span>
+              </div>
+            </div>
+          )}
+          {selectedAsset !== undefined &&
           (props.versionsStatus === 'loading' || props.versionsStatus === 'idle') ? (
             <div className="sheet-note" role="status">
               {T.assetSheet.versionsLoading}
             </div>
           ) : null}
-          {props.selectedAsset !== undefined &&
+          {selectedAsset !== undefined &&
           props.versionsStatus === 'error' &&
           props.versionsError !== undefined ? (
             <ListError
@@ -149,14 +252,14 @@ export function AssetSheet(props: AssetSheetProps): ReactNode {
               onRetry={props.onReloadVersions}
             />
           ) : null}
-          {props.selectedAsset !== undefined &&
+          {selectedAsset !== undefined &&
           props.versionsStatus === 'ready' &&
           props.versions.length === 0 ? (
             <div className="sheet-note" role="status">
               {T.assetSheet.versionsEmpty}
             </div>
           ) : null}
-          {props.selectedAsset !== undefined &&
+          {selectedAsset !== undefined &&
           props.versionsStatus === 'ready' &&
           props.versions.length > 0 ? (
             <ul className="version-list">
@@ -170,7 +273,7 @@ export function AssetSheet(props: AssetSheetProps): ReactNode {
                     <Badge tone={STATUS_TONE[version.status]}>
                       {T.assetSheet.statuses[version.status]}
                     </Badge>
-                    {version.version === props.selectedAsset?.currentVersion ? (
+                    {version.version === selectedAsset?.currentVersion ? (
                       <Badge tone="accent">{T.assetSheet.current}</Badge>
                     ) : null}
                   </div>

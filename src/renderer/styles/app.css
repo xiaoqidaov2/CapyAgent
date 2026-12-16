@@ -2359,11 +2359,81 @@
 
 /* ----------------------------------------------------------- asset sheet */
 
+.asset-library-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-8);
+}
+
+.asset-kind-tabs {
+  display: inline-flex;
+  gap: var(--sp-4);
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-input);
+  background: var(--subtle);
+}
+
+.asset-kind-tab {
+  border: 0;
+  border-radius: var(--r-button);
+  background: transparent;
+  color: var(--text-2);
+  padding: 4px 12px;
+  font-size: var(--fs-body-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.asset-kind-tab[aria-selected="true"] {
+  background: var(--selected-bg);
+  color: var(--text-1);
+}
+
+.asset-search,
+.asset-status-filter {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-input);
+  background: var(--surface);
+  color: var(--text-1);
+  padding: 5px var(--sp-8);
+  font-size: var(--fs-body-sm);
+}
+
+.asset-search {
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+
+.asset-search:focus-visible,
+.asset-status-filter:focus-visible {
+  border-color: var(--focus);
+}
+
+.asset-library-note {
+  margin: 0 0 var(--sp-10);
+  color: var(--text-3);
+  font-size: var(--fs-meta);
+}
+
 .asset-sheet {
   display: grid;
   grid-template-columns: 260px minmax(0, 1fr);
   gap: var(--sp-16);
   min-height: 100%;
+}
+
+.asset-detail-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-8) var(--sp-10);
+  border: 1px solid var(--border);
+  border-radius: var(--r-input);
+  background: var(--subtle);
+  margin-bottom: var(--sp-4);
 }
 
 .asset-column,

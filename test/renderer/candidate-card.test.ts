@@ -130,6 +130,47 @@ test('Skill 候选：渲染 Skill 徽标与 Golden 警告，不显示版本链/�
   assert.match(html, /data-tone="warning"/);
 });
 
+test('Skill 候选详情使用真实 Candidate 生命周期，不借用资产状态', () => {
+  const cases = [
+    ['queued', '排队中'],
+    ['active', '活跃'],
+    ['shelved', '已搁置'],
+    ['ready_for_review', '待审查'],
+    ['published', '已发布'],
+    ['rejected', '已拒绝'],
+  ] as const;
+  for (const [status, label] of cases) {
+    const skill: CandidateView = {
+      candidate: {
+        schemaVersion: 1,
+        candidateType: 'skill',
+        candidateId: `cand-${status}`,
+        skillId: 'skill-daily',
+        baseVersion: '0.8.0',
+        kind: 'revise',
+        edits: [{ section: '步骤', op: 'replace', normalizedText: '补充异常路径' }],
+        evidence: {
+          traces: [{ traceId: 'trace-02' }],
+          editEvidence: [{ editIndex: 0, refs: [{ traceId: 'trace-02' }] }],
+        },
+        expectedBenefit: '覆盖异常路径',
+        regressionSurface: ['每日任务'],
+        badges: ['not_golden_validated'],
+        status,
+        rejectionHistoryRefs: [],
+      },
+      evidence: [{ traceId: 'trace-02', available: false }],
+      publishBlockers: [],
+    } as CandidateView;
+    const state = applyCandidateView(initialAppState(), skill);
+    const view = state.gui.candidate.cards[`cand-${status}`];
+    assert.ok(view !== undefined);
+    const html = render(view, skill);
+    assert.match(html, new RegExp(label));
+    assert.doesNotMatch(html, /候选版本|已过期|已归档/);
+  }
+});
+
 test('展开后渲染 diff 分组（+/~ 标签，不只靠颜色）', () => {
   const { view, raw } = stateWithCandidate();
   const html = render(view, raw, true);

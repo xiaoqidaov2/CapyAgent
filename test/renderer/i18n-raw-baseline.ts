@@ -22,6 +22,5 @@ export const RAW_TEXT_BASELINE: readonly string[] = [
   'components/RunCard.tsx|attribute|运行卡更多',
   'components/RunCard.tsx|jsx-text|· 当前帧',
   'components/RunCard.tsx|jsx-text|已发送输入',
-  'components/RunCard.tsx|jsx-text|报告',
   'main.tsx|string|缺少挂载点 #root',
 ];

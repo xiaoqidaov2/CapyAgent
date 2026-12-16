@@ -174,11 +174,6 @@ export function RunCard(props: RunCardProps): ReactNode {
           {view.workflowLabel ?? (view.mode === 'work' ? T.runCard.workBadge : T.runCard.modelExplore)}
         </Badge>
         {view.mode === undefined ? null : <Badge tone="info">{T.modes[view.mode]}</Badge>}
-        {view.resumedFrom === undefined ? null : (
-          <Badge tone="info">
-            {fill(T.runCard.resumedFrom, { seq: view.resumedFrom })}
-          </Badge>
-        )}
         {view.stream === 'reconnecting' ? (
           <Badge tone="warning">{T.runCard.lastKnown}</Badge>
         ) : null}
@@ -192,11 +187,14 @@ export function RunCard(props: RunCardProps): ReactNode {
                 })}
           </Badge>
         )}
-        {view.recovery === undefined ? (
-          <Button variant="quiet" onClick={props.onToggleEvidence}>
-            {props.expanded ? T.runCard.collapseEvidence : T.runCard.expandEvidence}
-          </Button>
-        ) : null}
+        <Button
+          variant="quiet"
+          onClick={props.onToggleEvidence}
+          aria-expanded={props.expanded}
+          aria-controls={`run-details-${view.runId}`}
+        >
+          {props.expanded ? T.runCard.collapseDetails : T.runCard.expandDetails}
+        </Button>
         {view.canStop ? (
           <Tooltip content={T.runCard.stopHint}>
             <Button variant="stop" onClick={props.onStop} ariaLabel={T.runCard.stopHint}>
@@ -258,83 +256,77 @@ export function RunCard(props: RunCardProps): ReactNode {
 
       {view.recovery === undefined ? (
         <>
-      {view.mode === 'work' && view.workspaceRoot !== undefined ? (
-        <div className="card-meta" data-workspace={view.workspaceRoot}>
-          <span>{T.runCard.workspace}</span>
-          <code>{view.workspaceRoot}</code>
-        </div>
-      ) : null}
-      {view.pendingSideEffects.length === 0 ? (
-        <PhaseBar barIndex={view.barIndex} status={view.status} />
-      ) : (
-        <div className="banner" data-severity="error" role="alert">
-          {fill(T.runCard.sideEffectBlock, { step: view.pendingSideEffects[0]?.stepId ?? '—' })}
-          {T.runCard.sideEffectBlockTail}
-        </div>
-      )}
-
-      <div className="run-split">
-        <div className="run-main">
-          {step === undefined ? null : (
-            <div className="card-meta">
-              <span data-step={step.stepId}>
-                {step.stepId} · {props.stepLabel ?? step.actionKind ?? '—'}
-              </span>
-              <Badge tone={SIDE_EFFECT_TONE[step.sideEffect] ?? 'neutral'}>
-                {T.sideEffect[step.sideEffect]}
-              </Badge>
-              <span>{fill(T.runCard.attempt, { n: step.attempt })}</span>
-              {step.dispatched ? <Badge tone="accent">已发送输入</Badge> : null}
+          {view.mode === 'work' && view.workspaceRoot !== undefined ? (
+            <div className="card-meta" data-workspace={view.workspaceRoot}>
+              <span>{T.runCard.workspace}</span>
+              <code>{view.workspaceRoot}</code>
             </div>
-          )}
+          ) : null}
 
-          {view.noProgress === undefined ? null : (
-            <div className="banner" data-severity="warning" role="status">
-              {fill(T.runCard.noProgress, {
-                steps: view.noProgress.windowStepCount,
-                repeats: view.noProgress.repeatedActionCount,
+          <PhaseBar barIndex={view.barIndex} status={view.status} />
+
+          {view.pendingSideEffects.length > 0 ? (
+            <div className="banner" data-severity="error" role="alert">
+              {fill(T.runCard.sideEffectBlock, {
+                step: view.pendingSideEffects[0]?.stepId ?? '—',
               })}
+              {T.runCard.sideEffectBlockTail}
             </div>
-          )}
+          ) : view.status === 'awaiting_authorization' ? (
+            <div className="banner" data-severity="warning" role="alert">
+              {T.runCard.awaitingAuthBlock}
+            </div>
+          ) : null}
 
-          <div className="budgets">
-        <BudgetRow
-          label={T.budget.steps}
-          used={budget?.stepsUsed ?? 0}
-          max={policy?.maxSteps}
-          value={`${budget?.stepsUsed ?? 0} / ${policy?.maxSteps ?? '—'}`}
-          warn={ratio(budget?.stepsUsed ?? 0, policy?.maxSteps) >= 0.8}
-        />
-        <BudgetRow
-          label={T.budget.duration}
-          used={budget?.durationMs ?? 0}
-          max={policy?.maxDurationMs}
-          value={`${formatDuration(budget?.durationMs ?? 0)} / ${formatDuration(policy?.maxDurationMs ?? 0)}`}
-          warn={ratio(budget?.durationMs ?? 0, policy?.maxDurationMs) >= 0.8}
-        />
-        <BudgetRow
-          label={T.budget.tokens}
-          used={budget?.tokensUsed ?? 0}
-          max={policy?.maxTokens}
-          value={`${budget?.tokensUsed ?? 0} / ${policy?.maxTokens ?? '—'}`}
-          warn={ratio(budget?.tokensUsed ?? 0, policy?.maxTokens) >= 0.8}
-        />
-        <BudgetRow
-          label={T.budget.cost}
-          used={budget?.costUsed ?? 0}
-          max={policy?.maxCost?.amount}
-          value={`${formatCost(budget?.costUsed ?? null)} / ${formatCost(policy?.maxCost?.amount ?? null)}`}
-          warn={ratio(budget?.costUsed ?? 0, policy?.maxCost?.amount) >= 0.8}
-        />
-          </div>
-        </div>
+          <div className="run-split">
+            <div className="run-main">
+              {step === undefined ? null : (
+                <div className="card-meta run-step">
+                  <span>{T.runCard.currentStep}</span>
+                  <span data-step={step.stepId}>
+                    {step.stepId} · {props.stepLabel ?? step.actionKind ?? '—'}
+                  </span>
+                  <Badge tone={SIDE_EFFECT_TONE[step.sideEffect] ?? 'neutral'}>
+                    {T.sideEffect[step.sideEffect]}
+                  </Badge>
+                  <span>{fill(T.runCard.attempt, { n: step.attempt })}</span>
+                  {step.dispatched ? <Badge tone="accent">已发送输入</Badge> : null}
+                </div>
+              )}
 
-        {view.lastFrameSha256 === undefined ? null : (
-          <div className="run-shot">
-            <FrameThumb sha256={view.lastFrameSha256} alt={T.runCard.currentFrameAlt} />
+              {view.noProgress === undefined ? null : (
+                <div className="banner" data-severity="warning" role="status">
+                  {fill(T.runCard.noProgress, {
+                    steps: view.noProgress.windowStepCount,
+                    repeats: view.noProgress.repeatedActionCount,
+                  })}
+                </div>
+              )}
+
+              <div className="budgets budgets-primary">
+                <BudgetRow
+                  label={T.budget.steps}
+                  used={budget?.stepsUsed ?? 0}
+                  max={policy?.maxSteps}
+                  value={`${budget?.stepsUsed ?? 0} / ${policy?.maxSteps ?? '—'}`}
+                  warn={ratio(budget?.stepsUsed ?? 0, policy?.maxSteps) >= 0.8}
+                />
+                <BudgetRow
+                  label={T.budget.duration}
+                  used={budget?.durationMs ?? 0}
+                  max={policy?.maxDurationMs}
+                  value={`${formatDuration(budget?.durationMs ?? 0)} / ${formatDuration(policy?.maxDurationMs ?? 0)}`}
+                  warn={ratio(budget?.durationMs ?? 0, policy?.maxDurationMs) >= 0.8}
+                />
+              </div>
+            </div>
+
+            {view.lastFrameSha256 === undefined ? null : (
+              <div className="run-shot">
+                <FrameThumb sha256={view.lastFrameSha256} alt={T.runCard.currentFrameAlt} />
+              </div>
+            )}
           </div>
-        )}
-      </div>
         </>
       ) : (
         <div className="recovery">
@@ -346,29 +338,16 @@ export function RunCard(props: RunCardProps): ReactNode {
             <strong>{T.runCard.recoveryTitle}</strong>{' '}
             {view.recovery?.rebuilding === true
               ? T.runCard.rebuilding
-              : (recoveryReason(view) ??
-                fill(T.runCard.recoveryAvailable, {
-                  seq: view.recovery?.resumedFrom ?? 0,
-                }))}
+              : (recoveryReason(view) ?? T.runCard.recoveryReady)}
           </div>
-          {view.startedAt === undefined ? null : (
-            <div className="card-meta">
-              {fill(T.runCard.recoveryStartedAt, { time: formatClock(view.startedAt) })}
-            </div>
-          )}
         </div>
       )}
 
       {terminal === undefined ? null : (
         <div className="card-meta" data-terminal={terminal.state}>
           <Badge tone={tone}>{T.terminal[terminal.state]}</Badge>
-          {terminal.errorCode === undefined ? null : <span>{terminal.errorCode}</span>}
           {terminal.reason === undefined ? null : <span>{terminal.reason}</span>}
-          {terminal.reportRef === undefined ? (
-            <span>{T.runCard.reportPending}</span>
-          ) : (
-            <span>报告 {terminal.reportRef}</span>
-          )}
+          {terminal.reportRef === undefined ? <span>{T.runCard.reportPending}</span> : null}
         </div>
       )}
 
@@ -383,75 +362,147 @@ export function RunCard(props: RunCardProps): ReactNode {
       </div>
 
       {props.expanded ? (
-        <div className="evidence">
-          {view.mode === 'work' ? (
-            <div>{T.runCard.workNoFrame}</div>
-          ) : (
-            <>
-              <div>
-                {T.runCard.evidence} · 当前帧{' '}
-                <code>{shortHash(view.lastFrameSha256)}</code>
-              </div>
-              <FrameThumb sha256={view.lastFrameSha256} alt={T.runCard.currentFrameAlt} />
-            </>
-          )}
-          <div className="evidence-tools">
-            <div className="evidence-heading">{T.runCard.toolEvidence}</div>
-            {view.evidenceLoading ? (
-              <div role="status">{T.runCard.evidenceLoading}</div>
-            ) : view.evidenceError !== undefined ? (
-              <div className="rail-error" role="alert">
-                {fill(T.runCard.evidenceFailed, { message: view.evidenceError })}
-              </div>
-            ) : view.evidence === undefined ? (
-              <div role="status">{T.runCard.evidenceLoading}</div>
-            ) : view.evidence.length === 0 ? (
-              <div>{T.runCard.evidenceEmpty}</div>
-            ) : (
-              <ol className="evidence-steps">
-                {view.evidence.map((entry) => (
-                  <li
-                    key={`${entry.seq}:${entry.stepId ?? entry.actionKind}`}
-                    className="evidence-step"
-                    data-status={entry.status}
-                  >
-                    <div className="evidence-step-head">
-                      <span className="evidence-seq">#{entry.seq}</span>
-                      <span className="evidence-kind">
-                        {entry.stepId === undefined
-                          ? entry.actionKind
-                          : `${entry.stepId} · ${entry.actionKind}`}
-                      </span>
-                      <Badge tone={entry.status === 'success' ? 'accent' : 'warning'}>
-                        {T.runCard.evidenceStatus[entry.status]}
-                      </Badge>
-                      <span className="evidence-meta">
-                        {T.sideEffect[entry.sideEffect]} · {formatDuration(entry.durationMs)}
-                      </span>
-                      {entry.truncated === true ? (
-                        <Badge tone="neutral">{T.runCard.evidenceTruncated}</Badge>
-                      ) : null}
-                    </div>
-                    {entry.summary === undefined ? null : (
-                      <pre className="evidence-summary">{entry.summary}</pre>
-                    )}
-                  </li>
-                ))}
-              </ol>
-            )}
-            {view.evidence === undefined ||
-            view.evidence.length === 0 ||
-            view.evidenceError !== undefined ? null : (
-              <div className="evidence-hint">{T.runCard.evidenceHint}</div>
-            )}
-          </div>
-          {view.pendingSideEffects.map((pending) => (
-            <div key={`${pending.stepId}:${pending.actionDigest}`}>
-              {pending.stepId} · {pending.status === 'possibly_executed' ? T.runCard.sideEffectPossibly : T.runCard.sideEffectUnknown}
-              {' · '}
-              {T.sideEffect[pending.sideEffect]}
+        <div
+          className="evidence run-details"
+          id={`run-details-${view.runId}`}
+          data-run-details="true"
+        >
+          <div className="evidence-heading">{T.runCard.detailsTitle}</div>
+
+          {view.resumedFrom === undefined ? null : (
+            <div className="card-meta">
+              <Badge tone="info">
+                {fill(T.runCard.resumedFrom, { seq: view.resumedFrom })}
+              </Badge>
             </div>
-          ))}
+          )}
+
+          {view.recovery === undefined ? null : (
+            <div className="recovery-details">
+              {view.recovery.resumedFrom === undefined ? null : (
+                <div className="card-meta">
+                  {fill(T.runCard.recoveryAvailable, { seq: view.recovery.resumedFrom })}
+                </div>
+              )}
+              {view.startedAt === undefined ? null : (
+                <div className="card-meta">
+                  {fill(T.runCard.recoveryStartedAt, { time: formatClock(view.startedAt) })}
+                </div>
+              )}
+              {view.recovery.blockedDetail === undefined ? null : (
+                <div className="card-meta">
+                  {fill(T.runCard.blockedDetail, { detail: view.recovery.blockedDetail })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {terminal === undefined ? null : (
+            <div className="card-meta" data-terminal-details={terminal.state}>
+              {terminal.errorCode === undefined ? null : (
+                <span>{fill(T.runCard.errorCode, { code: terminal.errorCode })}</span>
+              )}
+              {terminal.reportRef === undefined ? null : (
+                <span>{fill(T.runCard.reportRef, { ref: terminal.reportRef })}</span>
+              )}
+            </div>
+          )}
+
+          {view.recovery === undefined ? (
+            <>
+              <div className="budgets">
+                <BudgetRow
+                  label={T.budget.tokens}
+                  used={budget?.tokensUsed ?? 0}
+                  max={policy?.maxTokens}
+                  value={`${budget?.tokensUsed ?? 0} / ${policy?.maxTokens ?? '—'}`}
+                  warn={ratio(budget?.tokensUsed ?? 0, policy?.maxTokens) >= 0.8}
+                />
+                <BudgetRow
+                  label={T.budget.cost}
+                  used={budget?.costUsed ?? 0}
+                  max={policy?.maxCost?.amount}
+                  value={`${formatCost(budget?.costUsed ?? null)} / ${formatCost(policy?.maxCost?.amount ?? null)}`}
+                  warn={ratio(budget?.costUsed ?? 0, policy?.maxCost?.amount) >= 0.8}
+                />
+              </div>
+
+              {view.mode === 'work' ? (
+                <div>{T.runCard.workNoFrame}</div>
+              ) : (
+                <>
+                  <div>
+                    {T.runCard.evidence} · 当前帧{' '}
+                    <code>{shortHash(view.lastFrameSha256)}</code>
+                  </div>
+                  <FrameThumb sha256={view.lastFrameSha256} alt={T.runCard.currentFrameAlt} />
+                </>
+              )}
+
+              <div className="evidence-tools">
+                <div className="evidence-heading">{T.runCard.toolEvidence}</div>
+                {view.evidenceLoading ? (
+                  <div role="status">{T.runCard.evidenceLoading}</div>
+                ) : view.evidenceError !== undefined ? (
+                  <div className="rail-error" role="alert">
+                    {fill(T.runCard.evidenceFailed, { message: view.evidenceError })}
+                  </div>
+                ) : view.evidence === undefined ? (
+                  <div role="status">{T.runCard.evidenceLoading}</div>
+                ) : view.evidence.length === 0 ? (
+                  <div>{T.runCard.evidenceEmpty}</div>
+                ) : (
+                  <ol className="evidence-steps">
+                    {view.evidence.map((entry) => (
+                      <li
+                        key={`${entry.seq}:${entry.stepId ?? entry.actionKind}`}
+                        className="evidence-step"
+                        data-status={entry.status}
+                      >
+                        <div className="evidence-step-head">
+                          <span className="evidence-seq">#{entry.seq}</span>
+                          <span className="evidence-kind">
+                            {entry.stepId === undefined
+                              ? entry.actionKind
+                              : `${entry.stepId} · ${entry.actionKind}`}
+                          </span>
+                          <Badge tone={entry.status === 'success' ? 'accent' : 'warning'}>
+                            {T.runCard.evidenceStatus[entry.status]}
+                          </Badge>
+                          <span className="evidence-meta">
+                            {T.sideEffect[entry.sideEffect]} ·{' '}
+                            {formatDuration(entry.durationMs)}
+                          </span>
+                          {entry.truncated === true ? (
+                            <Badge tone="neutral">{T.runCard.evidenceTruncated}</Badge>
+                          ) : null}
+                        </div>
+                        {entry.summary === undefined ? null : (
+                          <pre className="evidence-summary">{entry.summary}</pre>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {view.evidence === undefined ||
+                view.evidence.length === 0 ||
+                view.evidenceError !== undefined ? null : (
+                  <div className="evidence-hint">{T.runCard.evidenceHint}</div>
+                )}
+              </div>
+
+              {view.pendingSideEffects.map((pending) => (
+                <div key={`${pending.stepId}:${pending.actionDigest}`}>
+                  {pending.stepId} ·{' '}
+                  {pending.status === 'possibly_executed'
+                    ? T.runCard.sideEffectPossibly
+                    : T.runCard.sideEffectUnknown}
+                  {' · '}
+                  {T.sideEffect[pending.sideEffect]}
+                </div>
+              ))}
+            </>
+          ) : null}
         </div>
       ) : null}
     </section>

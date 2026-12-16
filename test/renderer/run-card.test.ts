@@ -16,6 +16,7 @@ import {
 } from '../../src/renderer/state/gui-reducer.js';
 import {
   deriveRunCard,
+  initialRunView,
   type RunViewState,
   runCardStatus,
 } from '../../src/renderer/state/stores.js';
@@ -90,8 +91,9 @@ test('run.started 建立运行卡：状态「运行中」、预算上限来自�
   assert.match(html, /运行状态/);
   assert.match(html, /运行中/);
   assert.match(html, /模型探索/);
-  assert.match(html, /费用/);
-  assert.match(html, /—/);
+  assert.doesNotMatch(html, /费用/);
+  assert.doesNotMatch(html, /Token/);
+  assert.doesNotMatch(html, /工具调用结果/);
 });
 
 test('运行中显示暂停按钮，Paused 时只显示恢复', () => {
@@ -141,6 +143,7 @@ test('decision.ready 写入当前步骤与动作类型，attempt 从 0 起', () 
   assert.equal(run.counters.decisions, 1);
 
   const html = renderRun(state, 'run-01');
+  assert.match(html, /当前步骤/);
   assert.match(html, /S07/);
   assert.match(html, /只读/);
   assert.match(html, /第 0 次尝试/);
@@ -148,18 +151,24 @@ test('decision.ready 写入当前步骤与动作类型，attempt 从 0 起', () 
   assert.match(html, /点击「每日任务」/);
 });
 
-test('budget.updated 原位更新四条预算，不新增卡片', () => {
+test('budget.updated 原位更新预算：首屏保留步数与时长，Token 与费用进入详情', () => {
   const state = feed(initialAppState(), 'run-01', scripted.slice(0, 10));
   const run = runOf(state, 'run-01');
   assert.equal(run.budget?.stepsUsed, 18);
   assert.equal(run.budget?.tokensUsed, 24_600);
   assert.equal(run.budget?.costUsed, 0.32);
 
-  const html = renderRun(state, 'run-01');
-  assert.equal((html.match(/data-card="run"/g) ?? []).length, 1);
-  assert.match(html, /18 \/ 40/);
-  assert.match(html, /24600 \/ 60000/);
-  assert.match(html, /¥0\.32 \/ ¥0\.80/);
+  const firstScreen = renderRun(state, 'run-01');
+  assert.equal((firstScreen.match(/data-card="run"/g) ?? []).length, 1);
+  assert.match(firstScreen, /18 \/ 40/);
+  assert.match(firstScreen, /2:14 \/ 15:00/);
+  assert.doesNotMatch(firstScreen, /24600 \/ 60000/);
+  assert.doesNotMatch(firstScreen, /¥0\.32 \/ ¥0\.80/);
+
+  const details = renderRun(state, 'run-01', true);
+  assert.match(details, /24600 \/ 60000/);
+  assert.match(details, /¥0\.32 \/ ¥0\.80/);
+  assert.match(details, /工具调用结果/);
 });
 
 test('authorization.required 生成唯一危险动作卡，驱动「等待授权」状态', () => {
@@ -206,14 +215,51 @@ test('authorization.required 生成唯一危险动作卡，驱动「等待授权
   assert.match(html, /aria-live="assertive"/);
 });
 
-test('运行卡在等待授权时显示等待徽标并可定位授权卡', () => {
+test('运行卡在等待授权时首屏显示阻塞说明与停止动作，可定位授权卡', () => {
   const state = feed(initialAppState(), 'run-01', scripted);
   const html = renderRun(state, 'run-01');
   assert.match(html, /等待授权/);
+  assert.match(html, /等待你确认危险动作/);
+  assert.match(html, /<button[^>]*data-variant="stop"/);
   assert.equal(authorizationCardOf(state, 'auth_7f3a')?.status, 'pending');
 });
 
-test('run.ended 冻结运行卡并显示终止态与原因码', () => {
+test('待确认副作用时首屏显示阻塞说明与停止动作', () => {
+  const run: RunViewState = {
+    ...initialRunView('run-side'),
+    phase: 'PendingSideEffectConfirmation',
+    pendingSideEffects: [
+      {
+        stepId: 'S12',
+        actionDigest: 'digest-s12',
+        sideEffect: 'dangerous',
+        status: 'possibly_executed',
+        confirmation: 'pending',
+        recordedAt: START,
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    RunCard({
+      view: deriveRunCard(run),
+      budgetPolicy: undefined,
+      stepLabel: undefined,
+      expanded: false,
+      onToggleEvidence: () => undefined,
+      onStop: () => undefined,
+      onPause: () => undefined,
+      onResume: () => undefined,
+      onRebuild: () => undefined,
+      onInterrupt: () => undefined,
+    }),
+  );
+  assert.match(html, /待确认副作用/);
+  assert.match(html, /S12 的输入可能已执行/);
+  assert.match(html, /确认前不会重试/);
+  assert.match(html, /<button[^>]*data-variant="stop"/);
+});
+
+test('run.ended 冻结运行卡并显示终止态与原因，完整错误码进入详情', () => {
   const ended: RunEvent = {
     type: 'run.ended',
     runId: 'run-01',
@@ -231,11 +277,15 @@ test('run.ended 冻结运行卡并显示终止态与原因码', () => {
 
   const html = renderRun(state, 'run-01');
   assert.match(html, /失败/);
-  assert.match(html, /WORKFLOW_ASSERTION_FAILED/);
+  assert.match(html, /后置断言未通过/);
   assert.match(html, /生成修复 Candidate/);
   assert.match(html, /再次复跑/);
+  assert.doesNotMatch(html, /WORKFLOW_ASSERTION_FAILED/);
   // 停止入口在终止后消失（TRD §7.5.1）。
   assert.doesNotMatch(html, />停止</);
+
+  const details = renderRun(state, 'run-01', true);
+  assert.match(details, /WORKFLOW_ASSERTION_FAILED/);
 });
 
 test('运行结束后授权卡失效为只读，不随新事件复活', () => {
@@ -299,12 +349,12 @@ test('seq 缺口时卡片保持最后已知状态并请求快照', () => {
   assert.deepEqual(gap.buffered, [9]);
 });
 
-test('运行卡键盘可达：停止与更多是原生按钮，证据展开可 Tab 到达', () => {
+test('运行卡键盘可达：停止与更多是原生按钮，详情展开可 Tab 到达', () => {
   const state = feed(initialAppState(), 'run-01', scripted);
   const html = renderRun(state, 'run-01', true);
   assert.match(html, /<button type="button"[^>]*data-variant="stop"/);
   assert.match(html, /aria-label="更多"/);
-  assert.match(html, /展开证据|收起证据/);
+  assert.match(html, /展开详情|收起详情/);
   assert.match(html, /role="progressbar"/);
 });
 

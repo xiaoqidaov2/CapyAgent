@@ -161,7 +161,7 @@ test('输入区与运行卡读同一预算视图，数字一致', () => {
   assert.deepEqual(view, { policy, snapshot: run.budget });
   assert.equal(composerBudgetLine(view), '预算 3/16 步 · ¥0.32');
 
-  const html = renderToStaticMarkup(
+  const first = renderToStaticMarkup(
     RunCard({
       view: deriveRunCard(run),
       budgetPolicy: view?.policy,
@@ -175,8 +175,24 @@ test('输入区与运行卡读同一预算视图，数字一致', () => {
       onInterrupt: () => undefined,
     }),
   );
-  assert.match(html, /3 \/ 16/);
-  assert.match(html, /¥0\.32/);
+  assert.match(first, /3 \/ 16/);
+  assert.doesNotMatch(first, /¥0\.32/);
+
+  const details = renderToStaticMarkup(
+    RunCard({
+      view: deriveRunCard(run),
+      budgetPolicy: view?.policy,
+      stepLabel: undefined,
+      expanded: true,
+      onToggleEvidence: () => undefined,
+      onStop: () => undefined,
+      onPause: () => undefined,
+      onResume: () => undefined,
+      onRebuild: () => undefined,
+      onInterrupt: () => undefined,
+    }),
+  );
+  assert.match(details, /¥0\.32/);
 });
 
 test('没有运行策略时输入区退回本次模式读取的预算', () => {

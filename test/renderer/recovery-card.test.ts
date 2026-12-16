@@ -67,14 +67,18 @@ function runOf(state: GuiAppState): RunViewState {
   return run;
 }
 
-function render(state: GuiAppState, onRebuild: () => void = () => undefined): string {
+function render(
+  state: GuiAppState,
+  onRebuild: () => void = () => undefined,
+  expanded = false,
+): string {
   const run = runOf(state);
   return renderToStaticMarkup(
     RunCard({
       view: deriveRunCard(run),
       budgetPolicy: run.budgetPolicy,
       stepLabel: undefined,
-      expanded: false,
+      expanded,
       onToggleEvidence: () => undefined,
       onStop: () => undefined,
       onPause: () => undefined,
@@ -117,9 +121,14 @@ test('session:open 的未终止运行建立「已中断」运行卡，可读 che
   const html = render(state);
   assert.match(html, /已中断/);
   assert.match(html, /从检查点重建/);
-  assert.match(html, /Trace #7/);
-  assert.match(html, /开始于/);
+  assert.match(html, /可从最近检查点续接/);
+  assert.doesNotMatch(html, /Trace #7/);
+  assert.doesNotMatch(html, /开始于/);
   assert.doesNotMatch(html, /七步进度/);
+
+  const details = render(state, () => undefined, true);
+  assert.match(details, /Trace #7/);
+  assert.match(details, /开始于/);
 });
 
 test('待确认副作用时重建按钮禁用并显示步骤原因', () => {
@@ -201,7 +210,8 @@ test('重建回执先收起恢复卡，随后新分段事件只应用一次并�
   assert.equal(afterFirst.resumedFrom, 7);
   assert.equal(afterFirst.recovery, undefined);
   assert.equal(afterFirst.counters.dispatches, 1);
-  assert.match(render(first.state), /续接 Trace #7/);
+  assert.doesNotMatch(render(first.state), /续接 Trace #7/);
+  assert.match(render(first.state, () => undefined, true), /续接 Trace #7/);
 
   const replay = applyRunBatch(first.state, batch([started, dispatched]));
   assert.deepEqual(replay.applied, []);

@@ -902,6 +902,34 @@
   gap: var(--sp-8);
 }
 
+.composer-mode-groups {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-12);
+  min-width: 0;
+}
+
+.composer-mode-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+.composer-mode-label {
+  font-size: var(--fs-micro);
+  line-height: 1.2;
+  color: var(--text-3);
+}
+
+.composer-mode-divider {
+  width: 1px;
+  align-self: stretch;
+  flex: none;
+  margin: 2px 0;
+  background: var(--border);
+}
+
 .segmented {
   display: inline-flex;
   background: var(--subtle);

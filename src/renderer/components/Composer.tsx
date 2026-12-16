@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { RunMode } from '../../contracts/common.js';
-import { T } from '../i18n/zh-CN.js';
+import { fill, T } from '../i18n/zh-CN.js';
 import { intentForComposerKey } from '../state/keyboard.js';
 import { Badge, Button } from './ui.js';
 import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group.js';
@@ -26,15 +26,20 @@ export type ComposerProps = {
   rerunSelected: boolean;
   /** work only: the chosen folder passed the main-process fence check. */
   workReady: boolean;
+  /** work only: footer summary of the chosen workspace, when available. */
+  workspacePath?: string | undefined;
   blockedHint: string | undefined;
   picker: ReactNode;
   budget: string | undefined;
 };
 
-const MODES: readonly { mode: RunMode; label: string; hint: string }[] = [
+const WINDOW_MODES: readonly { mode: RunMode; label: string; hint: string }[] = [
   { mode: 'explore', label: T.modes.explore, hint: T.modes.exploreHint },
   { mode: 'record', label: T.modes.record, hint: T.modes.recordHint },
   { mode: 'rerun', label: T.modes.rerun, hint: T.modes.rerunHint },
+];
+
+const LOCAL_MODES: readonly { mode: RunMode; label: string; hint: string }[] = [
   { mode: 'work', label: T.modes.work, hint: T.modes.workHint },
 ];
 
@@ -66,8 +71,17 @@ export function Composer(props: ComposerProps): ReactNode {
   const missingText = props.mode !== 'rerun' && props.draft.trim().length === 0;
   const missingWorkflow = props.mode === 'rerun' && !props.rerunSelected;
   const missingWorkspace = props.mode === 'work' && !props.workReady;
+  const unboundBlocked = props.mode !== 'work' && props.unbound;
   const disabled =
-    props.unbound || props.recording || missingText || missingWorkflow || missingWorkspace;
+    unboundBlocked || props.recording || missingText || missingWorkflow || missingWorkspace;
+  const workPath = props.workspacePath?.trim();
+  const footerHint =
+    props.blockedHint ??
+    (props.mode === 'work' && workPath !== undefined && workPath.length > 0
+      ? fill(T.composer.workPathHint, { path: workPath })
+      : props.mode === 'work'
+        ? T.composer.workHint
+        : T.composer.hint);
 
   return (
     <form
@@ -78,19 +92,41 @@ export function Composer(props: ComposerProps): ReactNode {
       }}
     >
       <div className="composer-row">
-        <ToggleGroup
-          value={props.mode}
-          onValueChange={(next) => props.onModeChange(next as RunMode)}
-          label="模式切换"
-          locked={props.locked || props.recording}
-          disabled={props.locked || props.recording}
-        >
-          {MODES.map((entry) => (
-            <ToggleGroupItem key={entry.mode} value={entry.mode} title={entry.hint}>
-              {entry.label}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
+        <div className="composer-mode-groups">
+          <div className="composer-mode-group" data-mode-group="window">
+            <span className="composer-mode-label">{T.composer.windowTasks}</span>
+            <ToggleGroup
+              value={props.mode === 'work' ? '' : props.mode}
+              onValueChange={(next) => props.onModeChange(next as RunMode)}
+              label={T.composer.windowTasks}
+              locked={props.locked || props.recording}
+              disabled={props.locked || props.recording}
+            >
+              {WINDOW_MODES.map((entry) => (
+                <ToggleGroupItem key={entry.mode} value={entry.mode} title={entry.hint}>
+                  {entry.label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </div>
+          <span className="composer-mode-divider" aria-hidden="true" />
+          <div className="composer-mode-group" data-mode-group="local">
+            <span className="composer-mode-label">{T.composer.localTasks}</span>
+            <ToggleGroup
+              value={props.mode === 'work' ? 'work' : ''}
+              onValueChange={(next) => props.onModeChange(next as RunMode)}
+              label={T.composer.localTasks}
+              locked={props.locked || props.recording}
+              disabled={props.locked || props.recording}
+            >
+              {LOCAL_MODES.map((entry) => (
+                <ToggleGroupItem key={entry.mode} value={entry.mode} title={entry.hint}>
+                  {entry.label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </div>
+        </div>
         {props.locked ? (
           <Badge tone="warning">
             <span aria-hidden="true">🔒</span> {T.composer.modeLocked}
@@ -104,7 +140,7 @@ export function Composer(props: ComposerProps): ReactNode {
 
       {props.picker}
 
-      {props.unbound ? (
+      {unboundBlocked ? (
         <div className="banner" data-severity="warning" role="status">
           {T.composer.unboundHint}
         </div>
@@ -114,8 +150,8 @@ export function Composer(props: ComposerProps): ReactNode {
         <textarea
           value={props.draft}
           placeholder={placeholder}
-          aria-label={props.running ? T.composer.sendCorrection : T.composer.send}
-          disabled={props.unbound || props.recording}
+          aria-label={props.running ? T.composer.inputCorrection : T.composer.send}
+          disabled={unboundBlocked || props.recording}
           onChange={(event) => props.onDraft(event.target.value)}
           onKeyDown={(event) => {
             const intent = intentForComposerKey({
@@ -136,9 +172,7 @@ export function Composer(props: ComposerProps): ReactNode {
       </div>
 
       <div className="composer-foot">
-        <span>
-          {props.blockedHint ?? (props.mode === 'work' ? T.composer.workHint : T.composer.hint)}
-        </span>
+        <span>{footerHint}</span>
         {props.running ? (
           <button
             type="button"

@@ -1643,6 +1643,7 @@ export function App(): ReactNode {
           recording={recording.status === 'active'}
           unbound={mode !== 'work' && snapshot.capability?.binding === undefined}
           workReady={workspace.status === 'ready'}
+          workspacePath={mode === 'work' ? workspace.path : undefined}
           draft={state.gui.session.draft}
           onDraft={(text) => dispatch({ kind: 'draft', text })}
           onSubmit={running ? sendCorrection : submit}

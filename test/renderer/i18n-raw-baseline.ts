@@ -14,7 +14,6 @@ export const RAW_TEXT_BASELINE: readonly string[] = [
   'components/CandidateCard.tsx|jsx-text|无变更项',
   'components/CandidateCard.tsx|string|帧不可用',
   'components/CandidateCard.tsx|template|帧 \u0024{…}',
-  'components/Composer.tsx|attribute|模式切换',
   'components/Composer.tsx|jsx-text|Ctrl+Shift+S',
   'components/Conversation.tsx|jsx-text|模型理由：',
   'components/Conversation.tsx|string|第 {n} 轮',

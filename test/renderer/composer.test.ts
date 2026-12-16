@@ -1,7 +1,11 @@
+import './dom-setup.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createElement, useState, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Composer, type ComposerProps } from '../../src/renderer/components/Composer.js';
+import { WorkspacePicker } from '../../src/renderer/components/WorkspacePicker.js';
+import { clickElement, renderUi } from './dom.js';
 
 /**
  * 输入区模式切换（设计规范 §3.2）：探索/录制/复跑/工作四种模式都已接线；
@@ -127,4 +131,121 @@ test('发送按钮是表单提交按钮：点击和 Enter 走同一条提交路�
   const submit = html.match(/<button[^>]*data-variant="primary"[^>]*>/);
   assert.ok(submit, '找不到发送按钮');
   assert.match(submit[0], /type="submit"/);
+});
+
+test('模式按窗口任务与本地任务分组，探索/录制/复跑在窗口任务，工作在本地任务', () => {
+  const html = renderToStaticMarkup(Composer(props()));
+  assert.match(html, /窗口任务/);
+  assert.match(html, /本地任务/);
+  const windowGroup = html.match(/data-mode-group="window"[\s\S]*?(?=data-mode-group="local")/);
+  const localGroup = html.match(/data-mode-group="local"[\s\S]*$/);
+  assert.ok(windowGroup, '找不到窗口任务分组');
+  assert.ok(localGroup, '找不到本地任务分组');
+  assert.match(windowGroup[0], />探索<\/button>/);
+  assert.match(windowGroup[0], />录制<\/button>/);
+  assert.match(windowGroup[0], />复跑<\/button>/);
+  assert.doesNotMatch(windowGroup[0], />工作<\/button>/);
+  assert.match(localGroup[0], />工作<\/button>/);
+  assert.doesNotMatch(localGroup[0], />探索<\/button>/);
+});
+
+test('work 模式隐藏窗口未绑定提示，只展示工作区上下文，并保持工作提交回调', async () => {
+  const html = renderToStaticMarkup(
+    Composer(
+      props({
+        mode: 'work',
+        unbound: true,
+        draft: '修好失败的测试',
+        workReady: true,
+        picker: createElement(WorkspacePicker, {
+          path: 'C:/repo',
+          status: 'ready',
+          reason: undefined,
+          message: undefined,
+          onPath: () => undefined,
+          onCheck: () => undefined,
+          onChoose: () => undefined,
+        }),
+      }),
+    ),
+  );
+  assert.doesNotMatch(html, /请先在右栏选择游戏窗口/);
+  assert.match(html, /workspace-picker/);
+  assert.match(html, /C:\/repo/);
+  assert.match(html, /工作区/);
+  const submit = html.match(/<button[^>]*data-variant="primary"[^>]*>([^<]*)<\/button>/);
+  assert.ok(submit, '找不到发送按钮');
+  assert.doesNotMatch(submit[0], /disabled=""/);
+  assert.equal(submit[1], '开始工作');
+
+  let submitted: string | undefined;
+  const mounted = await renderUi(
+    createElement(
+      Composer,
+      props({
+        mode: 'work',
+        unbound: true,
+        draft: '修好失败的测试',
+        workReady: true,
+        onSubmit: (text) => {
+          submitted = text;
+        },
+      }),
+    ),
+  );
+  try {
+    const button = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+      (entry) => entry.textContent?.trim() === '开始工作',
+    );
+    assert.notEqual(button, undefined);
+    await clickElement(button as HTMLButtonElement);
+    assert.equal(submitted, '修好失败的测试');
+  } finally {
+    await mounted.unmount();
+  }
+});
+
+test('运行中把输入与主按钮改为纠正语义，并保留停止运行入口', () => {
+  const html = renderToStaticMarkup(
+    Composer(props({ mode: 'explore', locked: true, running: true, draft: '' })),
+  );
+  const textarea = html.match(/<textarea[^>]*>/);
+  assert.ok(textarea, '找不到输入框');
+  assert.match(textarea[0], /aria-label="输入纠正"/);
+  assert.match(textarea[0], /placeholder="输入纠正/);
+  assert.match(html, /发送纠正/);
+  assert.match(html, /停止运行/);
+  assert.doesNotMatch(html, /aria-label="发送纠正"/);
+});
+
+test('窗口任务与本地任务两组共享同一个模式回调', async () => {
+  const changes: string[] = [];
+  function Harness(): ReactElement {
+    const [mode, setMode] = useState<ComposerProps['mode']>('explore');
+    return createElement(
+      Composer,
+      props({
+        mode,
+        onModeChange: (next) => {
+          changes.push(next);
+          setMode(next);
+        },
+      }),
+    );
+  }
+  const mounted = await renderUi(createElement(Harness));
+  try {
+    const buttonByLabel = (label: string): HTMLButtonElement => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+        (entry) => entry.textContent?.trim() === label,
+      );
+      assert.notEqual(found, undefined, `找不到模式按钮 ${label}`);
+      return found as HTMLButtonElement;
+    };
+    await clickElement(buttonByLabel('工作'));
+    await clickElement(buttonByLabel('探索'));
+    assert.deepEqual(changes, ['work', 'explore']);
+  } finally {
+    await mounted.unmount();
+  }
 });

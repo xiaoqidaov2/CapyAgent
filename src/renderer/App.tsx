@@ -45,6 +45,7 @@ import { AssetSheet, type AssetLoadError } from './components/AssetSheet.js';
 import { Composer } from './components/Composer.js';
 import { LeftRail, type RailEntry } from './components/LeftRail.js';
 import { LogsSheet, type LogsError } from './components/LogsSheet.js';
+import { OnboardingWizard } from './components/OnboardingWizard.js';
 import { RecordingBar } from './components/RecordingBar.js';
 import { RightRail } from './components/RightRail.js';
 import {
@@ -90,6 +91,13 @@ import {
 } from './state/gui-reducer.js';
 import type { AppAction } from './state/app-reducer.js';
 import { revealCard } from './state/card-navigation.js';
+import {
+  readOnboardingComplete,
+  type OnboardingPath,
+  type OnboardingSaveRequest,
+  type OnboardingSaveResult,
+  writeOnboardingComplete,
+} from './state/onboarding.js';
 import { layoutForWidth, type LayoutBreakpoint } from './state/responsive.js';
 import { useGuiStore } from './state/gui-store.js';
 import { deriveRunCard, latestRunIdOf, runCardStatus, type RunCardView } from './state/stores.js';
@@ -227,6 +235,9 @@ export function App(): ReactNode {
     typeof window === 'undefined' ? 'wide' : layoutForWidth(window.innerWidth),
   );
   const [leftOpen, setLeftOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(
+    () => typeof window !== 'undefined' && !readOnboardingComplete(),
+  );
   const flowRef = useRef<HTMLDivElement | null>(null);
   const previousLayout = useRef<LayoutBreakpoint | undefined>(undefined);
   const [snapshot, setSnapshot] = useState<Snapshots>(initialSnapshot);
@@ -578,39 +589,95 @@ export function App(): ReactNode {
     })();
   }, [bridge]);
 
+  const persistRuntimeConfig = useCallback(
+    async (
+      config: Record<string, unknown>,
+      apiKey?: string,
+    ): Promise<
+      { ok: true; data: RuntimeConfigSaveResponse } | { ok: false; message: string }
+    > => {
+      if (bridge === undefined) {
+        return { ok: false, message: T.rail.workflowBridgeUnavailable };
+      }
+      const saved = await bridge.invoke('lingyi:runtime-config:save', {
+        config,
+        ...(apiKey === undefined ? {} : { apiKey }),
+      });
+      if (!saved.ok) {
+        if (saved.detail !== undefined) {
+          return {
+            ok: false,
+            message: fill(T.runtimeConfig.fieldRejected, { field: saved.detail }),
+          };
+        }
+        if (saved.code === 'CONTRACT_PARAM_INVALID') {
+          return { ok: false, message: T.runtimeConfig.saveRejected };
+        }
+        return {
+          ok: false,
+          message: fill(T.runtimeConfig.saveFailed, {
+            code: saved.code,
+            message: errorText(saved.code) ?? saved.message,
+          }),
+        };
+      }
+      await refreshRuntimeConfig();
+      return { ok: true, data: saved.data as RuntimeConfigSaveResponse };
+    },
+    [bridge, refreshRuntimeConfig],
+  );
+
   const submitRuntimeConfig = useCallback(
     (config: Record<string, unknown>, apiKey?: string): void => {
-      if (bridge === undefined) return;
       setRuntimeConfigBusy(true);
       setRuntimeConfigSaveError(undefined);
       setRuntimeConfigSaved(undefined);
-      void (async () => {
-        const saved = await bridge.invoke('lingyi:runtime-config:save', {
-          config,
-          ...(apiKey === undefined ? {} : { apiKey }),
-        });
-        if (!saved.ok) {
-          if (saved.detail !== undefined) {
-            setRuntimeConfigSaveError(
-              fill(T.runtimeConfig.fieldRejected, { field: saved.detail }),
-            );
-          } else if (saved.code === 'CONTRACT_PARAM_INVALID') {
-            setRuntimeConfigSaveError(T.runtimeConfig.saveRejected);
-          } else {
-            setRuntimeConfigSaveError(
-              fill(T.runtimeConfig.saveFailed, {
-                code: saved.code,
-                message: errorText(saved.code) ?? saved.message,
-              }),
-            );
-          }
-          return;
-        }
-        setRuntimeConfigSaved(saved.data as RuntimeConfigSaveResponse);
-        await refreshRuntimeConfig();
-      })().finally(() => setRuntimeConfigBusy(false));
+      void persistRuntimeConfig(config, apiKey)
+        .then((result) => {
+          if (result.ok) setRuntimeConfigSaved(result.data);
+          else setRuntimeConfigSaveError(result.message);
+        })
+        .finally(() => setRuntimeConfigBusy(false));
     },
-    [bridge, refreshRuntimeConfig],
+    [persistRuntimeConfig],
+  );
+
+  const openOnboarding = useCallback((): void => {
+    setSettingsPane(undefined);
+    setRuntimeConfigSaveError(undefined);
+    setRuntimeConfigSaved(undefined);
+    setOnboardingOpen(true);
+  }, []);
+
+  const completeOnboarding = useCallback(
+    (path: OnboardingPath): void => {
+      writeOnboardingComplete(true);
+      setOnboardingOpen(false);
+      setMode(path === 'work' ? 'work' : 'explore');
+      if (path === 'work' && workspace.path.trim().length > 0) {
+        void checkWorkspace(workspace.path);
+      }
+    },
+    [checkWorkspace, workspace.path],
+  );
+
+  const saveOnboarding = useCallback(
+    async (request: OnboardingSaveRequest): Promise<OnboardingSaveResult> => {
+      if (request.config === null) {
+        if (request.path === 'work' && request.apiKey === undefined) {
+          // 本地任务不要求窗口配置；已有环境凭据时可以不写入窗口配置直接进入主界面。
+          return { ok: true };
+        }
+        if (request.path === 'work') {
+          return { ok: false, message: T.onboarding.workConfigAdvancedRequired };
+        }
+        const firstError = Object.values(request.errors)[0];
+        return { ok: false, message: firstError ?? T.runtimeConfig.saveRejected };
+      }
+      const saved = await persistRuntimeConfig(request.config, request.apiKey);
+      return saved.ok ? { ok: true } : { ok: false, message: saved.message };
+    },
+    [persistRuntimeConfig],
   );
 
   const closeSheet = useCallback((): void => setSheet(undefined), []);
@@ -1627,6 +1694,7 @@ export function App(): ReactNode {
           runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
           onOpenRuntimeConfig={() => openSettings('runtime')}
           flowRef={flowRef}
+          onOpenOnboarding={openOnboarding}
         />
 
         <RecordingBar
@@ -1955,6 +2023,7 @@ export function App(): ReactNode {
           onSaveRuntime={submitRuntimeConfig}
           onOpenConfigFile={openRuntimeConfigFile}
           onChoosePath={choosePath}
+          onRerunOnboarding={openOnboarding}
           schedules={snapshot.schedules}
           scheduleBusy={scheduleBusy}
           scheduleError={scheduleError}
@@ -1963,6 +2032,41 @@ export function App(): ReactNode {
           onClose={closeSettings}
         />
       )}
+
+      {onboardingOpen ? (
+        <OnboardingWizard
+          runtime={runtimeConfig}
+          runtimeLoadError={runtimeConfigLoadError}
+          runtimeBusy={runtimeConfigBusy}
+          runtimeSaveError={runtimeConfigSaveError}
+          initialPath={mode === 'work' ? 'work' : 'window'}
+          windows={picker.windows}
+          windowsStatus={picker.status}
+          windowsError={picker.error}
+          capability={snapshot.capability}
+          probing={picker.probing}
+          bound={picker.bound}
+          busyHwnd={picker.busyHwnd}
+          workspace={workspace}
+          onWorkspacePath={(path) =>
+            setWorkspace({
+              path,
+              status: 'idle',
+              reason: undefined,
+              message: undefined,
+            })
+          }
+          onCheckWorkspace={() => void checkWorkspace(workspace.path)}
+          onChooseWorkspace={chooseWorkspace}
+          onRefreshWindows={refreshWindows}
+          onBindWindow={bindWindow}
+          onReprobe={() => reprobe('user_request')}
+          onChoosePath={choosePath}
+          onSave={saveOnboarding}
+          onComplete={completeOnboarding}
+          onReloadRuntime={() => void refreshRuntimeConfig()}
+        />
+      ) : null}
     </div>
   );
 }

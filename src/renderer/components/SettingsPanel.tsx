@@ -44,6 +44,7 @@ export type SettingsPanelProps = {
     kind: 'file' | 'directory',
     title: string,
   ) => Promise<string | undefined>;
+  readonly onRerunOnboarding: () => void;
   readonly schedules: readonly ScheduleSummary[];
   readonly scheduleBusy: boolean;
   readonly scheduleError: string | undefined;
@@ -730,6 +731,11 @@ export function SettingsPanel(props: SettingsPanelProps): ReactNode {
       {props.developerMode ? (
         <p className="field-hint">{T.settingsSheet.general.audit}</p>
       ) : null}
+      <div className="settings-section">
+        <h3>{T.onboarding.title}</h3>
+        <p className="field-hint">{T.onboarding.rerunHint}</p>
+        <Button onClick={props.onRerunOnboarding}>{T.onboarding.rerun}</Button>
+      </div>
     </div>
   );
 

@@ -36,6 +36,8 @@ export type ConversationProps = {
   onOpenRuntimeConfig: () => void;
   /** 对话流滚动容器；右栏定位卡片时用它查找目标。 */
   flowRef?: RefObject<HTMLDivElement | null>;
+  /** 空态重新进入首次使用向导。 */
+  onOpenOnboarding?: (() => void) | undefined;
 };
 
 export function Conversation(props: ConversationProps): ReactNode {
@@ -68,6 +70,11 @@ export function Conversation(props: ConversationProps): ReactNode {
               </Button>
             </div>
           ) : null}
+          {props.onOpenOnboarding === undefined ? null : (
+            <Button variant="quiet" onClick={props.onOpenOnboarding}>
+              {T.onboarding.rerun}
+            </Button>
+          )}
         </div>
       </div>
     );

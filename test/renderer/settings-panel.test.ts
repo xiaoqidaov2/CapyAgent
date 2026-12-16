@@ -79,6 +79,7 @@ function props(overrides: Partial<SettingsPanelProps> = {}): SettingsPanelProps 
     onSaveRuntime: () => undefined,
     onOpenConfigFile: () => undefined,
     onChoosePath: async () => undefined,
+    onRerunOnboarding: () => undefined,
     schedules: SCHEDULES,
     scheduleBusy: false,
     scheduleError: undefined,
@@ -304,6 +305,24 @@ test('打开配置文件与开发者视图开关都走回调', async () => {
     assert.ok(checkbox !== null);
     await clickElement(checkbox);
     assert.equal(developer, true);
+  } finally {
+    await mounted.unmount();
+  }
+});
+
+test('通用页提供重新运行初始向导入口', async () => {
+  let reruns = 0;
+  const mounted = await renderUi(
+    element({
+      initialPane: 'general',
+      onRerunOnboarding: () => {
+        reruns += 1;
+      },
+    }),
+  );
+  try {
+    await clickElement(buttonByText(T.onboarding.rerun));
+    assert.equal(reruns, 1);
   } finally {
     await mounted.unmount();
   }

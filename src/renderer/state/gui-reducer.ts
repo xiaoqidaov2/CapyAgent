@@ -22,10 +22,10 @@ import {
   initialGuiState,
   initialRunView,
   mergeSessions,
+  type RightRailSectionId,
   type RunRecoveryBlockedReason,
   type RunRecoveryView,
   type RunViewState,
-  type RightRailSectionId,
   setCurrentSession,
   upsertCandidateCard,
 } from './stores.js';

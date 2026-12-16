@@ -667,8 +667,14 @@ export function App(): ReactNode {
     [checkWorkspace, workspace.path],
   );
 
+  const demoRuntimeConfig = runtimeConfig?.path === 'demo/gui-runtime.json';
+
   const saveOnboarding = useCallback(
     async (request: OnboardingSaveRequest): Promise<OnboardingSaveResult> => {
+      if (demoRuntimeConfig) {
+        // 演示服务明确不写 gui-runtime.json；向导只完成本地首次使用状态。
+        return { ok: true };
+      }
       if (request.config === null) {
         if (request.path === 'work' && request.apiKey === undefined) {
           // 本地任务不要求窗口配置；已有环境凭据时可以不写入窗口配置直接进入主界面。
@@ -683,7 +689,7 @@ export function App(): ReactNode {
       const saved = await persistRuntimeConfig(request.config, request.apiKey);
       return saved.ok ? { ok: true } : { ok: false, message: saved.message };
     },
-    [persistRuntimeConfig],
+    [demoRuntimeConfig, persistRuntimeConfig],
   );
 
   const closeSheet = useCallback((): void => setSheet(undefined), []);

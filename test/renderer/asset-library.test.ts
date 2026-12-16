@@ -4,8 +4,8 @@ import test from 'node:test';
 import { act, createElement } from 'react';
 import type { AssetSummary } from '../../src/contracts/ipc.js';
 import {
-  AssetSheet,
   type AssetLibraryKind,
+  AssetSheet,
   type AssetSheetProps,
 } from '../../src/renderer/components/AssetSheet.js';
 import { T } from '../../src/renderer/i18n/zh-CN.js';

@@ -6,8 +6,8 @@ import type {
 } from '../../contracts/ipc.js';
 import {
   type ModelProvider,
-  runtimeConfigDraft,
   type RuntimeConfigErrors,
+  runtimeConfigDraft,
   validateRuntimeConfigDraft,
 } from './runtime-config.js';
 
@@ -131,11 +131,7 @@ export function onboardingWindowReady(
   probing: boolean,
 ): boolean {
   if (path === 'work') return true;
-  return (
-    !probing &&
-    capability?.binding !== undefined &&
-    capability.probe?.status === 'verified'
-  );
+  return !probing && capability?.binding !== undefined && capability.probe?.status === 'verified';
 }
 
 export function onboardingCanFinish(args: {

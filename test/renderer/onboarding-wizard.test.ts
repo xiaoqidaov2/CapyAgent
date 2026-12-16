@@ -2,8 +2,8 @@ import './dom-setup.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { act, createElement } from 'react';
-import type { CapabilitySnapshot, RuntimeConfigGetResponse } from '../../src/contracts/ipc.js';
 import type { WindowSummary } from '../../src/contracts/device.js';
+import type { CapabilitySnapshot, RuntimeConfigGetResponse } from '../../src/contracts/ipc.js';
 import {
   OnboardingWizard,
   type OnboardingWizardProps,
@@ -241,10 +241,7 @@ test('已有配置预填：模型与运行目标字段读取现有值，密钥�
 
 test('完成门槛：窗口任务缺少窗口能力时不可完成；工作路径不要求窗口绑定', async () => {
   const blocked = await renderUi(
-    createElement(
-      OnboardingWizard,
-      props({ initialStep: 'complete', capability: undefined }),
-    ),
+    createElement(OnboardingWizard, props({ initialStep: 'complete', capability: undefined })),
   );
   try {
     const finish = buttonByText(T.onboarding.finish);

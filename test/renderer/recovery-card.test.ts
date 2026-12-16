@@ -211,7 +211,10 @@ test('重建回执先收起恢复卡，随后新分段事件只应用一次并�
   assert.equal(afterFirst.recovery, undefined);
   assert.equal(afterFirst.counters.dispatches, 1);
   assert.doesNotMatch(render(first.state), /续接 Trace #7/);
-  assert.match(render(first.state, () => undefined, true), /续接 Trace #7/);
+  assert.match(
+    render(first.state, () => undefined, true),
+    /续接 Trace #7/,
+  );
 
   const replay = applyRunBatch(first.state, batch([started, dispatched]));
   assert.deepEqual(replay.applied, []);

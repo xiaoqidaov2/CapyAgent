@@ -6,7 +6,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ActivitySummary, ScheduleSummary } from '../../src/contracts/ipc.js';
 import { RightRail, type RightRailProps } from '../../src/renderer/components/RightRail.js';
 import { T } from '../../src/renderer/i18n/zh-CN.js';
-import { deriveRunCard, initialRunView, type RightRailSectionId } from '../../src/renderer/state/stores.js';
+import {
+  deriveRunCard,
+  initialRunView,
+  type RightRailSectionId,
+} from '../../src/renderer/state/stores.js';
 import { clickElement, renderUi } from './dom.js';
 
 /**
@@ -86,10 +90,7 @@ test('窗口模式仍显示选择窗口入口', () => {
 
 test('默认展开连接与当前运行，折叠定时任务与活动并保留一行摘要', async () => {
   const mounted = await renderUi(
-    createElement(
-      RightRail,
-      props({ schedules: [SCHEDULE], activity: ACTIVITY }),
-    ),
+    createElement(RightRail, props({ schedules: [SCHEDULE], activity: ACTIVITY })),
   );
   try {
     const section = (id: RightRailSectionId): HTMLElement => {
@@ -116,9 +117,7 @@ test('折叠右栏的展开按钮绑定回调，展开右栏提供折叠入口',
     createElement(RightRail, props({ collapsed: true, onExpand: () => (expanded += 1) })),
   );
   try {
-    const expandButton = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="展开右栏"]',
-    );
+    const expandButton = document.querySelector<HTMLButtonElement>('button[aria-label="展开右栏"]');
     assert.notEqual(expandButton, null);
     await clickElement(expandButton as HTMLButtonElement);
     assert.equal(expanded, 1);
@@ -179,14 +178,10 @@ test('有阻塞时当前运行强制展开，定位按钮绑定回调', async ()
     ),
   );
   try {
-    const currentRun = document.querySelector<HTMLElement>(
-      'section[data-section="currentRun"]',
-    );
+    const currentRun = document.querySelector<HTMLElement>('section[data-section="currentRun"]');
     assert.notEqual(currentRun, null);
     assert.equal(currentRun?.dataset.collapsed, 'false');
-    const jump = document.querySelector<HTMLButtonElement>(
-      'button[data-action="jump-to-card"]',
-    );
+    const jump = document.querySelector<HTMLButtonElement>('button[data-action="jump-to-card"]');
     assert.notEqual(jump, null);
     await clickElement(jump as HTMLButtonElement);
     assert.equal(jumped, 1);
@@ -217,9 +212,7 @@ test('当前运行只显示状态、阶段、阻塞、预算概览和定位动�
     ),
   );
   try {
-    const currentRun = document.querySelector<HTMLElement>(
-      'section[data-section="currentRun"]',
-    );
+    const currentRun = document.querySelector<HTMLElement>('section[data-section="currentRun"]');
     const text = currentRun?.textContent ?? '';
     assert.match(text, new RegExp(T.runStatus.running));
     assert.match(text, new RegExp(T.phases[4]));

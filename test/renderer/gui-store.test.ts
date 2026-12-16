@@ -33,7 +33,10 @@ test('RightRail 整栏与分区折叠动作可往返切换，重复设置保持�
   const initial = initialAppState();
   const collapsed = reduceAppState(initial, { kind: 'rightRailCollapsed', collapsed: true });
   assert.equal(collapsed.gui.ui.rightCollapsed, true);
-  assert.equal(reduceAppState(collapsed, { kind: 'rightRailCollapsed', collapsed: true }), collapsed);
+  assert.equal(
+    reduceAppState(collapsed, { kind: 'rightRailCollapsed', collapsed: true }),
+    collapsed,
+  );
 
   const expanded = reduceAppState(collapsed, { kind: 'rightRailCollapsed', collapsed: false });
   assert.equal(expanded.gui.ui.rightCollapsed, false);

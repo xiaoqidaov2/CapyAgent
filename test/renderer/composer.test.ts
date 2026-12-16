@@ -1,7 +1,7 @@
 import './dom-setup.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createElement, useState, type ReactElement } from 'react';
+import { createElement, type ReactElement, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Composer, type ComposerProps } from '../../src/renderer/components/Composer.js';
 import { WorkspacePicker } from '../../src/renderer/components/WorkspacePicker.js';
@@ -31,6 +31,20 @@ function props(overrides: Partial<ComposerProps> = {}): ComposerProps {
     budget: undefined,
     ...overrides,
   };
+}
+
+function ComposerModeHarness(input: { changes: string[] }): ReactElement {
+  const [mode, setMode] = useState<ComposerProps['mode']>('explore');
+  return createElement(
+    Composer,
+    props({
+      mode,
+      onModeChange: (next) => {
+        input.changes.push(next);
+        setMode(next);
+      },
+    }),
+  );
 }
 
 function modeButton(html: string, label: string): string {
@@ -220,20 +234,7 @@ test('运行中把输入与主按钮改为纠正语义，并保留停止运行�
 
 test('窗口任务与本地任务两组共享同一个模式回调', async () => {
   const changes: string[] = [];
-  function Harness(): ReactElement {
-    const [mode, setMode] = useState<ComposerProps['mode']>('explore');
-    return createElement(
-      Composer,
-      props({
-        mode,
-        onModeChange: (next) => {
-          changes.push(next);
-          setMode(next);
-        },
-      }),
-    );
-  }
-  const mounted = await renderUi(createElement(Harness));
+  const mounted = await renderUi(createElement(ComposerModeHarness, { changes }));
   try {
     const buttonByLabel = (label: string): HTMLButtonElement => {
       const found = [...document.querySelectorAll<HTMLButtonElement>('button')].find(

@@ -162,6 +162,102 @@ test('模型分区：密钥输入与来源状态都在，不显示掩码或明�
   }
 });
 
+test('运行页默认只展示最小配置，Token/费用/识别器与断言编辑在高级区', async () => {
+  const mounted = await renderUi(element({ initialPane: 'runtime' }));
+  try {
+    assert.notEqual(document.querySelector('#runtime-executable'), null);
+    assert.notEqual(document.querySelector('#runtime-game-profile'), null);
+    assert.notEqual(document.querySelector('#runtime-max-steps'), null);
+    assert.notEqual(document.querySelector('#runtime-max-duration'), null);
+    assert.match(document.body.textContent ?? '', /识别断言：1 条/);
+    assert.match(document.body.textContent ?? '', /像素颜色/);
+    assert.equal(document.querySelector('#runtime-max-tokens'), null);
+    assert.equal(document.querySelector('#runtime-max-cost'), null);
+    assert.equal(document.querySelector('#runtime-recognizer'), null);
+    assert.equal(document.querySelector('.assertion-editor'), null);
+
+    await clickElement(buttonByText(T.runtimeConfig.advanced.expandRuntime));
+    assert.notEqual(document.querySelector('#runtime-max-tokens'), null);
+    assert.notEqual(document.querySelector('#runtime-max-cost'), null);
+    assert.notEqual(document.querySelector('#runtime-recognizer'), null);
+    assert.notEqual(document.querySelector('.assertion-editor'), null);
+  } finally {
+    await mounted.unmount();
+  }
+});
+
+test('模型页默认折叠 Base URL/Endpoint/Model ID，展开才出现', async () => {
+  const mounted = await renderUi(element({ initialPane: 'model' }));
+  try {
+    assert.notEqual(document.querySelector('#runtime-api-key'), null);
+    assert.equal(document.querySelector('#runtime-base-url'), null);
+    assert.equal(document.querySelector('#runtime-endpoint-id'), null);
+    assert.equal(document.querySelector('#runtime-model-id'), null);
+
+    await clickElement(buttonByText(T.runtimeConfig.advanced.expandModel));
+    assert.notEqual(document.querySelector('#runtime-base-url'), null);
+    assert.notEqual(document.querySelector('#runtime-endpoint-id'), null);
+    assert.notEqual(document.querySelector('#runtime-model-id'), null);
+  } finally {
+    await mounted.unmount();
+  }
+});
+
+test('Footer 使用关闭/重新加载/保存设置，不再使用取消', async () => {
+  const mounted = await renderUi(element({ initialPane: 'runtime' }));
+  try {
+    assert.match(document.body.textContent ?? '', new RegExp(T.settingsSheet.close));
+    assert.notEqual(
+      [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent?.trim() === T.settingsSheet.close,
+      ),
+      undefined,
+    );
+    assert.notEqual(buttonByText(T.runtimeConfig.reload), null);
+    assert.notEqual(buttonByText(T.runtimeConfig.save), null);
+    assert.equal(
+      [...document.querySelectorAll<HTMLButtonElement>('button')].some(
+        (button) => button.textContent?.trim() === '取消',
+      ),
+      false,
+    );
+    assert.equal(T.runtimeConfig.save, '保存设置');
+    assert.equal(T.runtimeConfig.reload, '重新加载');
+  } finally {
+    await mounted.unmount();
+  }
+});
+
+test('未保存改动时重新加载先确认，确认后才回调', async () => {
+  let reloads = 0;
+  const mounted = await renderUi(
+    element({
+      initialPane: 'runtime',
+      onReloadRuntime: () => {
+        reloads += 1;
+      },
+    }),
+  );
+  try {
+    const executable = document.querySelector<HTMLInputElement>('#runtime-executable');
+    assert.ok(executable !== null);
+    await typeInto(executable, 'D:/Games/other.exe');
+
+    await clickElement(buttonByText(T.runtimeConfig.reload));
+    assert.equal(reloads, 0);
+    assert.match(document.body.textContent ?? '', new RegExp(T.settingsSheet.reloadTitle));
+
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('.banner button')].find(
+      (button) => button.textContent?.trim() === T.settingsSheet.reloadConfirm,
+    );
+    assert.notEqual(confirm, undefined);
+    await clickElement(confirm as HTMLButtonElement);
+    assert.equal(reloads, 1);
+  } finally {
+    await mounted.unmount();
+  }
+});
+
 test('开发者视图：默认隐藏配置路径、审计说明与宿主完整性', async () => {
   const hidden = await renderUi(element({ initialPane: 'general' }));
   try {
@@ -173,7 +269,7 @@ test('开发者视图：默认隐藏配置路径、审计说明与宿主完整�
 
   const shown = await renderUi(element({ initialPane: 'runtime', developerMode: true }));
   try {
-    await clickElement(buttonByText(T.runtimeConfig.advanced.expand));
+    await clickElement(buttonByText(T.runtimeConfig.advanced.expandRuntime));
     assert.match(document.body.innerHTML, /id="runtime-host-integrity"/);
   } finally {
     await shown.unmount();

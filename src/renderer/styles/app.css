@@ -1809,6 +1809,21 @@
   overflow-wrap: anywhere;
 }
 
+.assertion-summary {
+  border: 1px solid var(--border);
+  border-radius: var(--r-input);
+  background: var(--subtle);
+  padding: var(--sp-8) var(--sp-10);
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+}
+
+.assertion-summary[data-status="invalid"] {
+  border-color: var(--red-border);
+  background: var(--red-soft);
+  color: var(--red);
+}
+
 .assertion-editor {
   display: flex;
   flex-direction: column;

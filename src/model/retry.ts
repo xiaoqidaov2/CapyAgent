@@ -1,5 +1,5 @@
 import type { ErrorCode } from '../contracts/errors.js';
-import { ERROR, LingyiError } from '../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
 
 /**
  * Network retry policy for one model call (Issue #47).
@@ -133,7 +133,7 @@ function isNetworkError(error: unknown): boolean {
  * the message regex stays as a fallback for adapters that drop the status.
  */
 export function classifyProviderFailure(error: unknown): ProviderFailure {
-  if (error instanceof LingyiError) {
+  if (error instanceof CapyAgentError) {
     return { code: error.code, message: error.message, retryable: error.retryable };
   }
   const message = error instanceof Error ? error.message : String(error);

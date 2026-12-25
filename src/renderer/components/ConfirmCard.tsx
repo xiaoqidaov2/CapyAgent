@@ -1,8 +1,14 @@
 import type { ReactNode } from 'react';
+import type {
+  AuthorizationPrompt,
+  EffectDecision,
+  RulePreview,
+} from '../../contracts/effect.js';
 import type { RunEvidenceStep } from '../../contracts/ipc.js';
 import { formatDuration } from '../format.js';
 import { fill, T } from '../i18n/zh-CN.js';
 import type { AuthorizationCardView } from '../state/stores.js';
+import { AuthorizationDialog } from './Dialogs.js';
 import { Badge, Button } from './ui.js';
 
 /**
@@ -29,6 +35,12 @@ export type ConfirmCardProps = {
   evidenceError: string | undefined;
   evidenceExpanded: boolean;
   onToggleEvidence: () => void;
+  /** Exact-effect prompt; when present the Radix confirmation modal is rendered. */
+  prompt?: AuthorizationPrompt | undefined;
+  onRespond?:
+    | ((decision: EffectDecision, rulePreview?: RulePreview) => Promise<unknown> | unknown)
+    | undefined;
+  onPromptClose?: (() => void) | undefined;
 };
 
 export function ConfirmCard(props: ConfirmCardProps): ReactNode {
@@ -45,6 +57,14 @@ export function ConfirmCard(props: ConfirmCardProps): ReactNode {
           : T.confirmCard.invalid;
 
   return (
+    <>
+      {props.prompt === undefined || props.onRespond === undefined ? null : (
+        <AuthorizationDialog
+          prompt={props.prompt}
+          onRespond={props.onRespond}
+          {...(props.onPromptClose === undefined ? {} : { onClose: props.onPromptClose })}
+        />
+      )}
     <section
       className="card"
       data-tone={pending ? 'danger' : undefined}
@@ -172,5 +192,6 @@ export function ConfirmCard(props: ConfirmCardProps): ReactNode {
         </div>
       ) : null}
     </section>
+    </>
   );
 }

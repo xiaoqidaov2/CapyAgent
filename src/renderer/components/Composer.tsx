@@ -30,7 +30,9 @@ export type ComposerProps = {
   workspacePath?: string | undefined;
   blockedHint: string | undefined;
   picker: ReactNode;
-  budget: string | undefined;
+  /** Optional plan-mode switch (explore/work only); omitted by legacy callers/tests. */
+  planMode?: boolean | undefined;
+  onPlanModeChange?: ((next: boolean) => void) | undefined;
 };
 
 const WINDOW_MODES: readonly { mode: RunMode; label: string; hint: string }[] = [
@@ -71,9 +73,9 @@ export function Composer(props: ComposerProps): ReactNode {
   const missingText = props.mode !== 'rerun' && props.draft.trim().length === 0;
   const missingWorkflow = props.mode === 'rerun' && !props.rerunSelected;
   const missingWorkspace = props.mode === 'work' && !props.workReady;
-  const unboundBlocked = props.mode !== 'work' && props.unbound;
+  const unboundHint = props.mode !== 'work' && props.unbound;
   const disabled =
-    unboundBlocked || props.recording || missingText || missingWorkflow || missingWorkspace;
+    props.recording || missingText || missingWorkflow || missingWorkspace;
   const workPath = props.workspacePath?.trim();
   const footerHint =
     props.blockedHint ??
@@ -127,6 +129,17 @@ export function Composer(props: ComposerProps): ReactNode {
             </ToggleGroup>
           </div>
         </div>
+        {props.onPlanModeChange === undefined ? null : (
+          <label className="composer-plan-toggle">
+            <input
+              type="checkbox"
+              checked={props.planMode === true}
+              disabled={props.locked || props.recording || (props.mode !== 'explore' && props.mode !== 'work')}
+              onChange={(event) => props.onPlanModeChange?.(event.target.checked)}
+            />
+            <span>{T.composer.planMode}</span>
+          </label>
+        )}
         {props.locked ? (
           <Badge tone="warning">
             <span aria-hidden="true">🔒</span> {T.composer.modeLocked}
@@ -134,13 +147,11 @@ export function Composer(props: ComposerProps): ReactNode {
         ) : props.recording ? (
           <Badge tone="danger">{T.composer.recordingLocked}</Badge>
         ) : null}
-        <span className="titlebar-spacer" />
-        {props.budget === undefined ? null : <span className="composer-hint">{props.budget}</span>}
       </div>
 
       {props.picker}
 
-      {unboundBlocked ? (
+      {unboundHint ? (
         <div className="banner" data-severity="warning" role="status">
           {T.composer.unboundHint}
         </div>
@@ -151,7 +162,7 @@ export function Composer(props: ComposerProps): ReactNode {
           value={props.draft}
           placeholder={placeholder}
           aria-label={props.running ? T.composer.inputCorrection : T.composer.send}
-          disabled={unboundBlocked || props.recording}
+          disabled={props.recording}
           onChange={(event) => props.onDraft(event.target.value)}
           onKeyDown={(event) => {
             const intent = intentForComposerKey({

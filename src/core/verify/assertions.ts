@@ -1,6 +1,6 @@
 import type { Region } from '../../contracts/common.js';
 import type { Frame } from '../../contracts/device.js';
-import { messageOf } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR, messageOf } from '../../contracts/errors.js';
 import type {
   OcrCandidate,
   OcrRecognitionResult,
@@ -13,6 +13,7 @@ import {
   isColorMatch,
   parseColor,
 } from '../../contracts/recognition.js';
+import { FRAME_OBSERVATION_TTL_MS } from '../../contracts/run-context.js';
 import type {
   Assertion,
   AssertionFailure,
@@ -24,6 +25,7 @@ import type {
 } from '../../contracts/workflow.js';
 import { assertionResultSchema } from '../../contracts/workflow.js';
 import type { AssertionEvaluation, AssertionEvaluator, Clock } from '../loop/ports.js';
+import { frameFreshness } from '../run-context.js';
 import type { DecodedPngImage } from './png.js';
 import { decodePng } from './png.js';
 
@@ -76,7 +78,64 @@ type NodeOutcome =
 export type AssertionEngineOptions = {
   recognizer: Recognizer;
   clock: Clock;
+  /** When set, frames older than this are refused instead of evaluated. */
+  readonly maxFrameAgeMs?: number;
 };
+
+export type FreshAssertionVerdict =
+  | {
+      readonly passed: boolean;
+      readonly results: AssertionResult[];
+      readonly stale: false;
+      readonly evidenceHash: string;
+    }
+  | {
+      readonly passed: false;
+      readonly results: [];
+      readonly stale: true;
+      readonly reason: string;
+    };
+
+/**
+ * Desktop postcondition verification: the frame must be fresh (at most two
+ * seconds unless the caller configures otherwise) before its assertions can
+ * prove anything. A stale frame is "not verified", never a pass.
+ */
+export async function evaluateFreshAssertions(args: {
+  readonly evaluator: AssertionEvaluator;
+  readonly assertions: readonly Assertion[];
+  readonly frame: Frame;
+  readonly nowMs: number;
+  readonly timeoutMs: number;
+  readonly signal: AbortSignal;
+  readonly maxFrameAgeMs?: number;
+}): Promise<FreshAssertionVerdict> {
+  const freshness = frameFreshness(
+    args.frame,
+    args.nowMs,
+    args.maxFrameAgeMs ?? FRAME_OBSERVATION_TTL_MS,
+  );
+  if (!freshness.fresh) {
+    return {
+      passed: false,
+      results: [],
+      stale: true,
+      reason: `frame age ${String(freshness.ageMs)}ms exceeds the freshness window`,
+    };
+  }
+  const evaluation = await args.evaluator.evaluate({
+    assertions: [...args.assertions],
+    frame: args.frame,
+    timeoutMs: args.timeoutMs,
+    signal: args.signal,
+  });
+  return {
+    passed: evaluation.passed,
+    results: evaluation.results,
+    stale: false,
+    evidenceHash: args.frame.contentHash,
+  };
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
@@ -618,6 +677,20 @@ export class AssertionEngine implements AssertionEvaluator {
     signal: AbortSignal;
   }): Promise<AssertionEvaluation> {
     if (args.signal.aborted) throw args.signal.reason;
+    if (this.options.maxFrameAgeMs !== undefined) {
+      const freshness = frameFreshness(
+        args.frame,
+        this.options.clock.now(),
+        this.options.maxFrameAgeMs,
+      );
+      if (!freshness.fresh) {
+        throw new CapyAgentError(
+          ERROR.DEVICE_CAPTURE_FAILED,
+          `assertion frame is stale (age ${String(freshness.ageMs)}ms)`,
+          { detail: 'stale_frame' },
+        );
+      }
+    }
 
     const rootGate: Gate = { closed: false };
     const ctx: EvalContext = {

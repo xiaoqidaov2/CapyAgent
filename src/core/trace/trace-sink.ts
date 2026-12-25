@@ -1,6 +1,6 @@
 import { mkdir, readFile, truncate } from 'node:fs/promises';
 import path from 'node:path';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import {
   type ModelCallRecord,
   modelCallRecordSchema,
@@ -60,7 +60,7 @@ export class FileTraceSink implements TraceSink {
     try {
       await mkdir(path.dirname(absolute), { recursive: true });
     } catch (cause) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_ATOMIC_WRITE_FAILED,
         `cannot create trace directory for ${absolute}`,
         { cause },
@@ -78,7 +78,7 @@ export class FileTraceSink implements TraceSink {
       const seq = this.lastSeq + 1;
       const parsed = traceStepSchema.safeParse({ ...step, seq });
       if (!parsed.success) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_VALIDATION_FAILED,
           `trace step does not match the contract: ${parsed.error.issues
             .map((issue) => `${issue.path.map(String).join('.')}: ${issue.message}`)
@@ -101,7 +101,7 @@ export class FileTraceSink implements TraceSink {
     return this.enqueue(async () => {
       const parsed = modelCallRecordSchema.safeParse(record);
       if (!parsed.success) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_VALIDATION_FAILED,
           `model call does not match the contract: ${parsed.error.issues
             .map((issue) => `${issue.path.map(String).join('.')}: ${issue.message}`)
@@ -139,7 +139,10 @@ export function traceFilePath(dataRoot: string, traceId: string): string {
 }
 
 /** Read every committed step, in seq order. A missing file is an empty trace. */
-export async function readTrace(filePath: string): Promise<TraceStep[]> {
+export async function readTrace(
+  filePath: string,
+  onModelCall?: (record: ModelCallRecord) => void,
+): Promise<TraceStep[]> {
   const absolute = path.resolve(filePath);
   let text: string;
   try {
@@ -154,16 +157,17 @@ export async function readTrace(filePath: string): Promise<TraceStep[]> {
     const parsed = parseTraceLine(line, absolute);
     if (parsed.type === 'modelCall') {
       if (parsed.seq > steps.length) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_VALIDATION_FAILED,
           `trace ${absolute} has a model call at seq ${parsed.seq} before step ${steps.length + 1}`,
         );
       }
+      onModelCall?.(parsed.record);
       continue;
     }
     const expected = steps.length + 1;
     if (parsed.step.seq !== expected) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_VALIDATION_FAILED,
         `trace ${absolute} has a seq gap: expected ${expected}, got ${parsed.step.seq}`,
       );
@@ -179,14 +183,14 @@ export async function readTrace(filePath: string): Promise<TraceStep[]> {
  */
 export async function replayTo(filePath: string, seq: number): Promise<TraceStep[]> {
   if (!Number.isInteger(seq) || seq < 0) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       `replay seq must be a non-negative integer, got ${String(seq)}`,
     );
   }
   const steps = await readTrace(filePath);
   if (seq > steps.length) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       `cannot replay to seq ${seq}: ${path.resolve(filePath)} has ${steps.length} step(s)`,
     );
@@ -236,14 +240,14 @@ function parseTraceLine(line: string, source: string): TraceLine {
   try {
     raw = JSON.parse(line);
   } catch (cause) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_VALIDATION_FAILED,
       `trace line in ${source} is not valid JSON`,
       { cause },
     );
   }
   if (!isRecord(raw) || (raw.schemaVersion !== 1 && raw.schemaVersion !== TRACE_FORMAT_VERSION)) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_VALIDATION_FAILED,
       `trace line in ${source} has an unsupported format version`,
     );
@@ -253,7 +257,7 @@ function parseTraceLine(line: string, source: string): TraceLine {
   if (raw.type === 'step') {
     const parsed = traceStepSchema.safeParse(raw.step);
     if (!parsed.success) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_VALIDATION_FAILED,
         `trace step in ${source} does not match the contract: ${parsed.error.issues
           .map((issue) => `${issue.path.map(String).join('.')}: ${issue.message}`)
@@ -261,7 +265,7 @@ function parseTraceLine(line: string, source: string): TraceLine {
       );
     }
     if (raw.seq !== parsed.data.seq) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_VALIDATION_FAILED,
         `trace line in ${source} has seq ${String(raw.seq)} but its step has seq ${parsed.data.seq}`,
       );
@@ -276,14 +280,14 @@ function parseTraceLine(line: string, source: string): TraceLine {
 
   if (raw.type === 'modelCall') {
     if (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_VALIDATION_FAILED,
         `model call line in ${source} has an invalid seq`,
       );
     }
     const parsed = modelCallRecordSchema.safeParse(raw.record);
     if (!parsed.success) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_VALIDATION_FAILED,
         `model call in ${source} does not match the contract: ${parsed.error.issues
           .map((issue) => `${issue.path.map(String).join('.')}: ${issue.message}`)
@@ -298,7 +302,7 @@ function parseTraceLine(line: string, source: string): TraceLine {
     };
   }
 
-  throw new LingyiError(
+  throw new CapyAgentError(
     ERROR.CONTRACT_VALIDATION_FAILED,
     `trace line in ${source} has unknown type ${JSON.stringify(raw.type)}`,
   );

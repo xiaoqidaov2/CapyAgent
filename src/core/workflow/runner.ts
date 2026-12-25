@@ -1,9 +1,9 @@
 import type { SideEffectLevel } from '../../contracts/common.js';
 import type { DevicePort, Frame } from '../../contracts/device.js';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import type { GameProfileRef } from '../../contracts/game.js';
 import type { AgentAction, ModelPort } from '../../contracts/model.js';
-import type { BudgetPolicy, RunRequest } from '../../contracts/run.js';
+import type { RunRequest } from '../../contracts/run.js';
 import { runRequestSchema } from '../../contracts/run.js';
 import type {
   ParamDefinition,
@@ -30,7 +30,7 @@ import { type AnchorResolver, type WorkflowReplayReport, WorkflowReplaySource } 
  * verification and the same Trace as an exploration — with zero model calls.
  *
  * The run request is built here rather than accepted from the caller: a rerun's
- * goal assertions are the Workflow's own `goalAssertions`, and its budget,
+ * goal assertions are the Workflow's own `goalAssertions`, and its
  * progress fields and no-progress window come from the Workflow. That removes the
  * one mismatch that would let a rerun report `Done` on evidence it never
  * established.
@@ -50,7 +50,6 @@ export type WorkflowRerunInput = {
   windowBindingId: string;
   gameProfileRef: GameProfileRef;
   params?: ParamValues;
-  budget?: BudgetPolicy;
   authorizationRefs?: string[];
 };
 
@@ -61,37 +60,130 @@ export type WorkflowReplayDeps = {
   /** Called on every input action; defaults to the action kind's floor. */
   resolveSideEffect?: (action: AgentAction) => SideEffectLevel;
   resolver?: AnchorResolver;
+  resolveVisualAnchor?: LoopDependencies['resolveVisualAnchor'];
+  foregroundLeaseId?: LoopDependencies['foregroundLeaseId'];
+  /** Shared execution plane: bindings and leases still gate every replay step (T11). */
+  context?: LoopDependencies['context'];
+  /** Host port needed only if a replay ever reaches a host action. */
+  host?: LoopDependencies['host'];
+  /** Shared attempt ledger and cross-plane facade from composeRun. */
+  ledger?: LoopDependencies['ledger'];
+  crossPlane?: LoopDependencies['crossPlane'];
+  attachWindow?: LoopDependencies['attachWindow'];
 };
 
 export type WorkflowReplayRunOptions = Omit<LoopRunOptions, 'signal'> & {
   signal: AbortSignal;
-  /** Overrides the request budget for the replay planner only. */
-  maxActions?: number;
   /** Rounds already committed by the checkpoint; their actions are not replayed. */
   skipActions?: number;
 };
+
+/**
+ * Deterministic replay handoff after a run stops. It never claims that a
+ * failed action had no effect: only postcondition-verified steps form the
+ * prefix, and redoing the prefix from scratch is always forbidden.
+ */
+export type WorkflowReplayGate =
+  | {
+      readonly kind: 'done';
+      readonly verifiedStepIds: readonly string[];
+      readonly redoPrefix: false;
+    }
+  | {
+      readonly kind: 'react_resume';
+      readonly verifiedStepIds: readonly string[];
+      readonly firstUnappliedStepId?: string;
+      readonly reason: string;
+      readonly redoPrefix: false;
+    }
+  | {
+      readonly kind: 'stop';
+      readonly verifiedStepIds: readonly string[];
+      readonly failedStepId?: string;
+      readonly reason: string;
+      readonly redoPrefix: false;
+    };
 
 export type WorkflowReplayResult = {
   run: LoopResult;
   request: RunRequest;
   replay: WorkflowReplayReport;
+  gate: WorkflowReplayGate;
 };
 
-/** Budget used when the caller declares none; a rerun spends steps, not tokens. */
-export const DEFAULT_RERUN_BUDGET: BudgetPolicy = {
-  maxSteps: 200,
-  maxDurationMs: 1_800_000,
-  maxTokens: 1_000,
-};
+function replayGateOf(run: LoopResult, report: WorkflowReplayReport): WorkflowReplayGate {
+  const verifiedStepIds = [...report.verifiedStepIds];
+  if (run.terminal === 'Done') {
+    return { kind: 'done', verifiedStepIds, redoPrefix: false };
+  }
+  const lastFailure = report.failures.at(-1);
+  if (lastFailure !== undefined) {
+    if (lastFailure.stage === 'precondition') {
+      return {
+        kind: 'react_resume',
+        verifiedStepIds,
+        firstUnappliedStepId: lastFailure.stepId,
+        reason: `replay stopped before dispatching ${lastFailure.stepId}; the verified prefix is intact and ReAct may continue from the known state`,
+        redoPrefix: false,
+      };
+    }
+    return {
+      kind: 'stop',
+      verifiedStepIds,
+      failedStepId: lastFailure.stepId,
+      reason: `replay stopped after ${lastFailure.stepId} failed its postcondition; the effect state is unknown, so stop without retrying or redoing the prefix`,
+      redoPrefix: false,
+    };
+  }
+  const reason = run.reason ?? 'replay did not complete';
+  const workflowAssertionFailure = run.errorCode === ERROR.WORKFLOW_ASSERTION_FAILED;
+  if (workflowAssertionFailure && /no progress/i.test(reason)) {
+    return {
+      kind: 'react_resume',
+      verifiedStepIds,
+      reason: `replay detected no progress after ${String(verifiedStepIds.length)} verified step(s); resume ReAct from the known state with a different strategy`,
+      redoPrefix: false,
+    };
+  }
+  if (
+    workflowAssertionFailure &&
+    /(?:goal assertions|goal_not_verified|finished without reaching)/i.test(reason)
+  ) {
+    return {
+      kind: 'react_resume',
+      verifiedStepIds,
+      reason:
+        'replay reached the end of its verified prefix without meeting the goal; resume ReAct from the known state',
+      redoPrefix: false,
+    };
+  }
+  if (workflowAssertionFailure && /(?:precondition|branch)/i.test(reason)) {
+    return {
+      kind: 'react_resume',
+      verifiedStepIds,
+      reason:
+        'replay stopped before dispatching on a changed precondition; resume ReAct from the verified prefix',
+      redoPrefix: false,
+    };
+  }
+  return {
+    kind: 'stop',
+    verifiedStepIds,
+    reason: `replay stopped (${run.errorCode ?? 'unknown'}): ${reason}; keep the verified prefix and never restart from scratch`,
+    redoPrefix: false,
+  };
+}
 
 /**
  * A `ModelPort` that must never be reached. A rerun is deterministic, so any
  * call here is a runtime defect and is reported as one instead of silently
  * spending a model request.
  */
-function forbiddenModel(profileId: string): ModelPort {
+export function forbiddenModel(profileId: string): ModelPort {
   const reject = (): Promise<never> =>
-    Promise.reject(new LingyiError(ERROR.MODEL_REQUEST_FAILED, 'a rerun must never call a model'));
+    Promise.reject(
+      new CapyAgentError(ERROR.MODEL_REQUEST_FAILED, 'a rerun must never call a model'),
+    );
   return {
     profile: {
       id: profileId,
@@ -142,7 +234,7 @@ export function resolveParams(
   const declared = new Map(definitions.map((definition) => [definition.key, definition]));
   for (const key of Object.keys(provided)) {
     if (!declared.has(key)) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `undeclared parameter: ${key}`);
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `undeclared parameter: ${key}`);
     }
   }
   const resolved: ParamValues = {};
@@ -151,7 +243,7 @@ export function resolveParams(
     const value = explicit ?? definition.default;
     if (value === undefined) {
       if (definition.required) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_PARAM_INVALID,
           `missing required parameter: ${definition.key}`,
         );
@@ -159,7 +251,7 @@ export function resolveParams(
       continue;
     }
     if (!matchesParamType(definition, value)) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `parameter ${definition.key} does not match type ${definition.type}`,
       );
@@ -176,13 +268,13 @@ export function resolveParams(
  */
 export function buildRerunRequest(input: WorkflowRerunInput): RunRequest {
   if (input.workflowRef.id !== input.workflow.id) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       `workflowRef ${input.workflowRef.id} does not match workflow ${input.workflow.id}`,
     );
   }
   if (input.workflowRef.version !== input.workflow.version) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       `workflowRef version ${input.workflowRef.version} does not match workflow ${input.workflow.version}`,
     );
@@ -198,10 +290,9 @@ export function buildRerunRequest(input: WorkflowRerunInput): RunRequest {
     params: resolveParams(input.workflow.params, input.params ?? {}),
     goalAssertions: input.workflow.goalAssertions,
     authorizationRefs: input.authorizationRefs ?? [],
-    budget: input.budget ?? DEFAULT_RERUN_BUDGET,
   });
   if (!parsed.success) {
-    throw new LingyiError(ERROR.CONTRACT_VALIDATION_FAILED, 'rerun request is invalid', {
+    throw new CapyAgentError(ERROR.CONTRACT_VALIDATION_FAILED, 'rerun request is invalid', {
       detail: parsed.error.issues.map((issue) => issue.message).join('; '),
     });
   }
@@ -239,10 +330,10 @@ export async function runWorkflowReplay(
     assertions: deps.ports.assertions,
     frame: () => latestFrame,
     signal,
+    strictReplay: options.strictReplay === true,
     ...(options.assertionTimeoutMs === undefined
       ? {}
       : { assertionTimeoutMs: options.assertionTimeoutMs }),
-    ...(options.maxActions === undefined ? {} : { maxSteps: options.maxActions }),
     ...(options.skipActions === undefined ? {} : { skipActions: options.skipActions }),
     ...(deps.resolver === undefined ? {} : { resolver: deps.resolver }),
   });
@@ -254,6 +345,15 @@ export async function runWorkflowReplay(
     observer,
     replay,
     ...(deps.resolveSideEffect === undefined ? {} : { resolveSideEffect: deps.resolveSideEffect }),
+    ...(deps.resolveVisualAnchor === undefined
+      ? {}
+      : { resolveVisualAnchor: deps.resolveVisualAnchor }),
+    ...(deps.foregroundLeaseId === undefined ? {} : { foregroundLeaseId: deps.foregroundLeaseId }),
+    ...(deps.context === undefined ? {} : { context: deps.context }),
+    ...(deps.host === undefined ? {} : { host: deps.host }),
+    ...(deps.ledger === undefined ? {} : { ledger: deps.ledger }),
+    ...(deps.crossPlane === undefined ? {} : { crossPlane: deps.crossPlane }),
+    ...(deps.attachWindow === undefined ? {} : { attachWindow: deps.attachWindow }),
   };
 
   const run = await runLoop(loopDeps, request, {
@@ -263,11 +363,11 @@ export async function runWorkflowReplay(
   });
 
   if (run.modelCalls !== 0) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.MODEL_REQUEST_FAILED,
       `rerun called a model ${run.modelCalls} time(s); the run's evidence is invalid`,
     );
   }
 
-  return { run, request, replay: replay.report };
+  return { run, request, replay: replay.report, gate: replayGateOf(run, replay.report) };
 }

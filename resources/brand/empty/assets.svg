@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240" role="img" aria-labelledby="assets-title assets-desc">
+  <title id="assets-title">资产库为空</title>
+  <desc id="assets-desc">叠放的三张卡片与一枚勾选标记，提示完成运行后会沉淀可复用的资产。</desc>
+  <rect width="320" height="240" fill="#FFFFFF"/>
+  <rect x="16" y="16" width="288" height="208" rx="16" fill="#FFFFFF" stroke="#171717" stroke-width="3"/>
+
+  <g id="assets-art">
+    <rect x="120" y="42" width="96" height="72" rx="12" fill="#F1C99C" stroke="#171717" stroke-width="3"/>
+    <rect x="104" y="56" width="96" height="72" rx="12" fill="#FFFFFF" stroke="#171717" stroke-width="3"/>
+    <rect x="88" y="70" width="96" height="72" rx="12" fill="#B87949" stroke="#171717" stroke-width="3"/>
+    <rect x="104" y="88" width="52" height="8" rx="4" fill="#FFFFFF"/>
+    <rect x="104" y="106" width="34" height="8" rx="4" fill="#F1C99C"/>
+    <circle cx="220" cy="112" r="20" fill="#F1C99C" stroke="#171717" stroke-width="3"/>
+    <path d="M210 112 L218 120 L232 104" fill="none" stroke="#171717" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <text x="160" y="178" text-anchor="middle" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#171717">资产库为空</text>
+  <text x="160" y="202" text-anchor="middle" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#171717">完成运行后沉淀可复用资产</text>
+</svg>

@@ -1,4 +1,4 @@
-# 灵弈 GUI · 首版实现对照（G1 / Issue #14；#42 次级入口）
+# CapyAgent GUI · 首版实现对照（G1 / Issue #14；#42 次级入口）
 
 - 依据：`docs/ui/DESIGN.md` v0.2、`docs/TRD.md` v1.10 §7、`docs/PRD.md` v2.9 §11.1、§14。
 - 范围：三栏壳、三张卡片、IPC 白名单与 preload、令牌落地。示例数据仅用于评审，不接真实设备与模型。
@@ -38,7 +38,7 @@
 | RunEvent | 运行状态卡 | Candidate 卡 | 危险动作确认卡 |
 |---|---|---|---|
 | `session:open.runs[].recovery` | 未终止运行建「已中断」卡：显示开始时间与 `resumedFrom`；`available` 且无待确认副作用时出现「从检查点重建」 | — | 已有 live 快照的 run 不覆盖 |
-| `run.started` | 新建卡：状态「运行中」、执行对象（`id@version` 或「模型探索」）、模式徽标、预算上限与四条预算归零（费用 `null` → 「—」）；重建分段显示「续接 Trace #N」并收起恢复卡 | — | — |
+| `run.started` | 新建卡：状态「运行中」、执行对象（`id@version` 或「模型探索」）、模式徽标、累计用量归零（费用 `null` → 「—」）；重建分段显示「续接 Trace #N」并收起恢复卡 | — | — |
 | `probe.completed` / `context.assembled` | 无可见变化（阶段由 `run.state` 推进） | — | — |
 | `run.state` | 七步进度条下标推进；`Paused`/`AwaitingAuthorization`/`CorrectionPending`/`PendingSideEffectConfirmation` 不推进，保留最后主阶段 | — | — |
 | `observe.completed` | 记录 `lastFrameSha256`（证据区显示当前帧哈希） | — | — |
@@ -49,7 +49,7 @@
 | `verify.completed` | 当前步骤尝试次数取权威值；失败计数 +1 | — | — |
 | `no_progress.detected` | 黄色提示条：窗口步数与重复次数 | — | — |
 | `side_effect.interrupted` | 红色阻断条替换进度条：步骤号 + 「确认前不会重试」；`canConfirmSideEffect` 置真 | — | — |
-| `checkpoint.written` / `budget.updated` | 四条预算原位更新（步数/时长/Token/费用） | — | — |
+| `checkpoint.written` / `budget.updated` | 原位更新累计步数、时长、Token 和费用，不设任务上限 | — | — |
 | `model.called` | 模型调用计数 | — | — |
 | `run.ended` | 冻结：终止态徽标 + 原因码 + 报告入口；停止消失，出现「再次复跑 / 生成修复 Candidate / 诊断导出」 | — | **失效**：待确认卡转「授权已失效 · 运行已结束」，按钮禁用 |
 
@@ -85,7 +85,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 | 3 | 自绘 36px 标题条 | 不画标题条，中栏标题栏 48px 是应用内容 | TRD §7.1 使用系统原生标题栏 |
 | 4 | 右栏可折叠 48px | 断点与折叠宽度按令牌实现，折叠状态由 `uiStore.rightCollapsed` 控制 | 与 §3.1 一致 |
 | 5 | 资产/版本/日志/设置 Sheet；PRD §11.1 要求它们作为次级入口从左栏或右栏进入 | **已实现（#42）**：左栏底部四个入口；资产/版本双栏 Sheet、设置 Sheet、只读日志 Sheet。资产/版本复用 `asset:list/versions`，设置复用 `settings:get/set`，日志新增 `logs:list/read`（路径围栏 + 1 MiB 上限 + 行数上限） | 四态（加载/失败/空/成功）与重试齐备；日志无清空/写入通道。`docs/LOGS.md` 记录围栏与上限 |
-| 6 | 帧缩略图 | 证据区显示缩略图 | `lingyi-frame://` 已落地；Candidate 证据与运行卡当前帧都走协议 URL，缺失时仍显示哈希占位 |
+| 6 | 帧缩略图 | 证据区显示缩略图 | `capyagent-frame://` 已落地；Candidate 证据与运行卡当前帧都走协议 URL，缺失时仍显示哈希占位 |
 | 7 | 录制控制条 | 已实现：模式切换、录制条（recordingId / Trace / 首帧提示）、停止回执、刷新恢复（`components/RecordingBar.tsx`） | TRD §7.12 #11 已定稿并接线 |
 | 8 | 状态管理 zustand；PRD §14 与 TRD §7.8 均指定 | **已迁移（#43 阶段 C）**：`state/gui-store.ts` 的 zustand store 持有 `GuiAppState`，`state/app-reducer.ts` 保留原 `AppAction` 与纯 reducer；`App` 只订阅 `store.app` / `store.dispatch`，不再持有 `useReducer` | 行为与旧容器一致（`test/renderer/gui-store.test.ts` 逐步对照 reducer）；变更动作保持原引用，订阅者不重渲染。跨窗口事实仍只来自 IPC，store 不复制主进程数据成第二事实源 |
 | 9 | 构建 electron-vite；PRD §14 与 TRD §8.7 均指定 | **已实现（#56）**：`electron.vite.config.ts` 接管 main（`dist/src/main/main.js`，ESM 单文件）、preload（`dist/preload/main/preload.cjs`，CJS）与 renderer（`dist/renderer/index.html` + `app.js` + `assets/*.css`）；`scripts/build/prepare-gui.mjs` 与手写模块注册表删除，Tailwind 仅保留 `scripts/build/tailwind.mjs` 生成 utilities | `npm run build` = `tsc`（CLI/Node 侧）+ Tailwind + `electron-vite build`；`build:gui`/`package`/`dev:gui`/`start:gui` 路径与行为不变。渲染层仍是独立 `<script src>`（ES 模块脚本），不 eval；CSP 与 `sandbox`/`contextIsolation` 未改 |
@@ -115,7 +115,7 @@ npm run dev:gui     # 构建后用真实服务启动窗口（示例数据用 npm
 | 3 | 断开主进程或删掉数据根后重开资产 Sheet | 显示错误码与「重试」，不显示「资产库为空」；恢复后重试出真实列表 |
 | 4 | 点左栏「日志」 | 列出 `settings-audit.jsonl`、Trace 等登记文件；选中后显示末尾行；顶部「只读」，没有清空按钮 |
 | 5 | 在数据根放一个 >1 MiB 的 `skill-selection.jsonl`，读取它 | 返回 `LOG_FILE_TOO_LARGE`；不在界面伪造截断成功 |
-| 6 | 点左栏「设置」 | 显示模型档案名称、默认预算、语言；没有密码/密钥输入；保存后显示写入与审计提示 |
+| 6 | 点左栏「设置」 | 查看界面语言、当前模型与模型能力；通过「设置模型服务」连接，不回显已保存的密钥 |
 | 7 | 设置 Sheet 点「取消」后重开 | 未保存的修改不落盘，重开显示旧值 |
 | 8 | 搜索框输入 `boss` | 会话与 Workflow 同时过滤；无匹配时分别显示「没有匹配的会话 / Workflow」 |
 | 9 | 只点键盘：Tab 遍历左栏四个入口与 Workflow 行，Enter 打开 | 四个入口均可到达；Workflow 行可激活 |
@@ -157,5 +157,5 @@ G4 复跑时把本表 #1–#11 的截图与结果贴到 Issue #42。
 
 实现位置：选择器 `src/renderer/components/WorkspacePicker.tsx`；提交载荷
 `src/renderer/state/rerun-workflows.ts`；主进程校验与 work 执行器接线
-`src/main/services/real-service.ts`；IPC 通道 `lingyi:workspace:check`、
-`lingyi:workspace:choose`（只回路径，不读目录内容）。
+`src/main/services/real-service.ts`；IPC 通道 `capyagent:workspace:check`、
+`capyagent:workspace:choose`（只回路径，不读目录内容）。

@@ -191,7 +191,11 @@ test('logs and evidence for one run never expose raw host or model payloads and 
   const escapeDirectory = path.join(ctx.workspaceRoot, 'escape');
   await mkdir(escapeDirectory);
   await writeFile(path.join(escapeDirectory, 'trace.jsonl'), '{}\n');
-  await symlink(escapeDirectory, path.join(ctx.dataRoot, 'traces', 'linked'));
+  await symlink(
+    escapeDirectory,
+    path.join(ctx.dataRoot, 'traces', 'linked'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
   await assert.rejects(operationsCommand(ctx, '/replay linked', uncalled), {
     code: ERROR.LOG_PATH_DENIED,
   });
@@ -590,7 +594,15 @@ test('candidate evidence is displayed without changing a draft or exposing unrev
   assert.deepEqual(await readFile(file), before);
   const linked = path.join(ctx.dataRoot, 'candidates', 'linked-record');
   await mkdir(linked);
-  await symlink(file, path.join(linked, 'candidate.json'));
+  try {
+    await symlink(file, path.join(linked, 'candidate.json'), 'file');
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === 'EPERM') {
+      t.skip('file symlink creation not permitted on this host');
+      return;
+    }
+    throw cause;
+  }
   await assert.rejects(operationsCommand(ctx, '/candidates', uncalled), {
     code: ERROR.LOG_PATH_DENIED,
   });

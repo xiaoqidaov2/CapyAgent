@@ -509,11 +509,20 @@ test('disk write failure: 不可写新根时拒绝且不触碰旧根，恢复权
   const newRoot = path.join(base, 'new');
   try {
     await createLegacyRoot(oldRoot);
-    await mkdir(newRoot, { recursive: true });
     const oldHash = (await inventoryDataRoot(oldRoot)).manifestHash;
-    await chmod(newRoot, 0o555);
-    await assert.rejects(() => migrateData(oldRoot, newRoot));
-    await chmod(newRoot, 0o755);
+    if (process.platform === 'win32') {
+      // Windows directory read-only bits do not block creating files inside,
+      // so chmod cannot inject a write failure there. A regular file where
+      // the new root directory must go fails the same way on every platform.
+      await writeFile(newRoot, 'not a directory', 'utf8');
+      await assert.rejects(() => migrateData(oldRoot, newRoot));
+      await rm(newRoot, { force: true });
+    } else {
+      await mkdir(newRoot, { recursive: true });
+      await chmod(newRoot, 0o555);
+      await assert.rejects(() => migrateData(oldRoot, newRoot));
+      await chmod(newRoot, 0o755);
+    }
     assert.equal((await inventoryDataRoot(oldRoot)).manifestHash, oldHash);
     const report = await migrateData(oldRoot, newRoot);
     assert.equal(report.state, 'committed');

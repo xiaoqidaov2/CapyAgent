@@ -36,7 +36,7 @@ function policy(overrides: Partial<HostPolicy> = {}): HostPolicy {
 }
 
 /** Wait for a process-created marker instead of guessing a startup duration. */
-async function waitForFile(target: string, timeoutMs = 5_000): Promise<void> {
+async function waitForFile(target: string, timeoutMs = 30_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
@@ -302,15 +302,21 @@ test('runProcess timeout kills the owned grandchild process and reports timeout'
     'utf8',
   );
   await rm(pidFile, { force: true });
+  // On Windows runProcess first cold-starts powershell.exe and compiles the
+  // JobObject wrapper (Add-Type), which alone can take seconds on a CI
+  // runner; a 250ms budget would kill the wrapper before the spawner ever
+  // writes the pid file. Give Windows a budget that covers cold start while
+  // still proving the timeout reclaims the tree.
+  const timeoutMs = process.platform === 'win32' ? 20_000 : 250;
   const result = await allowed.runProcess({
     exe: process.execPath,
     argv: [spawner, pidFile],
     cwd: root,
-    timeoutMs: 250,
+    timeoutMs,
   });
   assert.equal(result.timedOut, true);
   assert.equal(result.cancelled, false);
-  assert.ok(result.durationMs < 10_000);
+  assert.ok(result.durationMs < timeoutMs + 10_000);
   const grandchild = Number(await readFile(pidFile, 'utf8'));
   assert.ok(grandchild > 0);
   let alive = true;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { WorkflowReplaySource } from '../../src/core/workflow/replay.js';
 import { makeFrame, makeRequest } from '../loop/fixtures.js';
 import {
@@ -134,7 +134,7 @@ test('a branch with no match and no default is an explicit error, not a silent s
   await assert.rejects(
     async () => source.next(),
     (error: unknown) => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.equal(error.code, ERROR.WORKFLOW_ASSERTION_FAILED);
       assert.match(error.message, /matched no case/);
       return true;
@@ -163,7 +163,7 @@ test('a branch is only entered when its own preconditions hold', async () => {
   await assert.rejects(
     async () => source.next(),
     (error: unknown) => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.match(error.message, /failed its precondition/);
       return true;
     },

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { resumeRun } from '../../src/core/trace/resume.js';
 import {
   FakeAssertions,
@@ -28,7 +28,7 @@ test('refuses resume while a possibly executed side effect is unconfirmed', asyn
       assertionTimeoutMs: 1000,
       signal: new AbortController().signal,
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.RUN_RESUME_BLOCKED,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.RUN_RESUME_BLOCKED,
   );
   assert.equal(captures, 0);
   assert.equal(assertions.calls.length, 0);
@@ -51,7 +51,7 @@ test('also blocks when the pending effect lives only in the ledger', async () =>
       assertionTimeoutMs: 1000,
       signal: new AbortController().signal,
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.RUN_RESUME_BLOCKED,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.RUN_RESUME_BLOCKED,
   );
 });
 
@@ -116,7 +116,7 @@ test('refuses resume when the fresh frame fails the entry assertions', async () 
       assertionTimeoutMs: 1000,
       signal: new AbortController().signal,
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.WORKFLOW_ASSERTION_FAILED,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.WORKFLOW_ASSERTION_FAILED,
   );
   assert.equal(captures, 1);
   assert.equal(assertions.calls.length, 1);
@@ -138,7 +138,7 @@ test('rejects an unsupported checkpoint schema version before touching the devic
       assertionTimeoutMs: 1000,
       signal: new AbortController().signal,
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
   );
   assert.equal(captures, 0);
 });
@@ -203,7 +203,7 @@ test('refuses a tampered ledger with STORE_CHECKSUM_MISMATCH', async () => {
       assertionTimeoutMs: 1000,
       signal: new AbortController().signal,
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
   );
   assert.equal(captures, 0);
 });
@@ -220,7 +220,7 @@ test('refuses a checkpoint whose trace seq does not match the trace file', async
       signal: new AbortController().signal,
       expectation: { traceSeq: 2 },
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
   );
 });
 
@@ -236,6 +236,6 @@ test('refuses a checkpoint recorded for another mode', async () => {
       signal: new AbortController().signal,
       expectation: { mode: 'rerun' },
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
   );
 });

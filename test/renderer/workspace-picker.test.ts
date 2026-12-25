@@ -47,12 +47,12 @@ test('四种失败原因各自显示中文说明', () => {
 
 test('校验中与可用状态', () => {
   const checking = renderToStaticMarkup(
-    WorkspacePicker(props({ path: 'C:/projects/lingyi', status: 'checking' })),
+    WorkspacePicker(props({ path: 'C:/projects/capyagent', status: 'checking' })),
   );
   assert.match(checking, /正在校验/);
 
   const ready = renderToStaticMarkup(
-    WorkspacePicker(props({ path: 'C:/projects/lingyi', status: 'ready' })),
+    WorkspacePicker(props({ path: 'C:/projects/capyagent', status: 'ready' })),
   );
   assert.match(ready, /可用/);
   assert.match(ready, /data-tone="ready"/);

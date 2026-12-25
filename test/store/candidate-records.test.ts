@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { TestContext } from 'node:test';
 import test from 'node:test';
 import { type ValidationSummary, workflowCandidateSchema } from '../../src/contracts/candidate.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { traceSchema } from '../../src/contracts/trace.js';
 import { type CompileOptions, compile } from '../../src/core/compiler/compile.js';
 import { AssetStore } from '../../src/core/store/asset-store.js';
@@ -22,7 +22,7 @@ const CREATED_AT = '2026-12-09T08:00:00.000Z';
 const LATER = '2026-12-09T09:30:00.000Z';
 
 async function tempRoot(t: TestContext): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-cand-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-cand-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
   });
@@ -79,6 +79,12 @@ test('candidate.json round-trips with its audit trail and list summary', async (
   const record = await store.candidates.get(candidate.candidateId);
 
   assert.equal(record.candidateId, candidate.candidateId);
+  assert.equal(record.kind, 'workflow');
+  assert.equal(record.id, candidate.candidateId);
+  assert.equal(record.rev, 1);
+  assert.match(record.contentHash ?? '', /^[0-9a-f]{64}$/);
+  assert.deepEqual(record.sourceRunIds, ['golden-syn-001']);
+  assert.ok((record.evidenceRefs?.length ?? 0) > 0);
   assert.equal(record.status, 'draft');
   assert.equal(record.origin, 'compile');
   assert.equal(record.proposed.id, 'wf.cand');
@@ -141,7 +147,7 @@ test('same version with different content is rejected and the original version s
   const different = await compiledCandidate({ confirmedProgressFields: ['quest.stage'] });
   await assert.rejects(
     store.saveCandidate(different),
-    (error) => error instanceof LingyiError && error.code === ERROR.SKILL_VERSION_CONFLICT,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.SKILL_VERSION_CONFLICT,
   );
 
   const current = await store.get('wf.cand', '1.0.0');
@@ -165,7 +171,12 @@ test('an edit creates a child candidate with its parent chain and leaves the par
 
   assert.notEqual(child.candidateId, candidate.candidateId);
   assert.equal(child.parentCandidateId, candidate.candidateId);
+  assert.equal(child.kind, 'workflow');
+  assert.equal(child.rev, 2);
+  assert.equal(child.parentVersion, 1);
   assert.equal(child.status, 'draft');
+  assert.equal(child.review, undefined);
+  assert.equal(child.validation, undefined);
   assert.equal(child.proposed.steps[0]?.timeoutMs, 5000);
   assert.equal(child.baseRef?.contentHash.length, 64);
   assert.equal(child.proposed.version, '1.0.0');
@@ -196,7 +207,7 @@ test('illegal edits are rejected and never produce a publishable candidate', asy
         edits: [{ op: 'replace', path: editPath, value: 0.5 }],
         actor: 'reviewer:ui',
       }),
-      (error) => error instanceof LingyiError && error.code === ERROR.CANDIDATE_INVALID,
+      (error) => error instanceof CapyAgentError && error.code === ERROR.CANDIDATE_INVALID,
       `edit path ${editPath} must be rejected`,
     );
   }
@@ -207,7 +218,7 @@ test('illegal edits are rejected and never produce a publishable candidate', asy
       actor: 'reviewer:ui',
       at: LATER,
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.CANDIDATE_INVALID,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CANDIDATE_INVALID,
     'an invalid edited workflow must be rejected',
   );
 
@@ -240,7 +251,7 @@ test('rejecting a candidate records the reason and blocks publishing', async (t)
   await assert.rejects(
     store.publish('wf.cand', '1.0.0'),
     (error) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.CANDIDATE_INVALID &&
       error.detail === 'candidate_rejected',
   );
@@ -249,7 +260,7 @@ test('rejecting a candidate records the reason and blocks publishing', async (t)
       edits: [{ op: 'replace', path: '/steps/0/timeoutMs', value: 5000 }],
       actor: 'reviewer:ui',
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.CANDIDATE_INVALID,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CANDIDATE_INVALID,
     'a rejected candidate is read-only',
   );
   assert.deepEqual(
@@ -275,7 +286,7 @@ test('approval needs replay validation before the publish gate opens', async (t)
   await assert.rejects(
     store.publish('wf.cand', '1.0.0'),
     (error) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.CANDIDATE_INVALID &&
       error.detail === 'validation_missing',
   );
@@ -389,7 +400,7 @@ test('a workflow that references process-injection APIs is blocked', async (t) =
   await assert.rejects(
     store.publish('wf.cand', '1.0.0'),
     (error) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.CANDIDATE_INVALID &&
       error.detail === 'unsafe_capability',
   );
@@ -406,7 +417,7 @@ test('a failed record write leaves no half-written candidate.json or temp file',
 
   await assert.rejects(
     store.candidates.save(candidate),
-    (error) => error instanceof LingyiError && error.code === ERROR.STORE_ATOMIC_WRITE_FAILED,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.STORE_ATOMIC_WRITE_FAILED,
   );
 
   const entries = await readdir(candidatesDir);
@@ -417,7 +428,7 @@ test('a failed record write leaves no half-written candidate.json or temp file',
   assert.deepEqual(await store.candidates.list(), []);
   await assert.rejects(
     store.candidates.get(candidate.candidateId),
-    (error) => error instanceof LingyiError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
   );
 });
 
@@ -481,7 +492,7 @@ test('a migration candidate stays read-only: no approve, no edit, no publish', a
   await assert.rejects(
     store.candidates.approve(candidate.candidateId, { actor: 'reviewer:ui', at: LATER }),
     (error) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.CANDIDATE_INVALID &&
       error.detail === 'migration_read_only',
   );
@@ -491,14 +502,14 @@ test('a migration candidate stays read-only: no approve, no edit, no publish', a
       actor: 'reviewer:ui',
     }),
     (error) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.CANDIDATE_INVALID &&
       error.detail === 'migration_read_only',
   );
   await assert.rejects(
     store.publish('wf.cand', '1.0.0'),
     (error) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.CANDIDATE_INVALID &&
       error.detail === 'migration_read_only',
   );
@@ -517,6 +528,6 @@ test('a malformed candidate record fails list instead of being treated as missin
 
   await assert.rejects(
     store.candidates.list(),
-    (error) => error instanceof LingyiError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
   );
 });

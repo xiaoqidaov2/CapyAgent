@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { FileFrameStore } from '../../src/core/trace/frame-store.js';
 import { makeFrame, tempRoot } from './fixtures.js';
 
@@ -51,7 +51,7 @@ test('rejects a frame whose declared hash does not match its bytes', async (t) =
 
   await assert.rejects(
     store.put(frame),
-    (error) => error instanceof LingyiError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
   );
 });
 

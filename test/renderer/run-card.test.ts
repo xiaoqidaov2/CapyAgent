@@ -60,7 +60,6 @@ function renderRun(state: GuiAppState, runId: string, expanded = false): string 
   return renderToStaticMarkup(
     RunCard({
       view: deriveRunCard(run),
-      budgetPolicy: run.budgetPolicy,
       stepLabel: state.actionLabels[run.currentStep?.stepId ?? '']?.label,
       expanded,
       onToggleEvidence: () => undefined,
@@ -75,7 +74,7 @@ function renderRun(state: GuiAppState, runId: string, expanded = false): string 
 
 const scripted = demoRunEvents();
 
-test('run.started 建立运行卡：状态「运行中」、预算上限来自策略', () => {
+test('run.started 建立运行卡：状态「运行中」，收到用量事件前不虚构统计', () => {
   const started = scripted[0];
   assert.ok(started !== undefined);
   const state = feed(initialAppState(), 'run-01', [started]);
@@ -83,9 +82,7 @@ test('run.started 建立运行卡：状态「运行中」、预算上限来自�
 
   assert.equal(run.phase, 'Probing');
   assert.equal(runCardStatus(run), 'running');
-  assert.equal(run.budgetPolicy?.maxSteps, 40);
-  assert.equal(run.budget?.stepsUsed, 0);
-  assert.equal(run.budget?.costUsed, null, '费用未知时必须是 null，界面显示「—」');
+  assert.equal(run.budget, undefined);
 
   const html = renderRun(state, 'run-01');
   assert.match(html, /运行状态/);
@@ -151,7 +148,7 @@ test('decision.ready 写入当前步骤与动作类型，attempt 从 0 起', () 
   assert.match(html, /点击「每日任务」/);
 });
 
-test('budget.updated 原位更新预算：首屏保留步数与时长，Token 与费用进入详情', () => {
+test('budget.updated 原位更新用量：首屏保留步数与时长，Token 与费用进入详情', () => {
   const state = feed(initialAppState(), 'run-01', scripted.slice(0, 10));
   const run = runOf(state, 'run-01');
   assert.equal(run.budget?.stepsUsed, 18);
@@ -160,14 +157,13 @@ test('budget.updated 原位更新预算：首屏保留步数与时长，Token �
 
   const firstScreen = renderRun(state, 'run-01');
   assert.equal((firstScreen.match(/data-card="run"/g) ?? []).length, 1);
-  assert.match(firstScreen, /18 \/ 40/);
-  assert.match(firstScreen, /2:14 \/ 15:00/);
-  assert.doesNotMatch(firstScreen, /24600 \/ 60000/);
-  assert.doesNotMatch(firstScreen, /¥0\.32 \/ ¥0\.80/);
+  assert.match(firstScreen, />18<.*>2:14</);
+  assert.doesNotMatch(firstScreen, />24600<|¥0\.32|18 \/ 40|2:14 \/ 15:00/);
 
   const details = renderRun(state, 'run-01', true);
-  assert.match(details, /24600 \/ 60000/);
-  assert.match(details, /¥0\.32 \/ ¥0\.80/);
+  assert.match(details, />24600</);
+  assert.match(details, /¥0\.32/);
+  assert.doesNotMatch(details, /24600 \/ |¥0\.32 \/ /);
   assert.match(details, /工具调用结果/);
 });
 
@@ -242,7 +238,6 @@ test('待确认副作用时首屏显示阻塞说明与停止动作', () => {
   const html = renderToStaticMarkup(
     RunCard({
       view: deriveRunCard(run),
-      budgetPolicy: undefined,
       stepLabel: undefined,
       expanded: false,
       onToggleEvidence: () => undefined,
@@ -355,7 +350,6 @@ test('运行卡键盘可达：停止与更多是原生按钮，详情展开可 T
   assert.match(html, /<button type="button"[^>]*data-variant="stop"/);
   assert.match(html, /aria-label="更多"/);
   assert.match(html, /展开详情|收起详情/);
-  assert.match(html, /role="progressbar"/);
 });
 
 test('work 运行卡：标工作区路径与任务徽标，展开证据不出现截图', () => {
@@ -366,20 +360,19 @@ test('work 运行卡：标工作区路径与任务徽标，展开证据不出现
     timestamp: START,
     type: 'run.started',
     mode: 'work',
-    budgetPolicy: { maxSteps: 6, maxDurationMs: 60000, maxTokens: 30000 },
     workspace: {
-      root: 'C:/projects/lingyi',
-      cwd: 'C:/projects/lingyi',
-      allowedRoots: ['C:/projects/lingyi'],
+      root: 'C:/projects/capyagent',
+      cwd: 'C:/projects/capyagent',
+      allowedRoots: ['C:/projects/capyagent'],
     },
   };
   const state = feed(initialAppState(), 'run-work', [started]);
   const run = runOf(state, 'run-work');
-  assert.equal(run.workspaceRoot, 'C:/projects/lingyi');
+  assert.equal(run.workspaceRoot, 'C:/projects/capyagent');
 
   const html = renderRun(state, 'run-work', true);
   assert.match(html, /工作区任务/);
-  assert.match(html, /C:\/projects\/lingyi/);
+  assert.match(html, /C:\/projects\/capyagent/);
   assert.match(html, /工作模式不截图/);
   assert.doesNotMatch(html, /当前帧截图/);
 });
@@ -432,6 +425,7 @@ test('重启后已完成运行卡：证据展开显示该步工具结果摘要�
   assert.match(html, /read package.json lines 1-7 of 7/);
   assert.match(html, /摘要已截断/);
   assert.match(html, /完整结果在 artifact/);
-  assert.match(html, /2 \/ —/, '重启后预算使用量来自冻结值');
+  assert.match(html, /步数<\/span><span>2<\/span>/, '重启后从冻结记录恢复步数');
+  assert.match(html, /Token<\/span><span>42<\/span>/, '重启后从冻结记录恢复 Token 用量');
   assert.doesNotMatch(html, /停止/);
 });

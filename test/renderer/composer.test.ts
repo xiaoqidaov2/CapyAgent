@@ -28,7 +28,6 @@ function props(overrides: Partial<ComposerProps> = {}): ComposerProps {
     workReady: true,
     blockedHint: undefined,
     picker: undefined,
-    budget: undefined,
     ...overrides,
   };
 }

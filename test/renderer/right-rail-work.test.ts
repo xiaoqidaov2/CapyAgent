@@ -47,10 +47,9 @@ function props(overrides: Partial<RightRailProps> = {}): RightRailProps {
     collapsed: false,
     sectionsCollapsed: SECTIONS,
     mode: 'work',
-    workspacePath: 'C:/projects/lingyi',
+    workspacePath: 'C:/projects/capyagent',
     capability: undefined,
     run: undefined,
-    budget: undefined,
     schedules: [],
     activity: undefined,
     probing: false,
@@ -59,7 +58,7 @@ function props(overrides: Partial<RightRailProps> = {}): RightRailProps {
     onExpand: () => undefined,
     onCollapse: () => undefined,
     onToggleSection: () => undefined,
-    onChooseWindow: () => undefined,
+    onOpenWindowInfo: () => undefined,
     onReprobe: () => undefined,
     onMarkAnomaly: () => undefined,
     onJumpToCard: () => undefined,
@@ -73,19 +72,19 @@ function props(overrides: Partial<RightRailProps> = {}): RightRailProps {
 test('work 模式显示工作区，不显示选择窗口或窗口能力探测', () => {
   const html = renderToStaticMarkup(RightRail(props()));
   assert.match(html, /工作区任务/);
-  assert.match(html, /C:\/projects\/lingyi/);
+  assert.match(html, /C:\/projects\/capyagent/);
   assert.match(html, /工作模式不绑定游戏窗口/);
   assert.doesNotMatch(html, /选择窗口/);
   assert.doesNotMatch(html, /未绑定窗口/);
   assert.doesNotMatch(html, /探测状态|重新探测|标记输入异常/);
 });
 
-test('窗口模式仍显示选择窗口入口', () => {
+test('窗口模式提供只读窗口信息入口', () => {
   const html = renderToStaticMarkup(
     RightRail(props({ mode: 'explore', workspacePath: undefined })),
   );
-  assert.match(html, /选择窗口/);
-  assert.doesNotMatch(html, /工作区任务/);
+  assert.match(html, new RegExp(T.titlebar.windowInfo));
+  assert.doesNotMatch(html, /选择窗口|工作区任务/);
 });
 
 test('默认展开连接与当前运行，折叠定时任务与活动并保留一行摘要', async () => {
@@ -190,15 +189,13 @@ test('有阻塞时当前运行强制展开，定位按钮绑定回调', async ()
   }
 });
 
-test('当前运行只显示状态、阶段、阻塞、预算概览和定位动作，不重复步骤与 Token/费用明细', async () => {
-  const policy = { maxSteps: 20, maxDurationMs: 600_000, maxTokens: 9000 };
+test('当前运行显示已用步数和时长，不重复步骤与 Token/费用明细', async () => {
   const snapshot = { stepsUsed: 3, durationMs: 45_000, tokensUsed: 1200, costUsed: 0.2 };
   const run = deriveRunCard({
     ...initialRunView('run-1'),
     phase: 'Acting',
     barIndex: 4,
     budget: snapshot,
-    budgetPolicy: policy,
   });
   const mounted = await renderUi(
     createElement(
@@ -207,7 +204,6 @@ test('当前运行只显示状态、阶段、阻塞、预算概览和定位动�
         mode: 'explore',
         workspacePath: undefined,
         run,
-        budget: { policy, snapshot },
       }),
     ),
   );
@@ -216,10 +212,11 @@ test('当前运行只显示状态、阶段、阻塞、预算概览和定位动�
     const text = currentRun?.textContent ?? '';
     assert.match(text, new RegExp(T.runStatus.running));
     assert.match(text, new RegExp(T.phases[4]));
-    assert.match(text, new RegExp(T.rightRail.budgetOverview));
+    assert.match(text, new RegExp(T.rightRail.usageOverview));
+    assert.match(text, /3 步 · 0:45/);
     assert.doesNotMatch(text, new RegExp(T.runCard.currentStep));
-    assert.doesNotMatch(text, new RegExp(T.budget.tokens));
-    assert.doesNotMatch(text, new RegExp(T.budget.cost));
+    assert.doesNotMatch(text, new RegExp(T.usage.tokens));
+    assert.doesNotMatch(text, new RegExp(T.usage.cost));
   } finally {
     await mounted.unmount();
   }

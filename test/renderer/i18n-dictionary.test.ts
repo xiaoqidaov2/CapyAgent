@@ -79,7 +79,7 @@ test('渲染层用到的字典键全部存在，且没有新增裸文案', (t) =
 
 test('人为删除字典里的一个键会被完整性检查抓出', () => {
   const original = dictionarySource();
-  const mutated = original.replace(/\n\s+name: '灵弈',/, '\n');
+  const mutated = original.replace(/\n\s+name: 'CapyAgent',/, '\n');
   assert.notEqual(mutated, original, 'fixture: expected to find the app.name entry');
 
   const problems = dictionaryProblems(parseDictionary(mutated), rendererScans());

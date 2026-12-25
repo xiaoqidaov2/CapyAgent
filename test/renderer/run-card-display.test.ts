@@ -9,11 +9,6 @@ import { roundOfSession, sessionHeading } from '../../src/renderer/components/Co
 import { RunCard } from '../../src/renderer/components/RunCard.js';
 import { T } from '../../src/renderer/i18n/zh-CN.js';
 import {
-  type BudgetView,
-  budgetViewOf,
-  composerBudgetLine,
-} from '../../src/renderer/state/budget-view.js';
-import {
   type AuthorizationCardView,
   deriveRunCard,
   initialRunView,
@@ -27,7 +22,7 @@ import { byText, clickElement, renderUi } from './dom.js';
  *
  * 1) 授权卡「查看动作证据」必须有真实行为（复用 run:evidence 的步骤摘要）；
  * 2) 标题栏轮次来自会话数据，不写死；
- * 3) 输入区与运行卡读同一个 BudgetPolicy/Snapshot。
+ * 3) 运行卡区分未知费用和零费用。
  */
 
 const START = '2026-12-11T10:00:00.000Z';
@@ -144,62 +139,26 @@ test('轮次来自会话目标条目，不再硬编码', () => {
   assert.equal(roundOfSession([]), 1, '空会话按第 1 轮显示');
 });
 
-test('输入区与运行卡读同一预算视图，数字一致', () => {
-  const policy = { maxSteps: 16, maxDurationMs: 600_000, maxTokens: 200_000 };
-  const run: RunViewState = {
-    ...initialRunView('run-87'),
-    mode: 'work',
-    budgetPolicy: policy,
-    budget: { stepsUsed: 3, durationMs: 65_000, tokensUsed: 1200, costUsed: 0.32 },
-  };
-  const fallback: BudgetView = {
-    policy: { maxSteps: 12, maxDurationMs: 600_000, maxTokens: 200_000 },
-    snapshot: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
-  };
-
-  const view = budgetViewOf(run, fallback);
-  assert.deepEqual(view, { policy, snapshot: run.budget });
-  assert.equal(composerBudgetLine(view), '预算 3/16 步 · ¥0.32');
-
-  const first = renderToStaticMarkup(
-    RunCard({
-      view: deriveRunCard(run),
-      budgetPolicy: view?.policy,
-      stepLabel: undefined,
-      expanded: false,
-      onToggleEvidence: () => undefined,
-      onStop: () => undefined,
-      onPause: () => undefined,
-      onResume: () => undefined,
-      onRebuild: () => undefined,
-      onInterrupt: () => undefined,
-    }),
-  );
-  assert.match(first, /3 \/ 16/);
-  assert.doesNotMatch(first, /¥0\.32/);
-
-  const details = renderToStaticMarkup(
-    RunCard({
-      view: deriveRunCard(run),
-      budgetPolicy: view?.policy,
-      stepLabel: undefined,
-      expanded: true,
-      onToggleEvidence: () => undefined,
-      onStop: () => undefined,
-      onPause: () => undefined,
-      onResume: () => undefined,
-      onRebuild: () => undefined,
-      onInterrupt: () => undefined,
-    }),
-  );
-  assert.match(details, /¥0\.32/);
-});
-
-test('没有运行策略时输入区退回本次模式读取的预算', () => {
-  const fallback: BudgetView = {
-    policy: { maxSteps: 200, maxDurationMs: 1_800_000, maxTokens: 1_000 },
-    snapshot: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
-  };
-  assert.deepEqual(budgetViewOf(undefined, fallback), fallback);
-  assert.equal(composerBudgetLine(fallback), '预算 0/200 步 · —');
+test('运行卡区分无用量数据、未知费用和零费用', () => {
+  function render(budget: RunViewState['budget']) {
+    return renderToStaticMarkup(
+      RunCard({
+        view: deriveRunCard({ ...initialRunView('run-87'), mode: 'work', budget }),
+        stepLabel: undefined,
+        expanded: true,
+        onToggleEvidence: () => undefined,
+        onStop: () => undefined,
+        onPause: () => undefined,
+        onResume: () => undefined,
+        onRebuild: () => undefined,
+        onInterrupt: () => undefined,
+      }),
+    );
+  }
+  const usage = { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null };
+  assert.doesNotMatch(render(undefined), /data-run-usage|data-billing-unknown/);
+  assert.match(render(usage), /data-billing-unknown="true"/);
+  assert.doesNotMatch(render(usage), /¥0\.00/);
+  assert.match(render({ ...usage, costUsed: 0 }), /¥0\.00/);
+  assert.doesNotMatch(render({ ...usage, costUsed: 0 }), /data-billing-unknown/);
 });

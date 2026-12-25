@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { DecisionInput, DecisionPackage } from '../../src/contracts/model.js';
-import type { BudgetPolicy } from '../../src/contracts/run.js';
-import { BudgetMeter } from '../../src/core/loop/budget.js';
 import { workSystemPolicy } from '../../src/core/loop/loop.js';
 import { buildHistoryMessages, buildSystemPrompt, buildUserText } from '../../src/model/prompt.js';
 
@@ -12,13 +10,6 @@ function decisionInput(): DecisionInput {
       systemPolicy: 'structured actions only',
       dangerousElements: [],
       tools: ['applyPatch'],
-      budget: { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 10_000 },
-      budgetRemaining: {
-        stepsLeft: 9,
-        durationLeftMs: 59_999,
-        tokensLeft: 9_999,
-        costLeft: null,
-      },
     },
     goal: {
       goalText: 'fix the failing test',
@@ -57,7 +48,6 @@ function decisionInput(): DecisionInput {
     mode: 'explore',
     package: pkg,
     tools: ['applyPatch', 'readFile'],
-    budgetRemaining: pkg.constraints.budgetRemaining,
   };
 }
 
@@ -71,23 +61,11 @@ test('the system prompt teaches patches, ranges, and tail-preserving results', (
   assert.match(prompt, /an artifact without readPath is human-readable only/);
 });
 
-test('the budget line reports what is left, never subtracting usage a second time', () => {
-  const policy: BudgetPolicy = { maxSteps: 8, maxDurationMs: 60_000, maxTokens: 80_000 };
-  const meter = new BudgetMeter(policy, { now: () => 0 });
-  const input = decisionInput();
-  input.package.constraints.budget = policy;
-  input.budgetRemaining = meter.remaining();
-
-  let text = buildUserText(input);
-  assert.match(text, /^ {2}steps left: 8$/m);
-  assert.match(text, /^ {2}tokens left: 80000$/m);
-
-  meter.recordStep(2);
-  meter.recordUsage({ inputTokens: 500, outputTokens: 200, imageCount: null, costUsd: null });
-  input.budgetRemaining = meter.remaining();
-  text = buildUserText(input);
-  assert.match(text, /^ {2}steps left: 6$/m);
-  assert.match(text, /^ {2}tokens left: 79300$/m);
+test('the decision message carries the goal and constraints without task limits', () => {
+  const text = buildUserText(decisionInput());
+  assert.match(text, /fix the failing test/u);
+  assert.match(text, /structured actions only/u);
+  assert.doesNotMatch(text, /^## Budget$|^ {2}(?:steps|duration|tokens|cost) left:/mu);
 });
 
 test('the decision message carries the latest tool result and its artifact', () => {
@@ -106,13 +84,13 @@ test('a readable artifact names the absolute path the model can readFile', () =>
   assert.ok(result.artifact !== undefined);
   result.artifact = {
     ...result.artifact,
-    readPath: 'C:/work/.lingyi/tool-results/run-1/step-002/shell.json',
+    readPath: 'C:/work/.capyagent/tool-results/run-1/step-002/shell.json',
   };
 
   const text = buildUserText(input);
   assert.match(
     text,
-    /full result: C:\/work\/\.lingyi\/tool-results\/run-1\/step-002\/shell\.json \(read it with readFile\)/,
+    /full result: C:\/work\/\.capyagent\/tool-results\/run-1\/step-002\/shell\.json \(read it with readFile\)/,
   );
   assert.doesNotMatch(text, /cannot be read with readFile/);
 });
@@ -153,6 +131,21 @@ test('the work system prompt names the workspace and the host tool schema', () =
   assert.doesNotMatch(prompt, /"kind":"key"/);
   assert.doesNotMatch(prompt, /You never write code/);
   assert.match(prompt, /Approval rules/);
+});
+
+test('the work system prompt treats the done reason as the user-facing answer', () => {
+  const prompt = buildSystemPrompt(['done'], { mode: 'work' });
+  assert.match(prompt, /reason of a done action is your final answer/);
+  assert.match(prompt, /greeting, small talk/);
+  assert.match(prompt, /one or two short sentences/);
+  assert.match(prompt, /Never mention the machinery/);
+  assert.match(prompt, /evidence-based summary/);
+  // The game prompt keeps the terse contract; answering rules are work-only.
+  assert.doesNotMatch(buildSystemPrompt(['done']), /final answer/);
+});
+
+test('the decision message does not leak the goal-assertion count', () => {
+  assert.doesNotMatch(buildUserText(decisionInput()), /goal assertions/);
 });
 
 test('history messages alternate user and assistant and keep the summary in the first user turn', () => {

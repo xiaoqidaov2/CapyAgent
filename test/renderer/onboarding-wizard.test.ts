@@ -2,357 +2,368 @@ import './dom-setup.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { act, createElement } from 'react';
-import type { WindowSummary } from '../../src/contracts/device.js';
-import type { CapabilitySnapshot, RuntimeConfigGetResponse } from '../../src/contracts/ipc.js';
-import {
-  OnboardingWizard,
-  type OnboardingWizardProps,
-} from '../../src/renderer/components/OnboardingWizard.js';
+import type {
+  GoalSubmitRequest,
+  InvokeChannelName,
+  ModelDiscoverResponse,
+  RuntimeConfigGetResponse,
+  SessionView,
+} from '../../src/contracts/ipc.js';
+import { App } from '../../src/renderer/App.js';
+import type { CapyAgentBridge } from '../../src/renderer/env.js';
 import { T } from '../../src/renderer/i18n/zh-CN.js';
-import {
-  buildOnboardingRuntimeConfig,
-  onboardingModelFromRuntime,
-  onboardingTargetFromRuntime,
-  readOnboardingComplete,
-  writeOnboardingComplete,
-} from '../../src/renderer/state/onboarding.js';
-import { clickElement, renderUi, settle } from './dom.js';
+import { initialAppState } from '../../src/renderer/state/gui-reducer.js';
+import { useGuiStore } from '../../src/renderer/state/gui-store.js';
+import { clickElement, renderUi } from './dom.js';
 
-const CONFIG: Record<string, unknown> = {
-  executable: 'C:/Games/Test/Test.exe',
-  gameProfilePath: 'C:/LingYi/profile.json',
-  goalAssertions: [
-    {
-      kind: 'pixel',
-      mode: 'point',
-      color: '#7b1b15',
-      region: { x: 0, y: 0, width: 1, height: 1 },
-      point: { x: 0.05, y: 0.2 },
-    },
-  ],
-  budget: { maxSteps: 12, maxDurationMs: 600_000, maxTokens: 200_000 },
-  model: {
-    baseUrl: 'https://example.com/v1',
-    modelId: 'custom-model',
-    endpointId: 'custom-endpoint',
-  },
-};
+const ADDRESS = 'http://127.0.0.1:11434/v1';
+const WORKSPACE = '/projects/capyagent';
+const EXAMPLE_KEY = 'test-placeholder-key';
+const AT = '2026-12-01T00:00:00.000Z';
+type Requests = (channel: InvokeChannelName) => unknown[];
+const MODEL = {
+  id: 'listed-model',
+  name: 'Listed model',
+  contextWindow: { source: 'reported', value: 8192 },
+  maxOutputTokens: { source: 'reported', value: 2048 },
+  imageInput: { source: 'reported', value: false },
+  tools: { source: 'reported', value: true },
+  pricing: { source: 'unknown', value: null },
+  cache: { source: 'unknown', value: null },
+  status: 'candidate',
+} satisfies ModelDiscoverResponse['models'][number];
 
-const RUNTIME: RuntimeConfigGetResponse = {
-  path: 'C:/LingYi/data/gui-runtime.json',
-  exists: true,
-  config: CONFIG,
-  error: null,
-  credential: {
-    envDetected: true,
-    envNames: ['DEEPSEEK_API_KEY'],
-    secretsDetected: true,
-    secretsPath: 'C:/LingYi/.secrets',
-    keyFile: 'C:/LingYi/model-key.txt',
-  },
-};
-
-const CAPABILITY: CapabilitySnapshot = {
-  binding: {
-    windowTitle: 'Test Game',
-    windowClass: 'TestWindow',
-    clientArea: { width: 1280, height: 720 },
-    dpi: 96,
-    windowMode: 'windowed',
-  },
-  probe: {
-    status: 'verified',
-    inputMode: 'anchored_touch',
-    keyMode: 'post_message',
-    captureMode: 'frame_pool',
-    cacheHit: false,
-    cacheKeyHash: 'a'.repeat(64),
-    anchoredTouch: 'verified',
-    attempts: [],
-    decidedAt: '2026-12-16T10:00:00.000Z',
-  },
-};
-
-const WINDOW: WindowSummary = {
-  hwndHex: '0x1',
-  pid: 123,
-  title: 'Test Game',
-  className: 'TestWindow',
-  processName: 'Test.exe',
-  clientArea: { width: 1280, height: 720 },
-  dpi: 96,
-  minimized: false,
-  matchesProfile: true,
-};
-
-function props(overrides: Partial<OnboardingWizardProps> = {}): OnboardingWizardProps {
-  return {
-    runtime: RUNTIME,
-    runtimeLoadError: undefined,
-    runtimeBusy: false,
-    runtimeSaveError: undefined,
-    windows: [WINDOW],
-    windowsStatus: 'ready',
-    windowsError: undefined,
-    capability: CAPABILITY,
-    probing: false,
-    bound: { pid: 123, hwndHex: '0x1' },
-    busyHwnd: undefined,
-    workspace: {
-      path: 'C:/projects/lingyi',
-      status: 'ready',
-      reason: undefined,
-      message: undefined,
-    },
-    onWorkspacePath: () => undefined,
-    onCheckWorkspace: () => undefined,
-    onChooseWorkspace: () => undefined,
-    onRefreshWindows: () => undefined,
-    onBindWindow: () => undefined,
-    onReprobe: () => undefined,
-    onChoosePath: async () => undefined,
-    onSave: async () => ({ ok: true }),
-    onComplete: () => undefined,
-    ...overrides,
-  };
-}
-
-function buttonByText(label: string): HTMLButtonElement {
-  const found = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
-    (button) => button.textContent?.trim() === label,
-  );
-  if (found === undefined) throw new Error(`找不到按钮「${label}」`);
-  return found;
-}
-
-async function clickButton(label: string): Promise<void> {
-  await clickElement(buttonByText(label));
-}
-
-async function typeInto(input: HTMLInputElement, value: string): Promise<void> {
-  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set as
-    | ((value: string) => void)
-    | undefined;
-  await actType(input, setter, value);
-}
-
-async function actType(
-  input: HTMLInputElement,
-  setter: ((value: string) => void) | undefined,
-  value: string,
-): Promise<void> {
+async function typeInto(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value') ?? {};
+  assert.ok(set);
   await act(async () => {
-    setter?.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+    set.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  await settle(0);
 }
 
-test('五步结构：顶部显示进度与步骤名，按顺序完成并进入主界面', async () => {
-  let refreshes = 0;
-  let savedPath: string | undefined;
-  let completedPath: string | undefined;
-  const mounted = await renderUi(
-    createElement(
-      OnboardingWizard,
-      props({
-        onRefreshWindows: () => {
-          refreshes += 1;
-        },
-        onSave: async (request) => {
-          savedPath = request.path;
-          return { ok: true };
-        },
-        onComplete: (path) => {
-          completedPath = path;
-        },
-      }),
-    ),
+function input(label: string): HTMLInputElement {
+  const element = [...document.querySelectorAll('label')].find(
+    (node) => node.textContent?.trim() === label,
+  )?.control;
+  assert.ok(element instanceof window.HTMLInputElement, `missing input: ${label}`);
+  return element;
+}
+
+function button(label: string): HTMLButtonElement {
+  const element = [...document.querySelectorAll('button')].find(
+    (node) => node.textContent?.trim() === label,
   );
-  try {
-    assert.match(document.body.textContent ?? '', /1 \/ 5/);
-    assert.match(document.body.textContent ?? '', new RegExp(T.onboarding.stepNames.usage));
+  assert.ok(element, `missing button: ${label}`);
+  return element;
+}
 
-    await clickButton(T.onboarding.next);
-    assert.match(document.body.textContent ?? '', /2 \/ 5/);
-    assert.match(document.body.textContent ?? '', new RegExp(T.onboarding.stepNames.model));
-
-    await clickButton(T.onboarding.next);
-    assert.match(document.body.textContent ?? '', /3 \/ 5/);
-    assert.match(document.body.textContent ?? '', new RegExp(T.onboarding.stepNames.target));
-
-    await clickButton(T.onboarding.next);
-    assert.equal(refreshes, 1);
-    assert.match(document.body.textContent ?? '', /4 \/ 5/);
-    assert.match(document.body.textContent ?? '', new RegExp(T.onboarding.stepNames.window));
-
-    await clickButton(T.onboarding.next);
-    assert.match(document.body.textContent ?? '', /5 \/ 5/);
-    assert.match(document.body.textContent ?? '', new RegExp(T.onboarding.stepNames.complete));
-
-    await clickButton(T.onboarding.finish);
-    await settle(10);
-    assert.equal(savedPath, 'window');
-    assert.equal(completedPath, 'window');
-  } finally {
-    await mounted.unmount();
-  }
-});
-
-test('已有配置预填：模型与运行目标字段读取现有值，密钥输入保持为空', async () => {
-  const model = await renderUi(createElement(OnboardingWizard, props({ initialStep: 'model' })));
-  try {
-    const custom = document.querySelector<HTMLInputElement>(
-      'input[name="onboarding-model-provider"][value="custom"]',
-    );
-    assert.equal(custom?.checked, true);
-    assert.equal(
-      document.querySelector<HTMLInputElement>('#onboarding-base-url')?.value,
-      'https://example.com/v1',
-    );
-    assert.equal(
-      document.querySelector<HTMLInputElement>('#onboarding-model-id')?.value,
-      'custom-model',
-    );
-    assert.equal(
-      document.querySelector<HTMLInputElement>('#onboarding-endpoint-id')?.value,
-      'custom-endpoint',
-    );
-    assert.equal(document.querySelector<HTMLInputElement>('#onboarding-api-key')?.value, '');
-    assert.match(document.body.textContent ?? '', /C:\/LingYi\/model-key\.txt/);
-  } finally {
-    await model.unmount();
-  }
-
-  const target = await renderUi(createElement(OnboardingWizard, props({ initialStep: 'target' })));
-  try {
-    assert.equal(
-      document.querySelector<HTMLInputElement>('#onboarding-executable')?.value,
-      'C:/Games/Test/Test.exe',
-    );
-    assert.equal(
-      document.querySelector<HTMLInputElement>('#onboarding-game-profile')?.value,
-      'C:/LingYi/profile.json',
-    );
-  } finally {
-    await target.unmount();
-  }
-});
-
-test('完成门槛：窗口任务缺少窗口能力时不可完成；工作路径不要求窗口绑定', async () => {
-  const blocked = await renderUi(
-    createElement(OnboardingWizard, props({ initialStep: 'complete', capability: undefined })),
-  );
-  try {
-    const finish = buttonByText(T.onboarding.finish);
-    assert.equal(finish.disabled, true);
-    assert.match(document.body.textContent ?? '', new RegExp(T.onboarding.complete.notReady));
-  } finally {
-    await blocked.unmount();
-  }
-
-  let completed: string | undefined;
-  const work = await renderUi(
-    createElement(
-      OnboardingWizard,
-      props({
-        initialPath: 'work',
-        initialStep: 'complete',
-        capability: undefined,
-        onComplete: (path) => {
-          completed = path;
-        },
-      }),
-    ),
-  );
-  try {
-    const finish = buttonByText(T.onboarding.finish);
-    assert.equal(finish.disabled, false);
-    await clickElement(finish);
-    await settle(10);
-    assert.equal(completed, 'work');
-  } finally {
-    await work.unmount();
-  }
-});
-
-test('自定义 Provider 才展开高级模型字段，测试连接给出明确反馈', async () => {
-  const runtime: RuntimeConfigGetResponse = {
-    ...RUNTIME,
-    config: { ...CONFIG, model: {} },
+function sessionView(goal: GoalSubmitRequest): SessionView {
+  return {
+    session: {
+      sessionId: 'chat-1',
+      mode: 'work',
+      title: goal.text,
+      updatedAt: AT,
+    },
+    items: [
+      {
+        itemId: 'item-1',
+        at: AT,
+        kind: 'user_goal',
+        text: goal.text,
+        mode: goal.mode,
+      },
+    ],
+    runs: [],
+    candidates: [],
   };
-  const mounted = await renderUi(
-    createElement(OnboardingWizard, props({ runtime, initialStep: 'model' })),
-  );
-  try {
-    assert.equal(document.querySelector('#onboarding-base-url'), null);
-    await clickElement(
-      document.querySelector<HTMLInputElement>(
-        'input[name="onboarding-model-provider"][value="custom"]',
-      ) as HTMLInputElement,
-    );
-    assert.notEqual(document.querySelector('#onboarding-base-url'), null);
-    await clickButton(T.onboarding.model.testConnection);
-    await settle(20);
-    assert.match(document.body.textContent ?? '', new RegExp(T.onboarding.model.connectionError));
+}
 
-    await typeInto(
-      document.querySelector<HTMLInputElement>('#onboarding-base-url') as HTMLInputElement,
-      'https://example.com/v1',
-    );
-    await clickButton(T.onboarding.model.testConnection);
-    await settle(20);
-    assert.match(document.body.textContent ?? '', new RegExp(T.onboarding.model.connectionReady));
-  } finally {
+/** The bridge is the external boundary: keep authority state across renderer mounts. */
+function providerBridge(
+  saved?: { modelId: string; selection: 'auto' | 'pinned' },
+  probePasses = true,
+) {
+  let settings: RuntimeConfigGetResponse['modelSettings'] = saved
+    ? { baseUrl: ADDRESS, ...saved }
+    : null;
+  let revision = saved ? 7 : 0;
+  let hasKey = saved !== undefined;
+  let verified: string | undefined;
+  let goal: GoalSubmitRequest | undefined;
+  const calls: { channel: InvokeChannelName; payload: unknown }[] = [];
+  const credential = () => ({ envDetected: false, envNames: [], secretsDetected: hasKey, hasKey });
+  const bridge: CapyAgentBridge = {
+    async invoke(channel, payload) {
+      calls.push({ channel, payload });
+      const ok = (data: unknown) => ({ ok: true as const, data });
+      switch (channel) {
+        case 'capyagent:runtime-config:get':
+          return ok({
+            path: '/profile/gui-runtime.json',
+            exists: false,
+            config: null,
+            error: null,
+            modelSettings: settings,
+            modelRevision: revision,
+            credential: credential(),
+          } satisfies RuntimeConfigGetResponse);
+        case 'capyagent:model:stage':
+          assert.deepEqual(payload, { apiKey: EXAMPLE_KEY, baseUrl: ADDRESS, revision });
+          settings = { baseUrl: ADDRESS, modelId: 'auto', selection: 'auto' };
+          hasKey = true;
+          revision += 1;
+          return ok({ credentialId: 'staged', revision });
+        case 'capyagent:model:discover': {
+          assert.ok(hasKey, 'list requests must use a current credential');
+          const request = payload as { probe?: boolean; probeModelId?: string };
+          assert.deepEqual(
+            payload,
+            request.probe === true
+              ? { baseUrl: ADDRESS, revision, probe: true, probeModelId: 'manual-model' }
+              : {
+                  baseUrl: ADDRESS,
+                  revision,
+                  ...(revision === 1 ? { credentialId: 'staged' } : {}),
+                },
+          );
+          const catalog: ModelDiscoverResponse =
+            saved?.selection === 'pinned'
+              ? {
+                  revision,
+                  status: 'failed',
+                  models: [],
+                  errorCode: 'models_not_supported',
+                  catalogReadable: false,
+                }
+              : {
+                  revision,
+                  status: 'ok',
+                  models: [MODEL],
+                  recommendedId: MODEL.id,
+                  catalogReadable: true,
+                };
+          if (request.probeModelId === 'manual-model') {
+            if (probePasses) verified = request.probeModelId;
+            return ok({
+              ...catalog,
+              probe: {
+                ok: probePasses,
+                modelId: request.probeModelId,
+                requestId: 'probe-1',
+                at: AT,
+                ...(!probePasses
+                  ? { errorCode: 'probe_rejected', message: 'provider response body' }
+                  : {}),
+                latencyMs: 1,
+                reasoning: { source: 'unknown', value: null },
+                tools: MODEL.tools,
+                imageInput: MODEL.imageInput,
+                costEstimate: { costUsd: null, inputTokens: 1, outputTokens: 1 },
+              },
+            });
+          }
+          return ok(catalog);
+        }
+        case 'capyagent:model:save': {
+          const selected = payload as { modelId: string; selection: 'auto' | 'pinned' };
+          if (selected.selection === 'pinned') {
+            assert.equal(selected.modelId, verified);
+          }
+          settings = { baseUrl: ADDRESS, modelId: selected.modelId, selection: selected.selection };
+          revision += 1;
+          return ok({ revision, settings, credential: credential(), savedAt: AT });
+        }
+        case 'capyagent:workspace:choose':
+          return ok({ path: WORKSPACE });
+        case 'capyagent:workspace:check':
+          assert.deepEqual(payload, { path: WORKSPACE });
+          return ok({ ok: true, path: WORKSPACE });
+        case 'capyagent:goal:submit':
+          assert.ok(settings && settings.modelId !== 'auto' && hasKey);
+          goal = payload as GoalSubmitRequest;
+          return ok({ accepted: true, sessionId: 'chat-1', messageId: 'item-1' });
+        case 'capyagent:session:list':
+          return ok([]);
+        case 'capyagent:session:open':
+          assert.ok(goal);
+          return ok(sessionView(goal));
+        default:
+          return {
+            ok: false,
+            code: 'ENVIRONMENT_UNSUPPORTED',
+            message: 'Unavailable in this test',
+          };
+      }
+    },
+    on: () => () => undefined,
+    channels: { invoke: [], event: [] },
+  };
+  return {
+    bridge,
+    requests: (channel: InvokeChannelName) =>
+      calls.filter((call) => call.channel === channel).map((call) => call.payload),
+  };
+}
+
+async function withApp(bridge: CapyAgentBridge) {
+  useGuiStore.setState({ app: initialAppState() });
+  Object.defineProperty(window, 'capyagent', { configurable: true, value: bridge });
+  const mounted = await renderUi(createElement(App));
+  return async () => {
     await mounted.unmount();
-  }
-});
+    Reflect.deleteProperty(window, 'capyagent');
+  };
+}
 
-test('保存失败时留在完成页并显示错误', async () => {
-  let completed = 0;
-  const mounted = await renderUi(
-    createElement(
-      OnboardingWizard,
-      props({
-        initialStep: 'complete',
-        onSave: async () => ({ ok: false, message: '保存失败测试' }),
-        onComplete: () => {
-          completed += 1;
-        },
-      }),
-    ),
+async function sendChat(text: string, requests: Requests) {
+  const composer = document.querySelector('form.composer');
+  const draft = composer?.querySelector('textarea');
+  const send = composer?.querySelector<HTMLButtonElement>('button[type=submit]');
+  assert.ok(draft && send);
+  const before = requests('capyagent:goal:submit').length;
+  const discoverBefore = requests('capyagent:model:discover').length;
+  await typeInto(draft, text);
+  assert.equal(requests('capyagent:goal:submit').length, before, 'typing does not submit a task');
+  assert.equal(
+    requests('capyagent:model:discover').length,
+    discoverBefore,
+    'typing does not discover models',
   );
-  try {
-    await clickButton(T.onboarding.finish);
-    await settle(10);
-    assert.equal(completed, 0);
-    assert.match(document.body.textContent ?? '', /保存失败测试/);
-  } finally {
-    await mounted.unmount();
-  }
-});
-
-test('完成状态持久化标记可读写', () => {
-  writeOnboardingComplete(false);
-  assert.equal(readOnboardingComplete(), false);
-  writeOnboardingComplete(true);
-  assert.equal(readOnboardingComplete(), true);
-  writeOnboardingComplete(false);
-});
-
-test('向导保存保留未展示的高级字段，重新运行不会清空现有配置', () => {
-  const model = onboardingModelFromRuntime(RUNTIME);
-  const target = onboardingTargetFromRuntime(RUNTIME);
-  const built = buildOnboardingRuntimeConfig(CONFIG, 'window', model, target);
-  assert.deepEqual(built.errors, {});
-  assert.ok(built.config !== null);
-  assert.deepEqual(built.config?.goalAssertions, CONFIG.goalAssertions);
-  assert.deepEqual(built.config?.budget, CONFIG.budget);
-  assert.deepEqual(built.config?.model, {
-    baseUrl: 'https://example.com/v1',
-    modelId: 'custom-model',
-    endpointId: 'custom-endpoint',
+  assert.equal(send.disabled, false);
+  await clickElement(send);
+  assert.deepEqual(requests('capyagent:goal:submit').at(-1), {
+    mode: 'work',
+    text,
+    workspaceRoot: WORKSPACE,
   });
-  assert.equal(built.config?.executable, 'C:/Games/Test/Test.exe');
-  assert.equal(built.config?.gameProfilePath, 'C:/LingYi/profile.json');
+  assert.equal(document.querySelector('[data-item=user_goal]')?.textContent, text);
+}
+
+test('connects a local provider, automatically discovers its model, and sends through chat after saving and restarting', async () => {
+  window.localStorage.clear();
+  const { bridge, requests } = providerBridge();
+  const stop = await withApp(bridge);
+  try {
+    await typeInto(input(T.onboarding.key.baseUrlLabel), 'http://example.test/v1');
+    await typeInto(input(T.onboarding.key.keyLabel), EXAMPLE_KEY);
+    assert.deepEqual(requests('capyagent:model:stage'), []);
+    assert.deepEqual(requests('capyagent:model:discover'), []);
+    await clickElement(button(T.onboarding.key.connect));
+    assert.deepEqual(requests('capyagent:model:stage'), [], 'plaintext remote HTTP stays rejected');
+    await typeInto(input(T.onboarding.key.baseUrlLabel), ' http://127.0.0.1:11434/v1///models/ ');
+    await clickElement(button(T.onboarding.key.connect));
+    assert.deepEqual(requests('capyagent:model:discover'), [
+      {
+        baseUrl: ADDRESS,
+        revision: 1,
+        credentialId: 'staged',
+      },
+    ]);
+    assert.equal(input(T.onboarding.key.keyLabel).value, '');
+    assert.ok(!document.body.textContent?.includes(EXAMPLE_KEY));
+    assert.ok(!JSON.stringify(window.localStorage).includes(EXAMPLE_KEY));
+    await clickElement(button(T.onboarding.finish));
+    assert.deepEqual(requests('capyagent:model:save'), [
+      {
+        baseUrl: ADDRESS,
+        modelId: MODEL.id,
+        selection: 'auto',
+        revision: 1,
+        contextWindowTokens: 8192,
+        maxOutputTokens: 2048,
+      },
+    ]);
+    assert.deepEqual(requests('capyagent:goal:submit'), []);
+    assert.equal(
+      requests('capyagent:model:discover').length,
+      1,
+      'saving does not repeat discovery',
+    );
+    await clickElement(button(T.workspace.choose));
+    await sendChat('第一次对话', requests);
+  } finally {
+    await stop();
+  }
+  const reopen = await withApp(bridge);
+  try {
+    assert.equal(
+      requests('capyagent:model:discover').length,
+      2,
+      'restart lists once with the saved credential',
+    );
+    assert.deepEqual(requests('capyagent:model:discover').at(-1), {
+      baseUrl: ADDRESS,
+      revision: 2,
+    });
+    assert.ok(!document.querySelector('input[type=password]'));
+    await sendChat('重启后的对话', requests);
+    assert.equal(requests('capyagent:model:stage').length, 1);
+  } finally {
+    await reopen();
+    window.localStorage.clear();
+  }
+});
+
+test('tries the catalog with saved credentials and explicitly verifies a new pin even without a catalog', async () => {
+  window.localStorage.clear();
+  const { bridge, requests } = providerBridge({ modelId: 'prior-model', selection: 'pinned' });
+  const stop = await withApp(bridge);
+  try {
+    const browse = { baseUrl: ADDRESS, revision: 7 };
+    assert.deepEqual(requests('capyagent:model:discover'), [browse]);
+    assert.equal(input(T.onboarding.key.keyLabel).value, '');
+    await typeInto(input(T.onboarding.discover.manualModelLabel), 'manual-model');
+    assert.deepEqual(requests('capyagent:model:discover'), [browse]);
+    const finish = button(T.onboarding.finish);
+    assert.equal(finish.disabled, true, 'a new pin must be verified before saving');
+    await clickElement(button(T.onboarding.discover.verifyModel));
+    assert.deepEqual(requests('capyagent:model:discover'), [
+      browse,
+      {
+        ...browse,
+        probe: true,
+        probeModelId: 'manual-model',
+      },
+    ]);
+    assert.match(document.querySelector('[data-probe-status=verified]')?.textContent ?? '', /未知/);
+    await typeInto(input(T.onboarding.discover.manualModelLabel), 'another-model');
+    assert.equal(finish.disabled, true, 'verification applies only to the exact model ID');
+    assert.ok(!document.querySelector('[data-probe-status=verified]'));
+    await typeInto(input(T.onboarding.discover.manualModelLabel), 'manual-model');
+    await clickElement(finish);
+    assert.deepEqual(requests('capyagent:model:save'), [
+      {
+        ...browse,
+        modelId: 'manual-model',
+        selection: 'pinned',
+      },
+    ]);
+    assert.deepEqual(requests('capyagent:model:stage'), []);
+  } finally {
+    await stop();
+    window.localStorage.clear();
+  }
+});
+
+test('a rejected probe does not verify a pin or show the provider response body', async () => {
+  window.localStorage.clear();
+  const { bridge, requests } = providerBridge(
+    { modelId: 'prior-model', selection: 'pinned' },
+    false,
+  );
+  const stop = await withApp(bridge);
+  try {
+    await typeInto(input(T.onboarding.discover.manualModelLabel), 'manual-model');
+    await clickElement(button(T.onboarding.discover.verifyModel));
+    assert.ok(document.querySelector('[data-probe-status=failed]'));
+    assert.ok(!document.querySelector('[data-probe-status=verified]'));
+    assert.ok(!document.body.textContent?.includes('provider response body'));
+    assert.equal(button(T.onboarding.finish).disabled, true);
+    assert.deepEqual(requests('capyagent:model:save'), []);
+  } finally {
+    await stop();
+    window.localStorage.clear();
+  }
 });

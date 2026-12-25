@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -12,6 +13,7 @@ import {
   DEFAULT_SETTINGS,
   SETTINGS_AUDIT_FILE,
   SETTINGS_FILE,
+  SETTINGS_LOCK_FILE,
   SettingsStore,
 } from '../../src/core/store/settings-store.js';
 
@@ -291,4 +293,25 @@ test('旧版 SettingsStore 兼容门面：读写 v2 文件并保留旧字段', a
     (error: unknown) =>
       error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
+});
+
+test('崩溃残留的配置锁（死 pid）立即回收，不等 stale 超时', async (t) => {
+  const root = await tempRoot(t);
+  const dead = spawnSync(process.execPath, ['-e', '']);
+  assert.ok(typeof dead.pid === 'number' && dead.pid > 0);
+  await writeFile(
+    path.join(root, SETTINGS_LOCK_FILE),
+    `${JSON.stringify({ token: 'crashed-owner', pid: dead.pid, at: Date.now() })}\n`,
+    'utf8',
+  );
+  const store = new SettingsStore(root, { clock, actor: 'gui' });
+  const startedAt = Date.now();
+  const view = await store.set({ language: 'zh-CN' });
+  assert.deepEqual(view, { language: 'zh-CN' });
+  assert.ok(
+    Date.now() - startedAt < 4_000,
+    'dead-owner lock must not wait out the acquire timeout',
+  );
+  const entries = await readdir(root);
+  assert.equal(entries.includes(SETTINGS_LOCK_FILE), false);
 });

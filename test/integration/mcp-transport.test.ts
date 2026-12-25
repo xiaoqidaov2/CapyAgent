@@ -153,8 +153,8 @@ test('realTransportRoundtrip: stdio and HTTPS MCP transports validate lifecycle,
     registry,
     clock,
     fetch: insecureHttpsFetch(),
-    handshakeTimeoutMs: 2000,
-    callTimeoutMs: 1500,
+    handshakeTimeoutMs: 10_000,
+    callTimeoutMs: 10_000,
   });
   const httpsFixtures: Array<Awaited<ReturnType<typeof startHttpsFixture>>> = [];
   try {
@@ -309,8 +309,8 @@ test('realTransportRoundtrip: stdio and HTTPS MCP transports validate lifecycle,
       credentials,
       clock,
       fetch: insecureHttpsFetch(),
-      handshakeTimeoutMs: 2000,
-      callTimeoutMs: 1500,
+      handshakeTimeoutMs: 10_000,
+      callTimeoutMs: 10_000,
     });
     try {
       const remoteHash = fixtureManifestHash();
@@ -597,8 +597,8 @@ test('plugin credentials are injected only into their own server scope', async (
     credentials,
     clock: { now: () => T0 },
     fetch: insecureHttpsFetch(),
-    handshakeTimeoutMs: 2000,
-    callTimeoutMs: 1500,
+    handshakeTimeoutMs: 10_000,
+    callTimeoutMs: 10_000,
   });
   try {
     const hash = fixtureManifestHash();

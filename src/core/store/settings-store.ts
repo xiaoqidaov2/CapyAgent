@@ -670,6 +670,15 @@ export type DataRootLockOptions = {
   readonly retryMs?: number;
 };
 
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return isErrnoCode(error, 'EPERM');
+  }
+}
+
 async function acquireFileLock(
   root: string,
   options: DataRootLockOptions,
@@ -710,6 +719,25 @@ async function acquireFileLock(
           detail: 'config_lock',
           cause: error,
         });
+      }
+      try {
+        // A crashed owner (e.g. SIGKILL mid-write) leaves a fresh lock file
+        // behind; reclaim it as soon as its pid is provably dead instead of
+        // waiting out staleMs past the acquire timeout. Same rule as the
+        // trace data-root lock in fs-utils.
+        const owner = JSON.parse(await readFile(lockPath, 'utf8')) as { pid?: unknown };
+        if (
+          typeof owner.pid === 'number' &&
+          Number.isInteger(owner.pid) &&
+          owner.pid > 0 &&
+          owner.pid !== process.pid &&
+          !isProcessAlive(owner.pid)
+        ) {
+          await unlink(lockPath).catch(() => undefined);
+          continue;
+        }
+      } catch {
+        // Torn/malformed lock payload: fall through to the mtime rule.
       }
       try {
         const info = await stat(lockPath);

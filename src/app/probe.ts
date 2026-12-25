@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { EvidenceRef } from '../contracts/common.js';
 import type {
-  DeviceCapabilities,
+  CaptureMode,
   DevicePort,
   DisplayHandleResolution,
   EnvFingerprint,
@@ -9,12 +9,17 @@ import type {
   InputProbeResult,
   IntegrityLevel,
   Monitor,
+  PlatformDeviceCapabilities,
   ProbeCacheKey,
   ProbePlan,
   WindowBinding,
 } from '../contracts/device.js';
-import { envFingerprintSchema, probeCacheKeySchema } from '../contracts/device.js';
-import { ERROR, LingyiError } from '../contracts/errors.js';
+import {
+  envFingerprintSchema,
+  probeCacheKeySchema,
+  windowsCaptureModeSchema,
+} from '../contracts/device.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
 import type { GameProfileRef, ProbeTarget } from '../contracts/game.js';
 import type { RunRequest } from '../contracts/run.js';
 import type { Clock, ProbeOutcome, RuntimeProbe } from '../core/loop/ports.js';
@@ -58,6 +63,89 @@ export type ProbeEnvironment = {
   readonly displayHandleResolution: DisplayHandleResolution;
   readonly contentProtected: boolean;
 };
+
+/**
+ * Explicit capability evidence (0.2.0, T10). A default input/capture mode or an
+ * assumed integrity level is never evidence: read-only capture and measured
+ * input are reported separately, and only `verified` entries can be used as a
+ * probe success.
+ */
+export type CapabilityVerification = 'unknown' | 'unsupported' | 'verified';
+
+export type CaptureCapabilityState = {
+  readonly status: CapabilityVerification;
+  readonly mode?: CaptureMode;
+  readonly frameWidth?: number;
+  readonly frameHeight?: number;
+  readonly frameSha256?: string;
+  readonly reason?: string;
+};
+
+export type InputCapabilityState = {
+  readonly status: CapabilityVerification;
+  readonly mode?: InputMode;
+  readonly reason?: string;
+};
+
+export type ClaimedCapabilityAssessment = {
+  readonly capture: CaptureCapabilityState;
+  readonly input: InputCapabilityState;
+};
+
+export function classifyCaptureResult(args: {
+  mode?: CaptureMode;
+  width?: number;
+  height?: number;
+  contentHash?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}): CaptureCapabilityState {
+  if (
+    args.mode !== undefined &&
+    args.width !== undefined &&
+    args.height !== undefined &&
+    args.width > 0 &&
+    args.height > 0
+  ) {
+    return {
+      status: 'verified',
+      mode: args.mode,
+      frameWidth: args.width,
+      frameHeight: args.height,
+      ...(args.contentHash === undefined ? {} : { frameSha256: args.contentHash }),
+    };
+  }
+  const reason = args.errorMessage ?? args.errorCode ?? 'no capture measurement';
+  // Terminal environment failures mean this target cannot be captured as-is;
+  // transient host/timeout failures stay unknown instead of becoming unsupported.
+  if (
+    args.errorCode === ERROR.DEVICE_CAPTURE_FAILED ||
+    args.errorCode === ERROR.DEVICE_GEOMETRY_UNSUPPORTED ||
+    args.errorCode === ERROR.ENVIRONMENT_UNSUPPORTED ||
+    args.errorCode === ERROR.DEVICE_WINDOW_LOST
+  ) {
+    return { status: 'unsupported', reason };
+  }
+  return { status: 'unknown', reason };
+}
+
+export function classifyInputProbeResult(
+  result: InputProbeResult | null | undefined,
+): InputCapabilityState {
+  if (result === null || result === undefined) {
+    return { status: 'unknown', reason: 'input was not measured' };
+  }
+  if (result.status === 'verified' && result.inputMode !== 'unverified') {
+    return { status: 'verified', mode: result.inputMode };
+  }
+  if (result.status === 'no_accepted_mode') {
+    return { status: 'unsupported', reason: 'no input mode was accepted' };
+  }
+  if (result.status === 'failed') {
+    return { status: 'unsupported', reason: 'input probe failed' };
+  }
+  return { status: 'unknown', reason: 'input probe returned unverified' };
+}
 
 export type DeviceRuntimeProbeOptions = {
   readonly device: DevicePort;
@@ -111,13 +199,18 @@ export function probeCacheKeyHash(key: ProbeCacheKey): string {
 export function buildProbeCacheKey(args: {
   readonly binding: WindowBinding;
   readonly gameProfileRef: GameProfileRef;
-  readonly capabilities: DeviceCapabilities;
+  readonly capabilities: PlatformDeviceCapabilities;
   readonly environment: ProbeEnvironment;
 }): ProbeCacheKey {
   const { binding, gameProfileRef, capabilities, environment } = args;
+  if (capabilities.platform !== 'windows')
+    throw new CapyAgentError(
+      ERROR.ENVIRONMENT_UNSUPPORTED,
+      'Windows probe requires Windows device capabilities',
+    );
   const monitor = binding.monitor;
   if (monitor === undefined) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.ENVIRONMENT_UNSUPPORTED,
       'the bound window reports no monitor; a probe cache key cannot be built honestly',
     );
@@ -142,7 +235,7 @@ export function buildProbeCacheKey(args: {
 export function buildEnvFingerprint(args: {
   readonly binding: WindowBinding;
   readonly gameProfileRef: GameProfileRef;
-  readonly capabilities: DeviceCapabilities;
+  readonly capabilities: PlatformDeviceCapabilities;
   readonly environment: ProbeEnvironment;
   readonly screenshotSpace: { width: number; height: number };
   readonly captureMode: EnvFingerprint['captureMode'];
@@ -150,9 +243,14 @@ export function buildEnvFingerprint(args: {
   readonly recordedAt: string;
 }): EnvFingerprint {
   const { binding, gameProfileRef, capabilities, environment } = args;
+  if (capabilities.platform !== 'windows')
+    throw new CapyAgentError(
+      ERROR.ENVIRONMENT_UNSUPPORTED,
+      'Windows probe requires Windows device capabilities',
+    );
   const monitor = binding.monitor;
   if (monitor === undefined) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.ENVIRONMENT_UNSUPPORTED,
       'the bound window reports no monitor; an environment fingerprint cannot be built honestly',
     );
@@ -246,7 +344,7 @@ export class DeviceRuntimeProbe implements RuntimeProbe {
 
     const target = this.options.probeTargets[0];
     if (target === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.ENVIRONMENT_UNSUPPORTED,
         'the game profile declares no safe probe target; unverified input is not representable in ProbeOutcome',
       );
@@ -266,14 +364,14 @@ export class DeviceRuntimeProbe implements RuntimeProbe {
 
     const inputMode = result.inputMode;
     if (inputMode === 'unverified') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_PROBE_FAILED,
         'probe reported verified with an unverified input mode',
       );
     }
     const before = result.before;
     if (before === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_PROBE_FAILED,
         'probe reported verified without a before frame',
       );
@@ -293,7 +391,7 @@ export class DeviceRuntimeProbe implements RuntimeProbe {
           result: {
             inputMode,
             keyMode: result.keyMode,
-            captureMode: result.captureMode,
+            captureMode: windowsCaptureModeSchema.parse(result.captureMode),
             anchoredTouch: result.anchoredTouch,
             decidedAt: result.decidedAt,
             attempts: result.attempts,
@@ -334,18 +432,18 @@ export class DeviceRuntimeProbe implements RuntimeProbe {
     const elevated =
       INTEGRITY_RANK[environment.hostIntegrity] < INTEGRITY_RANK[environment.gameIntegrity];
     if (result.status === 'unverified') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.ENVIRONMENT_UNSUPPORTED,
         `probe returned unverified (${summary})`,
       );
     }
     if (result.status === 'no_accepted_mode') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.ENVIRONMENT_UNSUPPORTED,
         `no input mode was accepted by the game (${summary})`,
         { detail: elevated ? 'input_requires_elevation' : 'input_not_accepted' },
       );
     }
-    throw new LingyiError(ERROR.DEVICE_PROBE_FAILED, `probe failed (${summary})`);
+    throw new CapyAgentError(ERROR.DEVICE_PROBE_FAILED, `probe failed (${summary})`);
   }
 }

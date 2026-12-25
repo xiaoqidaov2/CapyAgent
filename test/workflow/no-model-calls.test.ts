@@ -327,17 +327,18 @@ test('a replay dangerous step still goes through authorization and is refused wi
 
 test('a replay step still obeys the RunContext window lease (T11)', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'capyagent-replay-lease-'));
-  t.after(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
   const leases = new WindowLeaseManager({
     dbPath: join(dir, 'leases.sqlite'),
     clock: () => Date.UTC(2026, 0, 1),
     autoRenew: false,
     isProcessAlive: () => true,
   });
-  t.after(() => {
+  // Close the SQLite lease table before removing its directory: on Windows
+  // unlinking an open leases.sqlite fails with EBUSY, and after-hooks run
+  // in registration order, so cleanup must be a single ordered hook.
+  t.after(async () => {
     leases.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const harness = makeHarness({
     assertionsPass: (assertions) =>

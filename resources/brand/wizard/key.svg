@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240" role="img" aria-labelledby="wizard-key-title wizard-key-desc">
+  <title id="wizard-key-title">首次使用向导：填入 Key</title>
+  <desc id="wizard-key-desc">第 1 步的钥匙图标与说明文字，提示填入模型服务的 Key。</desc>
+  <rect width="320" height="240" fill="#FFFFFF"/>
+  <rect x="16" y="16" width="288" height="208" rx="16" fill="#FFFFFF" stroke="#171717" stroke-width="3"/>
+  <circle cx="86" cy="94" r="46" fill="#F1C99C" stroke="#171717" stroke-width="3"/>
+  <circle cx="70" cy="94" r="16" fill="#FFFFFF" stroke="#171717" stroke-width="3"/>
+  <circle cx="70" cy="94" r="5" fill="#B87949"/>
+  <path d="M86 94 H128 V108 H116 V118 H102 V106 H86 Z" fill="#B87949" stroke="#171717" stroke-width="3" stroke-linejoin="round"/>
+  <circle cx="222" cy="78" r="22" fill="#B87949" stroke="#171717" stroke-width="3"/>
+  <text x="222" y="86" text-anchor="middle" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="22" font-weight="700" fill="#FFFFFF">1</text>
+  <text x="48" y="168" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#171717">第 1 步 · 填入 Key</text>
+  <text x="48" y="198" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#171717">Key 只保存在系统凭据库</text>
+</svg>

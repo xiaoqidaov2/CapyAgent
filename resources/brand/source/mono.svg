@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="160" viewBox="0 0 640 160" role="img" aria-labelledby="mono-title mono-desc">
+  <title id="mono-title">CapyAgent 单色字标</title>
+  <desc id="mono-desc">白底深墨单色版本的水豚徽章与 CapyAgent 字标，用于单色印刷、反白和低色彩场景；不包含暖棕色。</desc>
+
+  <rect width="640" height="160" fill="#FFFFFF"/>
+
+  <g id="mono-badge">
+    <rect x="24" y="32" width="96" height="96" rx="22" fill="#FFFFFF" stroke="#171717" stroke-width="7"/>
+    <path d="M52 62 C 46 48, 58 40, 68 46 C 74 50, 74 58, 70 66 Z" fill="#171717"/>
+    <path d="M50 86 C 46 66, 56 52, 74 50 C 90 48, 104 58, 108 74 C 112 90, 104 104, 90 108 C 74 112, 58 104, 50 86 Z" fill="#171717"/>
+    <path d="M88 74 C 98 70, 108 76, 110 86 C 112 96, 106 104, 98 106 C 90 108, 82 102, 82 94 C 82 86, 84 78, 88 74 Z" fill="#FFFFFF"/>
+    <circle cx="88" cy="72" r="4.5" fill="#FFFFFF" stroke="#171717" stroke-width="2.5"/>
+    <circle cx="90" cy="71" r="2" fill="#171717"/>
+    <ellipse cx="108" cy="84" rx="4" ry="3" fill="#171717"/>
+    <path d="M98 98 C 101 101, 105 101, 108 98" fill="none" stroke="#171717" stroke-width="2.6" stroke-linecap="round"/>
+  </g>
+
+  <g id="mono-wordmark" transform="translate(148 48) scale(1.1)" fill="none" stroke="#171717" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path transform="translate(0 0)" d="M36 12 C28 2 8 4 8 30 C8 56 28 58 36 48"/>
+    <path transform="translate(44 0)" d="M6 54 L22 6 L38 54 M14 36 H30"/>
+    <path transform="translate(90 0)" d="M8 54 V6 H24 C40 6 40 30 24 30 H8"/>
+    <path transform="translate(134 0)" d="M6 6 L22 30 L38 6 M22 30 V54"/>
+    <path transform="translate(178 0)" d="M6 54 L22 6 L38 54 M14 36 H30"/>
+    <path transform="translate(224 0)" d="M36 16 C30 4 8 6 8 30 C8 54 30 56 36 46 V32 H24"/>
+    <path transform="translate(268 0)" d="M36 6 H8 V54 H36 M8 30 H30"/>
+    <path transform="translate(312 0)" d="M8 54 V6 L38 54 V6"/>
+    <path transform="translate(356 0)" d="M6 6 H40 M23 6 V54"/>
+  </g>
+
+  <rect x="148" y="136" width="164" height="6" rx="3" fill="#171717"/>
+</svg>

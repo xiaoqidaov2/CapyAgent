@@ -1,39 +1,45 @@
-﻿# G4 安装/卸载走查（Windows，本机，非虚拟机）
+﻿# CapyAgent 0.2.0 独立安装/冒烟/卸载走查（Windows 10/11 x64，非虚拟机）
 #
-# 做四件事并写证据 JSON：
-#   1. 静默安装 NSIS 安装包（/S），确认默认目录、快捷方式、卸载注册项；
-#   2. 从安装目录运行 `灵弈.exe --smoke`，读回 Maa 版本；
-#   3. 静默卸载（/S），确认程序文件、快捷方式、注册项被清理；
-#   4. 列出残留（含用户数据目录）并给出结论。
+# 做五件事并写证据 JSON：
+#   1. 定位唯一候选安装包 dist-gui/CapyAgent-0.2.0-setup.exe（禁用“最新 exe”）；
+#   2. 核对签名与发布者、signtool verify /pa /all /v、SHA-256；
+#   3. 静默安装（/S），确认默认目录、快捷方式、卸载注册项、合规文件；
+#   4. 安装目录运行 `CapyAgent.exe --smoke`，核对分项结果；核对已安装 exe 与卸载程序签名；
+#   5. 静默卸载（/S），确认程序文件、快捷方式、注册项、用户数据保留策略。
 #
 # 用法：
-#   powershell -ExecutionPolicy Bypass -File scripts/accept/install-walkthrough.ps1
-#   powershell ... -Installer dist-gui/lingyi-0.1.0-setup.exe -InstallDir "C:\...\灵弈"
-#
+#   powershell -ExecutionPolicy Bypass -File scripts/accept/install-walkthrough.ps1 `
+#     -Installer .\dist-gui\CapyAgent-0.2.0-setup.exe -InstallDir "$env:RUNNER_TEMP\capyagent-install" `
+#     -OutFile artifacts/accept/g4/install-walkthrough.json
 # 退出码：0 全部通过；1 有检查失败；2 参数/环境错误。
 
 param(
   [string]$Installer = "",
   [string]$InstallDir = "",
-  [string]$OutFile = ""
+  [string]$OutFile = "",
+  [string]$ExpectedSha = "",
+  [string]$ExpectedPublisher = ""
 )
 
 $ErrorActionPreference = "Stop"
+if (Test-Path variable:PSNativeCommandUseErrorActionPreference) {
+  $PSNativeCommandUseErrorActionPreference = $true
+}
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 if ($OutFile -eq "") { $OutFile = Join-Path $repo "artifacts\accept\g4\install-walkthrough.json" }
-if ($Installer -eq "") {
-  $Installer = Get-ChildItem (Join-Path $repo "dist-gui") -Filter "*setup*.exe" |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
-}
-if ($Installer -eq "" -or -not (Test-Path $Installer)) {
-  Write-Error "installer not found; run npm run package first"
+if ($Installer -eq "") { $Installer = Join-Path $repo "dist-gui\CapyAgent-0.2.0-setup.exe" }
+if (-not (Test-Path -LiteralPath $Installer -PathType Leaf)) {
+  Write-Error "expected exact candidate installer not found: $Installer (run npm run package; do not select the newest exe)"
   exit 2
 }
-$Installer = (Resolve-Path $Installer).Path
-# 显式 -InstallDir 时通过 NSIS /D= 装到该目录（CI 用 runner 临时目录）；
-# 未指定时沿用 electron-builder 的默认按用户安装目录。
+$Installer = (Resolve-Path -LiteralPath $Installer).Path
+$expectedName = "CapyAgent-0.2.0-setup.exe"
+if ((Split-Path $Installer -Leaf) -ne $expectedName) {
+  Write-Error "installer must be the exact 0.2.0 candidate ($expectedName), got $(Split-Path $Installer -Leaf)"
+  exit 2
+}
 $InstallDirExplicit = $PSBoundParameters.ContainsKey("InstallDir")
-if ($InstallDir -eq "") { $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\lingyi" }
+if ($InstallDir -eq "") { $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\CapyAgent" }
 $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 
 $checks = New-Object System.Collections.ArrayList
@@ -43,15 +49,51 @@ function Add-Check([string]$name, [bool]$ok, [string]$detail) {
   Write-Host $line
 }
 
+function Get-Sha256([string]$file) {
+  return (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Test-SignedFile([string]$file, [string]$label, [string]$expectedSubject = "") {
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+    Add-Check "$label.exists" $false "$file missing"
+    return $null
+  }
+  $sig = Get-AuthenticodeSignature -LiteralPath $file
+  $status = [string]$sig.Status
+  $subject = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { "" }
+  $timestamped = ($sig.TimeStamperCertificate -ne $null)
+  Add-Check "$label.signature-valid" ($status -eq "Valid") "status=$status file=$file"
+  Add-Check "$label.signature-subject" ($subject.Length -gt 0) "subject=$subject"
+  if ($expectedSubject -ne "") {
+    Add-Check "$label.signature-publisher-match" ($subject -eq $expectedSubject) "expected=$expectedSubject actual=$subject"
+  }
+  Add-Check "$label.signature-timestamped" $timestamped "timestamped=$timestamped"
+  $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue
+  if ($null -eq $signtool) {
+    Add-Check "$label.signtool-verify" $false "signtool.exe not available on runner"
+  } else {
+    $out = & $signtool.Source verify /pa /all /v $file 2>&1
+    Add-Check "$label.signtool-verify" ($LASTEXITCODE -eq 0) ("signtool exit $LASTEXITCODE")
+  }
+  return [ordered]@{
+    file = $file
+    sha256 = (Get-Sha256 $file)
+    status = $status
+    subject = $subject
+    thumbprint = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Thumbprint } else { "" }
+    timestamped = $timestamped
+  }
+}
+
 function Get-ShortcutPaths {
   $paths = @()
   $desktop = [Environment]::GetFolderPath("Desktop")
-  if ($desktop) { $paths += (Join-Path $desktop "灵弈.lnk") }
+  if ($desktop) { $paths += (Join-Path $desktop "CapyAgent.lnk") }
   $publicDesktop = Join-Path $env:PUBLIC "Desktop"
-  $paths += (Join-Path $publicDesktop "灵弈.lnk")
+  $paths += (Join-Path $publicDesktop "CapyAgent.lnk")
   $startMenu = [Environment]::GetFolderPath("StartMenu")
-  if ($startMenu) { $paths += (Join-Path $startMenu "Programs\灵弈.lnk") }
-  $paths += (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\灵弈.lnk")
+  if ($startMenu) { $paths += (Join-Path $startMenu "Programs\CapyAgent.lnk") }
+  $paths += (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\CapyAgent.lnk")
   return $paths | Select-Object -Unique
 }
 
@@ -66,7 +108,7 @@ function Get-UninstallKeys {
     if (-not (Test-Path $root)) { continue }
     foreach ($key in Get-ChildItem $root -ErrorAction SilentlyContinue) {
       $props = Get-ItemProperty $key.PSPath -ErrorAction SilentlyContinue
-      if ($props.DisplayName -eq "灵弈" -or $key.PSChildName -eq "com.lingyi.gui") {
+      if ($props.DisplayName -eq "CapyAgent" -or $key.PSChildName -eq "com.capyagent.gui") {
         $found += [ordered]@{ path = $key.Name; displayName = $props.DisplayName; uninstallString = $props.UninstallString }
       }
     }
@@ -84,6 +126,7 @@ function Wait-Until([scriptblock]$condition, [int]$timeoutSeconds = 60) {
 }
 
 New-Item -ItemType Directory -Force -Path (Split-Path $OutFile) | Out-Null
+$installerHash = Get-Sha256 $Installer
 $evidence = [ordered]@{
   schemaVersion = 1
   performedAt = (Get-Date).ToUniversalTime().ToString("o")
@@ -96,10 +139,17 @@ $evidence = [ordered]@{
   installer = [ordered]@{
     path = $Installer
     bytes = (Get-Item $Installer).Length
-    sha256 = (Get-FileHash $Installer -Algorithm SHA256).Hash.ToLowerInvariant()
+    sha256 = $installerHash
   }
   installDir = $InstallDir
   checks = $checks
+  signatures = [ordered]@{}
+}
+
+if ($ExpectedSha -ne "") {
+  Add-Check "installer.sha256-match" ($installerHash -eq $ExpectedSha.ToLowerInvariant()) "expected=$ExpectedSha actual=$installerHash"
+} else {
+  Add-Check "installer.sha256-pinned" $false "pass -ExpectedSha from the approved release manifest"
 }
 
 # --- 安装前快照 -------------------------------------------------------------
@@ -107,22 +157,22 @@ $shortcutPaths = Get-ShortcutPaths
 $beforeShortcuts = @($shortcutPaths | Where-Object { Test-Path $_ })
 $beforeKeys = @(Get-UninstallKeys)
 $installExistedBefore = Test-Path $InstallDir
-if ($installExistedBefore) {
-  Add-Check "pre.clean-install-dir" $false "install dir already exists: $InstallDir"
-} else {
-  Add-Check "pre.clean-install-dir" $true "install dir absent before install"
-}
+Add-Check "pre.clean-install-dir" (-not $installExistedBefore) $(if ($installExistedBefore) { "install dir already exists: $InstallDir" } else { "install dir absent before install" })
+Add-Check "pre.no-existing-install" ($beforeKeys.Count -eq 0) $(if ($beforeKeys.Count -eq 0) { "no prior CapyAgent uninstall entry" } else { "existing entries: $($beforeKeys.Count)" })
+
+# --- 候选安装包签名 ---------------------------------------------------------
+$installerSig = Test-SignedFile $Installer "installer" $ExpectedPublisher
+$evidence.signatures.installer = $installerSig
+$publisher = if ($installerSig -and $installerSig.subject) { $installerSig.subject } else { $ExpectedPublisher }
 
 # --- 静默安装 ---------------------------------------------------------------
 $installArgs = @("/S")
 if ($InstallDirExplicit) { $installArgs += "/D=$InstallDir" }
 $installProc = Start-Process -FilePath $Installer -ArgumentList $installArgs -Wait -PassThru
 Add-Check "install.exit-code" ($installProc.ExitCode -eq 0) "installer /S $(if ($InstallDirExplicit) { "/D=$InstallDir " })exit $($installProc.ExitCode)"
-$installed = Wait-Until { Test-Path (Join-Path $InstallDir "灵弈.exe") } 90
+$installed = Wait-Until { Test-Path (Join-Path $InstallDir "CapyAgent.exe") } 90
 if (-not $installed) {
-  # 默认目录由 electron-builder 的 APP_FILENAME 决定（package.json name），
-  # 与 productName 不同；这里按实际安装结果纠正并记录。
-  $found = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs") -Recurse -Depth 2 -Filter "灵弈.exe" -ErrorAction SilentlyContinue |
+  $found = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs") -Recurse -Depth 2 -Filter "CapyAgent.exe" -ErrorAction SilentlyContinue |
     Select-Object -First 1
   if ($found) {
     $InstallDir = Split-Path $found.FullName -Parent
@@ -131,8 +181,13 @@ if (-not $installed) {
   }
 }
 $evidence.installDir = $InstallDir
-Add-Check "install.exe-present" $installed (Join-Path $InstallDir "灵弈.exe")
-Add-Check "install.compliance-files" (Test-Path (Join-Path $InstallDir "LGPL-COMPLIANCE.json")) "LGPL-COMPLIANCE.json in install root"
+Add-Check "install.exe-present" $installed (Join-Path $InstallDir "CapyAgent.exe")
+$requiredCompliance = @(
+  "LICENSE", "NOTICE", "LICENSES", "THIRD_PARTY_NOTICES.md", "SBOM.json",
+  "BUILD-INFO.json", "LGPL-COMPLIANCE.json", "LGPL-COMPLIANCE.md", "replacement-verification.json"
+)
+$missingCompliance = @($requiredCompliance | Where-Object { -not (Test-Path (Join-Path $InstallDir $_)) })
+Add-Check "install.compliance-files" ($missingCompliance.Count -eq 0) $(if ($missingCompliance.Count -eq 0) { "$($requiredCompliance.Count) compliance files present" } else { "missing: $($missingCompliance -join ', ')" })
 
 $afterShortcuts = @($shortcutPaths | Where-Object { Test-Path $_ })
 $desktopShortcut = @($afterShortcuts | Where-Object { $_ -match "Desktop" })
@@ -141,18 +196,32 @@ Add-Check "install.desktop-shortcut" ($desktopShortcut.Count -ge 1) ($desktopSho
 Add-Check "install.start-menu-shortcut" ($startShortcut.Count -ge 1) ($startShortcut -join "; ")
 
 $afterKeys = @(Get-UninstallKeys)
-Add-Check "install.uninstall-registry" ($afterKeys.Count -ge 1) (($afterKeys | ForEach-Object { $_.path }) -join "; ")
+Add-Check "install.uninstall-registry" ($afterKeys.Count -eq 1) "entries=$($afterKeys.Count)"
+
+# --- 已安装文件签名 ---------------------------------------------------------
+$installedExe = Join-Path $InstallDir "CapyAgent.exe"
+$evidence.signatures.app = Test-SignedFile $installedExe "installed-app" $publisher
+$uninstaller = Get-ChildItem $InstallDir -Filter "Uninstall*.exe" -ErrorAction SilentlyContinue |
+  Select-Object -First 1 -ExpandProperty FullName
+if (-not $uninstaller) {
+  Add-Check "installed.uninstaller-present" $false "no Uninstall*.exe in $InstallDir"
+} else {
+  Add-Check "installed.uninstaller-present" $true $uninstaller
+  if ($publisher -ne "") {
+    $evidence.signatures.uninstaller = Test-SignedFile $uninstaller "uninstaller" $publisher
+  }
+}
 
 # --- 安装目录冒烟 -----------------------------------------------------------
-$smokeOut = Join-Path $env:TEMP ("lingyi-smoke-" + [guid]::NewGuid().ToString("N") + ".json")
-$env:LINGYI_SMOKE_OUT = $smokeOut
+$smokeOut = Join-Path $env:TEMP ("capyagent-smoke-" + [guid]::NewGuid().ToString("N") + ".json")
+$env:CAPYAGENT_SMOKE_OUT = $smokeOut
 $smokeProc = $null
 $smoke = $null
 $maa = $null
 $smokeError = $null
 try {
   if ($installed) {
-    $smokeProc = Start-Process -FilePath (Join-Path $InstallDir "灵弈.exe") -ArgumentList "--smoke" -Wait -PassThru
+    $smokeProc = Start-Process -FilePath (Join-Path $InstallDir "CapyAgent.exe") -ArgumentList "--smoke" -Wait -PassThru
     if (Test-Path $smokeOut) { $smoke = Get-Content $smokeOut -Raw | ConvertFrom-Json }
     if ($smoke -and $smoke.maaFrameworkVersion) {
       $maa = "$($smoke.maaFrameworkVersion.major).$($smoke.maaFrameworkVersion.minor).$($smoke.maaFrameworkVersion.patch)"
@@ -162,18 +231,19 @@ try {
   $smokeError = $_.Exception.Message
 }
 $smokeExit = if ($null -ne $smokeProc) { $smokeProc.ExitCode } else { $null }
-Add-Check "installed.smoke-exit" ($null -ne $smokeExit -and $smokeExit -eq 0) "$(if ($smokeError) { $smokeError } else { "灵弈.exe --smoke exit $smokeExit" })"
+Add-Check "installed.smoke-exit" ($null -ne $smokeExit -and $smokeExit -eq 0) "$(if ($smokeError) { $smokeError } else { "CapyAgent.exe --smoke exit $smokeExit" })"
 Add-Check "installed.smoke-maa" ($maa -eq "5.14.2") "Maa $maa"
 Add-Check "installed.smoke-ok" ($smoke -and $smoke.ok -eq $true) "smoke.ok=$($smoke.ok)"
+foreach ($field in @("piRuntimeLoaded", "maaInitialized", "ocrRecognized", "templateMatched", "hookLifecycle", "uiOpened")) {
+  Add-Check "installed.smoke-$field" ($smoke -and $smoke.$field -eq $true) "$field=$($smoke.$field)"
+}
 
 # --- 静默卸载 ---------------------------------------------------------------
-$uninstaller = Get-ChildItem $InstallDir -Filter "Uninstall*.exe" -ErrorAction SilentlyContinue |
-  Select-Object -First 1 -ExpandProperty FullName
-if (-not $uninstaller) {
-  Add-Check "uninstall.present" $false "no Uninstall*.exe in $InstallDir"
-} else {
+if ($uninstaller) {
   $uninstallProc = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
   Add-Check "uninstall.exit-code" ($uninstallProc.ExitCode -eq 0) "uninstaller /S exit $($uninstallProc.ExitCode)"
+} else {
+  Add-Check "uninstall.exit-code" $false "no uninstaller to run"
 }
 
 $dirGone = Wait-Until { -not (Test-Path $InstallDir) } 90
@@ -185,22 +255,15 @@ if (Test-Path $InstallDir) {
 Add-Check "uninstall.program-files" $dirGone $(if ($dirGone) { "install dir removed" } else { "leftovers: " + ($leftovers -join ", ") })
 
 $leftShortcuts = @($shortcutPaths | Where-Object { Test-Path $_ })
-Add-Check "uninstall.shortcuts" ($leftShortcuts.Count -eq 0) $(if ($leftShortcuts.Count -eq 0) { "no 灵弈 shortcuts" } else { $leftShortcuts -join "; " })
+Add-Check "uninstall.shortcuts" ($leftShortcuts.Count -eq 0) $(if ($leftShortcuts.Count -eq 0) { "no CapyAgent shortcuts" } else { $leftShortcuts -join "; " })
 $leftKeys = @(Get-UninstallKeys)
 Add-Check "uninstall.registry" ($leftKeys.Count -eq 0) $(if ($leftKeys.Count -eq 0) { "no uninstall entry" } else { ($leftKeys | ForEach-Object { $_.path }) -join "; " })
 
-$userData = @(
-  (Join-Path $env:APPDATA "灵弈"),
-  (Join-Path $env:APPDATA "lingyi"),
-  (Join-Path $env:LOCALAPPDATA "灵弈"),
-  (Join-Path $env:LOCALAPPDATA "lingyi")
-) | Where-Object { Test-Path $_ }
-# 卸载器异步清理用户数据；最多等 60 秒再取最终状态，避免记录与机器实际不一致。
 $userDataPaths = @(
-  (Join-Path $env:APPDATA "灵弈"),
-  (Join-Path $env:APPDATA "lingyi"),
-  (Join-Path $env:LOCALAPPDATA "灵弈"),
-  (Join-Path $env:LOCALAPPDATA "lingyi")
+  (Join-Path $env:APPDATA "CapyAgent"),
+  (Join-Path $env:APPDATA "capyagent"),
+  (Join-Path $env:LOCALAPPDATA "CapyAgent"),
+  (Join-Path $env:LOCALAPPDATA "capyagent")
 )
 $userDataGone = Wait-Until { -not (@($userDataPaths | Where-Object { Test-Path $_ }).Count -gt 0) } 60
 $userDataFinal = @($userDataPaths | Where-Object { Test-Path $_ })
@@ -210,19 +273,19 @@ $evidence.after = [ordered]@{
   shortcuts = $afterShortcuts
   uninstallKeys = $afterKeys
   smoke = $smoke
-  smokeExitCode = $smokeProc.ExitCode
+  smokeExitCode = $smokeExit
   maa = $maa
 }
 $evidence.uninstall = [ordered]@{
   leftovers = $leftovers
   shortcutsLeft = $leftShortcuts
   registryLeft = $leftKeys
-  userDataAtCheck = $userData
+  userDataAtCheck = $userDataPaths
   userDataRetained = $userDataFinal
 }
 $failed = @($checks | Where-Object { $_.status -eq "FAIL" })
 $evidence.verdict = if ($failed.Count -eq 0) { "pass" } else { "fail" }
-$evidence | ConvertTo-Json -Depth 8 | Set-Content -Path $OutFile -Encoding UTF8
+$evidence | ConvertTo-Json -Depth 12 | Set-Content -Path $OutFile -Encoding UTF8
 Write-Host ""
 Write-Host ("install-walkthrough: {0} ({1} checks, {2} failed) -> {3}" -f $evidence.verdict, $checks.Count, $failed.Count, $OutFile)
 exit $(if ($failed.Count -eq 0) { 0 } else { 1 })

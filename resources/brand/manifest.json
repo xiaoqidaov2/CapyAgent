@@ -1,0 +1,301 @@
+{
+  "schemaVersion": 1,
+  "assets": [
+    {
+      "id": "master",
+      "source": "resources/brand/source/master.svg",
+      "variant": "master",
+      "sizes": [
+        128,
+        256,
+        512,
+        1024
+      ],
+      "sha256": "4fb07843e7bb6bc70f461b063efa76f1597c695f0337f1f3bbbf6414de74bdb5",
+      "license": "Apache-2.0",
+      "outputs": [
+        "build/icon-128.png",
+        "build/icon-256.png",
+        "build/icon-512.png",
+        "build/icon-1024.png",
+        "build/icon.png",
+        "resources/brand/palette.json",
+        "resources/brand/kit/palette.json",
+        "resources/brand/kit/usage.md",
+        "resources/brand/kit/brand-kit.zip"
+      ]
+    },
+    {
+      "id": "mark",
+      "source": "resources/brand/source/mark.svg",
+      "variant": "mark-small",
+      "sizes": [
+        16,
+        24,
+        32,
+        48,
+        64,
+        256
+      ],
+      "sha256": "1d2c1a3adf8b41472178f32e9289de9e4e2058f96498c42040c373f4a30b4700",
+      "license": "Apache-2.0",
+      "outputs": [
+        "build/icon-16.png",
+        "build/icon-24.png",
+        "build/icon-32.png",
+        "build/icon-48.png",
+        "build/icon-64.png",
+        "build/icon.ico",
+        "resources/brand/logo.png",
+        "src/renderer/assets/capy-logo.png",
+        "src/renderer/brand-logo.ts"
+      ]
+    },
+    {
+      "id": "wordmark",
+      "source": "resources/brand/source/wordmark.svg",
+      "variant": "wordmark",
+      "sizes": [
+        640,
+        160
+      ],
+      "sha256": "1e908a7f872f813f311fe42403f3ba6bf70ab3746878d73fc777b3e1fd307ade",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "mono",
+      "source": "resources/brand/source/mono.svg",
+      "variant": "monochrome",
+      "sizes": [
+        640,
+        160
+      ],
+      "sha256": "ae7a85b8a8443d1b01e0e4469d12375dfad05f992fc84bd3341d0edda186a838",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "empty-assets",
+      "source": "resources/brand/empty/assets.svg",
+      "variant": "empty-state",
+      "sizes": [
+        320,
+        240
+      ],
+      "sha256": "0f081909140683ac2decaaa7a8f25f86bef2cbe062b1b75318fd27caad67673d",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "empty-evidence",
+      "source": "resources/brand/empty/evidence.svg",
+      "variant": "empty-state",
+      "sizes": [
+        320,
+        240
+      ],
+      "sha256": "a787af77b66a2fd42ac5961ab91b24c7c1d06291600df5451b232453f2e64a2c",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "empty-logs",
+      "source": "resources/brand/empty/logs.svg",
+      "variant": "empty-state",
+      "sizes": [
+        320,
+        240
+      ],
+      "sha256": "8a5446ccb446fd616aa9c7c4ce3ca039a2934715e1445ef52211b6a60c939f1f",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "empty-schedule",
+      "source": "resources/brand/empty/schedule.svg",
+      "variant": "empty-state",
+      "sizes": [
+        320,
+        240
+      ],
+      "sha256": "02dc13093d4dc5f01051652e1b0f5bcc990b7ab188fee91be11ebe0d91c41627",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "empty-sessions",
+      "source": "resources/brand/empty/sessions.svg",
+      "variant": "empty-state",
+      "sizes": [
+        320,
+        240
+      ],
+      "sha256": "455453dfcf7262f488760e8077c9db77359a69e7fdedf8426288ae203171e1c0",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "empty-work",
+      "source": "resources/brand/empty/work.svg",
+      "variant": "empty-state",
+      "sizes": [
+        320,
+        240
+      ],
+      "sha256": "318c23bdfdfea94b30ba3f6fcdacbf775d837f47e5ae1bf20c125a58a556711c",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "wizard-confirm",
+      "source": "resources/brand/wizard/confirm.svg",
+      "variant": "wizard",
+      "sizes": [
+        320,
+        240
+      ],
+      "sha256": "7dc2e4e3166f7118d44c3333d79beefbf5a3a1efbf777454a9537fae3906f294",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "wizard-discover",
+      "source": "resources/brand/wizard/discover.svg",
+      "variant": "wizard",
+      "sizes": [
+        320,
+        240
+      ],
+      "sha256": "df441723a6c47e16891656bf7508a080cbe1ac7f3f31926f27d9e570bb218d9b",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "wizard-key",
+      "source": "resources/brand/wizard/key.svg",
+      "variant": "wizard",
+      "sizes": [
+        320,
+        240
+      ],
+      "sha256": "002fd5f72720375733fcf8ffcc582cac649597736141f7145c7d7ebfd7d1f741",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "status-blocked",
+      "source": "resources/brand/status/blocked.svg",
+      "variant": "status",
+      "sizes": [
+        160,
+        120
+      ],
+      "sha256": "c45bb62fcbe707bd75c1e7503bbc9cd13d13129775de0fc6138ff34643c94b2c",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "status-done",
+      "source": "resources/brand/status/done.svg",
+      "variant": "status",
+      "sizes": [
+        160,
+        120
+      ],
+      "sha256": "8ca3291284f345804f09b6aa9ba89f809ca0110d4d3a54e4c948604b25a6a959",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "status-failed",
+      "source": "resources/brand/status/failed.svg",
+      "variant": "status",
+      "sizes": [
+        160,
+        120
+      ],
+      "sha256": "a6eaa271999a8257b13bb7313eea7f48f432842334d1bbb0bf689d1ef90ae046",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "status-ready",
+      "source": "resources/brand/status/ready.svg",
+      "variant": "status",
+      "sizes": [
+        160,
+        120
+      ],
+      "sha256": "7aa09bfeccd1a3a149bc93300e2250fcac54a41f2ad3b11d599b1866137924a0",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "status-running",
+      "source": "resources/brand/status/running.svg",
+      "variant": "status",
+      "sizes": [
+        160,
+        120
+      ],
+      "sha256": "8688ea84623b68936cb072452c8ac2042469e5893ecc2a049dc44ebf806171d0",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "status-waiting",
+      "source": "resources/brand/status/waiting.svg",
+      "variant": "status",
+      "sizes": [
+        160,
+        120
+      ],
+      "sha256": "70d620d98da8f66f82989d813c2d7bb14b514d81c0c88b1a7915d6a2e87bc63b",
+      "license": "Apache-2.0",
+      "outputs": []
+    },
+    {
+      "id": "promo-readme",
+      "source": "resources/brand/promo/source/readme.svg",
+      "variant": "promo",
+      "sizes": [
+        1600,
+        600
+      ],
+      "sha256": "e66d071732c87617b9e7d87a8f919a2ea5268bf23bd65b426591a281061f07e6",
+      "license": "Apache-2.0",
+      "outputs": [
+        "resources/brand/promo/readme-1600x600.png"
+      ]
+    },
+    {
+      "id": "promo-social",
+      "source": "resources/brand/promo/source/social.svg",
+      "variant": "promo",
+      "sizes": [
+        1280,
+        640
+      ],
+      "sha256": "73e94986be6e2f50de00d923214e4c83462cdae1a6fa734bdbab3d19c5b49d35",
+      "license": "Apache-2.0",
+      "outputs": [
+        "resources/brand/promo/social-1280x640.png"
+      ]
+    },
+    {
+      "id": "promo-release",
+      "source": "resources/brand/promo/source/release.svg",
+      "variant": "promo",
+      "sizes": [
+        1920,
+        1080
+      ],
+      "sha256": "4bc93d1b324600fb3fd629fb3b95fe1af7081c598b47c201a39a621d2418caa5",
+      "license": "Apache-2.0",
+      "outputs": [
+        "resources/brand/promo/release-1920x1080.png"
+      ]
+    }
+  ]
+}

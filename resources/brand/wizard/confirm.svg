@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240" role="img" aria-labelledby="wizard-confirm-title wizard-confirm-desc">
+  <title id="wizard-confirm-title">首次使用向导：确认范围</title>
+  <desc id="wizard-confirm-desc">第 3 步的盾牌与勾选清单，提示确认意图与授权范围后再开始执行。</desc>
+  <rect width="320" height="240" fill="#FFFFFF"/>
+  <rect x="16" y="16" width="288" height="208" rx="16" fill="#FFFFFF" stroke="#171717" stroke-width="3"/>
+  <path d="M86 44 L132 60 V96 C132 122 112 140 86 150 C60 140 40 122 40 96 V60 Z" fill="#F1C99C" stroke="#171717" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M66 96 L82 112 L112 78" fill="none" stroke="#B87949" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="142" y="66" width="88" height="12" rx="6" fill="#171717"/>
+  <rect x="142" y="90" width="64" height="12" rx="6" fill="#B87949"/>
+  <rect x="142" y="114" width="76" height="12" rx="6" fill="#F1C99C"/>
+  <circle cx="222" cy="78" r="22" fill="#B87949" stroke="#171717" stroke-width="3"/>
+  <text x="222" y="86" text-anchor="middle" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="22" font-weight="700" fill="#FFFFFF">3</text>
+  <text x="48" y="168" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#171717">第 3 步 · 确认范围</text>
+  <text x="48" y="198" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#171717">确认意图与授权范围后再开始</text>
+</svg>

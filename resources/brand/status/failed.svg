@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120" viewBox="0 0 160 120" role="img" aria-labelledby="status-failed-title status-failed-desc">
+  <title id="status-failed-title">状态：失败</title>
+  <desc id="status-failed-desc">叉号与断开的圆环配文字「失败」，表示本次执行未成功。</desc>
+  <rect width="160" height="120" fill="#FFFFFF"/>
+  <rect x="8" y="8" width="144" height="104" rx="16" fill="#FFFFFF" stroke="#171717" stroke-width="3"/>
+  <circle cx="80" cy="46" r="24" fill="#F1C99C" stroke="#171717" stroke-width="3"/>
+  <path d="M68 34 L92 58 M92 34 L68 58" fill="none" stroke="#171717" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="80" cy="46" r="30" fill="none" stroke="#B87949" stroke-width="3" stroke-dasharray="10 12"/>
+  <text x="80" y="98" text-anchor="middle" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="15" font-weight="700" fill="#171717">失败</text>
+</svg>

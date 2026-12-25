@@ -59,13 +59,12 @@ if (typeof args.workflow !== 'string') {
 }
 
 const workflowRaw = JSON.parse(readFileSync(path.resolve(args.workflow), 'utf8'));
-const [{ workflowSchema }, { runWorkflowReplay, DEFAULT_RERUN_BUDGET }, , compileMod] =
-  await Promise.all([
-    load('contracts/workflow.js'),
-    load('core/workflow/runner.js'),
-    load('core/workflow/replay.js'),
-    load('core/compiler/canonical.js'),
-  ]);
+const [{ workflowSchema }, { runWorkflowReplay }, , compileMod] = await Promise.all([
+  load('contracts/workflow.js'),
+  load('core/workflow/runner.js'),
+  load('core/workflow/replay.js'),
+  load('core/compiler/canonical.js'),
+]);
 
 const parsed = workflowSchema.safeParse(workflowRaw);
 if (!parsed.success) {
@@ -91,9 +90,7 @@ console.log(`[rerun] executableHash ${workflowRef.contentHash}`);
 
 if (args['dry-run'] === true) {
   console.log('[rerun] dry-run: request assembly only, no input sent');
-  console.log(
-    `[rerun] PASS dry-run (steps ${workflow.steps.length}, budget ${JSON.stringify(DEFAULT_RERUN_BUDGET)})`,
-  );
+  console.log(`[rerun] PASS dry-run (steps ${workflow.steps.length})`);
   process.exit(0);
 }
 

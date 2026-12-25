@@ -35,18 +35,36 @@ function encode(text) {
 }
 
 function failingEntries(text) {
+  const entries = [];
+  const lines = text.split('\n');
+  // TAP reporter (what CI gets: stdout is a pipe, not a TTY):
+  //   not ok 1448 - test name
+  //     ---
+  //     error: "EBUSY: ..."
+  for (let i = 0; i < lines.length; i += 1) {
+    const tap = lines[i].match(/^not ok \d+ - (.+)$/);
+    if (!tap) continue;
+    let detail = '';
+    for (let j = i + 1; j < Math.min(i + 16, lines.length); j += 1) {
+      const err = lines[j].match(/^\s*error:\s*"?(.+?)"?\s*$/);
+      if (err) { detail = err[1].slice(0, 200); break; }
+      if (/^(ok|not ok) \d+ - /.test(lines[j])) break;
+    }
+    entries.push(detail ? `${tap[1].trim()} :: ${detail}` : tap[1].trim());
+  }
+  if (entries.length > 0) return entries;
+  // Spec reporter (local TTY): failing tests section with ✖ lines.
   const index = text.lastIndexOf('failing tests');
   const section = index >= 0 ? text.slice(index) : text;
-  const entries = [];
-  const lines = section.split('\n');
-  for (let i = 0; i < lines.length; i += 1) {
-    const match = lines[i].match(/^✖ (.+?)(?: \(\d[\d.]*ms\))?$/);
+  const sectionLines = section.split('\n');
+  for (let i = 0; i < sectionLines.length; i += 1) {
+    const match = sectionLines[i].match(/^✖ (.+?)(?: \(\d[\d.]*ms\))?$/);
     if (!match) continue;
     const name = match[1].trim();
     if (name === 'failing tests:') continue;
     let detail = '';
-    for (let j = i + 1; j < Math.min(i + 4, lines.length); j += 1) {
-      const candidate = lines[j].trim();
+    for (let j = i + 1; j < Math.min(i + 4, sectionLines.length); j += 1) {
+      const candidate = sectionLines[j].trim();
       if (candidate && !candidate.startsWith('at ')) {
         detail = candidate.slice(0, 160);
         break;

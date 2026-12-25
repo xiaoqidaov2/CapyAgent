@@ -1,3 +1,4 @@
+import type { EffectDecision, RulePreview } from '../../contracts/effect.js';
 import type {
   AuthorizationCardView,
   CandidateCardView,
@@ -31,8 +32,14 @@ export type GuiActions = {
   /** 进程重启后的运行：显式从 checkpoint 重建（`run:resume.fromCheckpoint=true`）。 */
   rebuildRun(runId: string): void;
   requestInterrupt(runId: string): void;
+  cancelWorker?(runId: string, agentId: string): void;
   publishCandidate(candidateId: string): void;
   requestEditCandidate(candidateId: string): void;
   rejectCandidate(candidateId: string): void;
-  respondAuthorization(authId: string, decision: 'approve_once' | 'deny'): void;
+  /** Resolves only after the main process accepted the auth receipt. */
+  respondAuthorization(
+    authId: string,
+    decision: EffectDecision,
+    rulePreview?: RulePreview,
+  ): Promise<unknown>;
 };

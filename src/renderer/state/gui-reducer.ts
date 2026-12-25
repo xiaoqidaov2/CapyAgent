@@ -1,3 +1,4 @@
+import type { EffectDecision } from '../../contracts/effect.js';
 import type {
   CandidateView,
   CapabilityEvent,
@@ -359,7 +360,7 @@ export function applyAuth(
   state: GuiAppState,
   runId: string,
   authId: string,
-  decision: 'approve_once' | 'deny',
+  decision: EffectDecision,
   recordedAt: string,
 ): GuiAppState {
   const run = state.gui.run.runs[runId];

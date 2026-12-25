@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
-import type { BudgetPolicy } from '../../contracts/run.js';
+import type { WorkerStatus } from '../../contracts/worker.js';
 import { formatClock, formatCost, formatDuration, ratio, shortHash } from '../format.js';
 import { fill, T } from '../i18n/zh-CN.js';
+import type { FactSource } from '../../contracts/ipc.js';
+import { factSourceLabel } from '../state/runtime-config.js';
 import { type RunCardStatus, type RunCardView, SEVEN_PHASES } from '../state/stores.js';
 import { FrameThumb } from './FrameThumb.js';
 import {
@@ -39,6 +41,15 @@ const SIDE_EFFECT_TONE: Readonly<Record<string, Tone>> = {
   dangerous: 'danger',
 };
 
+const WORKER_TONE: Readonly<Record<WorkerStatus, Tone>> = {
+  running: 'accent',
+  completed: 'accent',
+  failed: 'danger',
+  cancelled: 'neutral',
+  timed_out: 'warning',
+  budget_exhausted: 'warning',
+};
+
 function PhaseBar(props: { barIndex: number; status: RunCardStatus }): ReactNode {
   return (
     <ol className="phases" aria-label="七步进度">
@@ -62,49 +73,52 @@ function PhaseBar(props: { barIndex: number; status: RunCardStatus }): ReactNode
   );
 }
 
-function BudgetRow(props: {
-  label: string;
-  used: number;
-  max: number | undefined;
-  value: string;
-  warn: boolean;
-}): ReactNode {
+function ContextGauge(props: { used: number | undefined; capacity: number | undefined }): ReactNode {
+  const percent = props.used === undefined || props.capacity === undefined
+    ? undefined
+    : Math.round(ratio(props.used, props.capacity) * 100);
   return (
-    <div className="budget">
-      <div className="budget-value">
-        <span>{props.label}</span>
-        <span>{props.value}</span>
+    <div className="context-gauge">
+      <div className="kv">
+        <span>{T.context.label}</span>
+        <span>{`${props.used ?? '—'} / ${props.capacity ?? '—'}`}</span>
       </div>
-      <div
-        className="budget-track"
-        role="progressbar"
-        aria-label={props.label}
-        aria-valuenow={Math.round(ratio(props.used, props.max) * 100)}
-        aria-valuemin={0}
-        aria-valuemax={100}
-      >
-        <div
-          className="budget-fill"
-          data-warn={props.warn}
-          style={{ width: `${Math.round(ratio(props.used, props.max) * 100)}%` }}
-        />
-      </div>
+      {percent === undefined ? null : (
+        <div className="context-track" role="progressbar" aria-label={T.context.label}
+          aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+          <div className="context-fill" data-warn={percent >= 80} style={{ width: `${percent}%` }} />
+        </div>
+      )}
     </div>
   );
 }
 
+/** T09 model/context facts shown next to the estimated decision package. */
+export type RunCardModelContext = {
+  readonly modelId?: string | undefined;
+  readonly contextWindowTokens?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly contextSource?: FactSource | 'conservative' | undefined;
+  readonly outputSource?: FactSource | 'conservative' | undefined;
+  readonly limitNotice?: string | undefined;
+  readonly actualInputTokens?: number | null | undefined;
+  readonly compressionEvents?: number | undefined;
+};
+
 export type RunCardProps = {
   view: RunCardView;
-  budgetPolicy: BudgetPolicy | undefined;
   /** 当前步骤的中文动作摘要（来自 `decision.ready`），缺失时退回动作类型。 */
   stepLabel: string | undefined;
   expanded: boolean;
+  /** Optional T09 model facts; the loop/App wiring supplies them when available. */
+  modelContext?: RunCardModelContext | undefined;
   onToggleEvidence: () => void;
   onStop: () => void;
   onPause: () => void;
   onResume: () => void;
   onRebuild: () => void;
   onInterrupt: () => void;
+  onCancelWorker?: (agentId: string) => void;
 };
 
 /** 恢复卡不可重建的原因；可用时返回 undefined。 */
@@ -146,8 +160,20 @@ export function RunCard(props: RunCardProps): ReactNode {
   const statusText = T.runStatus[view.status];
   const tone = STATUS_TONE[view.status];
   const step = view.currentStep;
-  const budget = view.budget;
-  const policy = props.budgetPolicy;
+  const usage = view.budget;
+  const contextUsage = view.context;
+  const modelContext = props.modelContext;
+  const workers = view.workers ?? [];
+  const contextWindow = contextUsage?.contextWindowTokens ?? modelContext?.contextWindowTokens;
+  const contextTotal = contextUsage?.totalTokens;
+  const contextRemaining =
+    contextTotal !== undefined && contextWindow !== undefined
+      ? Math.max(0, contextWindow - contextTotal)
+      : undefined;
+  const actualInput =
+    modelContext?.actualInputTokens === undefined ? undefined : modelContext.actualInputTokens;
+  const contextSource = modelContext?.contextSource;
+  const compressionEvents = modelContext?.compressionEvents;
 
   return (
     <section
@@ -303,22 +329,90 @@ export function RunCard(props: RunCardProps): ReactNode {
                 </div>
               )}
 
-              <div className="budgets budgets-primary">
-                <BudgetRow
-                  label={T.budget.steps}
-                  used={budget?.stepsUsed ?? 0}
-                  max={policy?.maxSteps}
-                  value={`${budget?.stepsUsed ?? 0} / ${policy?.maxSteps ?? '—'}`}
-                  warn={ratio(budget?.stepsUsed ?? 0, policy?.maxSteps) >= 0.8}
-                />
-                <BudgetRow
-                  label={T.budget.duration}
-                  used={budget?.durationMs ?? 0}
-                  max={policy?.maxDurationMs}
-                  value={`${formatDuration(budget?.durationMs ?? 0)} / ${formatDuration(policy?.maxDurationMs ?? 0)}`}
-                  warn={ratio(budget?.durationMs ?? 0, policy?.maxDurationMs) >= 0.8}
-                />
-              </div>
+              {usage === undefined ? null : (
+                <div className="run-usage" data-run-usage="summary">
+                  <div className="kv"><span>{T.usage.steps}</span><span>{usage.stepsUsed}</span></div>
+                  <div className="kv"><span>{T.usage.duration}</span><span>{formatDuration(usage.durationMs)}</span></div>
+                </div>
+              )}
+
+              {contextUsage === undefined && modelContext === undefined ? null : (
+                <div
+                  data-context-usage="true"
+                  data-context-conservative={modelContext?.limitNotice === undefined ? undefined : 'true'}
+                >
+                  <ContextGauge used={contextTotal} capacity={contextWindow} />
+                  <div className="card-meta">
+                    <Badge
+                      tone={
+                        contextUsage?.degraded
+                          ? 'warning'
+                          : contextUsage?.compressed
+                            ? 'info'
+                            : 'neutral'
+                      }
+                    >
+                      {contextUsage?.degraded
+                        ? T.context.degraded
+                        : contextUsage?.compressed
+                          ? T.context.compressed
+                          : T.context.full}
+                    </Badge>
+                    {contextWindow === undefined ? (
+                      <span data-context-window="unknown">{T.context.contextUnknown}</span>
+                    ) : (
+                      <span data-context-window={contextWindow}>
+                        {fill(T.context.window, { n: contextWindow })}
+                      </span>
+                    )}
+                    {contextTotal === undefined ? null : (
+                      <span data-context-estimate={contextTotal}>
+                        {fill(T.context.estimate, { n: contextTotal })}
+                      </span>
+                    )}
+                    <span data-context-actual={actualInput ?? 'unknown'}>
+                      {actualInput === null || actualInput === undefined
+                        ? T.context.actualUnknown
+                        : fill(T.context.actual, { n: actualInput })}
+                    </span>
+                    {contextRemaining === undefined ? (
+                      <span data-context-remaining="unknown">{T.context.remainingUnknown}</span>
+                    ) : (
+                      <span data-context-remaining={contextRemaining}>
+                        {fill(T.context.remaining, { n: contextRemaining })}
+                      </span>
+                    )}
+                    {modelContext?.maxOutputTokens === undefined ? (
+                      <span data-context-output="unknown">{T.context.outputUnknown}</span>
+                    ) : (
+                      <span data-context-output={modelContext.maxOutputTokens}>
+                        {fill(T.context.maxOutput, { n: modelContext.maxOutputTokens })}
+                      </span>
+                    )}
+                    <span data-context-source={contextSource ?? 'unknown'}>
+                      {fill(T.context.source, {
+                        source: factSourceLabel(
+                          contextSource === 'conservative'
+                            ? 'unknown'
+                            : (contextSource ?? 'unknown'),
+                        ),
+                      })}
+                    </span>
+                    {compressionEvents === undefined || compressionEvents <= 0 ? null : (
+                      <span data-compression-events={compressionEvents}>
+                        {fill(T.context.compressionEvents, { n: compressionEvents })}
+                      </span>
+                    )}
+                    {modelContext?.limitNotice === undefined ? null : (
+                      <span data-context-limit-notice="true">{modelContext.limitNotice}</span>
+                    )}
+                    {modelContext?.limitNotice === undefined &&
+                    contextSource === 'conservative' ? (
+                      <span data-context-limit-notice="true">{T.context.conservativeNotice}</span>
+                    ) : null}
+                  </div>
+                </div>
+              )}
             </div>
 
             {view.lastFrameSha256 === undefined ? null : (
@@ -327,6 +421,58 @@ export function RunCard(props: RunCardProps): ReactNode {
               </div>
             )}
           </div>
+
+          {workers.length === 0 ? null : (
+            <div className="worker-tree" data-worker-tree="true">
+              <div className="card-meta">
+                <span>{T.runCard.workers}</span>
+              </div>
+              <ul>
+                {workers.map((worker) => (
+                  <li
+                    key={worker.agentId}
+                    data-agent-id={worker.agentId}
+                    data-worker-status={worker.status}
+                  >
+                    <div className="card-meta">
+                      <Badge tone={WORKER_TONE[worker.status]}>
+                        {T.workerStatus[worker.status]}
+                      </Badge>
+                      <strong>{T.workerRole[worker.role]}</strong>
+                      <span>{worker.agentId}</span>
+                      {worker.summary === null ? null : <span>{worker.summary}</span>}
+                    </div>
+                    <div className="card-meta">
+                      <span>
+                        {fill(T.runCard.workerUsage, {
+                          steps: worker.cost.stepsUsed,
+                          tokens: worker.cost.tokensUsed,
+                          duration: formatDuration(worker.cost.durationMs),
+                        })}
+                      </span>
+                      <span>{fill(T.runCard.workerCost, {
+                        cost: worker.cost.costUsd === null ? T.usage.unknown : formatCost(worker.cost.costUsd),
+                      })}</span>
+                      {worker.evidenceRefs.length === 0 ? null : (
+                        <span>
+                          {fill(T.runCard.workerEvidence, { n: worker.evidenceRefs.length })}
+                        </span>
+                      )}
+                      {worker.status === 'running' && props.onCancelWorker !== undefined ? (
+                        <Button
+                          variant="quiet"
+                          onClick={() => props.onCancelWorker?.(worker.agentId)}
+                          ariaLabel={T.runCard.cancelWorker}
+                        >
+                          {T.runCard.cancelWorker}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </>
       ) : (
         <div className="recovery">
@@ -410,22 +556,17 @@ export function RunCard(props: RunCardProps): ReactNode {
 
           {view.recovery === undefined ? (
             <>
-              <div className="budgets">
-                <BudgetRow
-                  label={T.budget.tokens}
-                  used={budget?.tokensUsed ?? 0}
-                  max={policy?.maxTokens}
-                  value={`${budget?.tokensUsed ?? 0} / ${policy?.maxTokens ?? '—'}`}
-                  warn={ratio(budget?.tokensUsed ?? 0, policy?.maxTokens) >= 0.8}
-                />
-                <BudgetRow
-                  label={T.budget.cost}
-                  used={budget?.costUsed ?? 0}
-                  max={policy?.maxCost?.amount}
-                  value={`${formatCost(budget?.costUsed ?? null)} / ${formatCost(policy?.maxCost?.amount ?? null)}`}
-                  warn={ratio(budget?.costUsed ?? 0, policy?.maxCost?.amount) >= 0.8}
-                />
-              </div>
+              {usage === undefined ? null : (
+                <div className="run-usage" data-run-usage="details">
+                  <div className="kv"><span>{T.usage.tokens}</span><span>{usage.tokensUsed}</span></div>
+                  <div className="kv"><span>{T.usage.cost}</span><span>{formatCost(usage.costUsed)}</span></div>
+                </div>
+              )}
+              {usage?.costUsed === null ? (
+                <div className="card-meta" data-billing-unknown="true">
+                  {T.context.billingUnknown}
+                </div>
+              ) : null}
 
               {view.mode === 'work' ? (
                 <div>{T.runCard.workNoFrame}</div>

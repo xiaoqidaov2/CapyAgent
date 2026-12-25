@@ -1,8 +1,11 @@
 import { z } from 'zod';
 import type { EvidenceRef, FrameRef, Region, RelPoint, RunMode } from './common.js';
 import { evidenceRefSchema, sideEffectLevelSchema, terminalStateSchema } from './common.js';
+import { inputAxisSchema, mouseButtonSchema, pointerClickCountSchema } from './device.js';
+import type { ExecutionRef } from './execution.js';
 import { hostActionSchema } from './host.js';
-import type { BudgetPolicy, BudgetRemaining, StateLedger, VerifyResult } from './run.js';
+import type { BudgetSnapshot, StateLedger, VerifyResult } from './run.js';
+import { intentSchema, leaseModeSchema } from './run-context.js';
 import type { Assertion, AssertionResult } from './workflow.js';
 import { assertionSchema, targetAnchorSchema } from './workflow.js';
 
@@ -18,6 +21,16 @@ export const TOOL_NAMES = [
   'screenshot',
   'tap',
   'key',
+  'hold',
+  'move',
+  'wheel',
+  'drag',
+  'chord',
+  'acquireWindow',
+  'discoverTargets',
+  'observe',
+  'switchWindow',
+  'releaseWindow',
   'wait',
   'queryState',
   'fetchEvidence',
@@ -37,6 +50,15 @@ export const TOOL_NAMES = [
   'osKey',
   'clipboardRead',
   'clipboardWrite',
+  // 0.2.0：工作区工具、受限子代理与 MCP/插件调用
+  'buildTool',
+  'verifyTool',
+  'runTool',
+  'rollbackTool',
+  'spawnAgent',
+  'joinAgent',
+  'cancelAgent',
+  'invokePlugin',
 ] as const;
 
 export const toolNameSchema = z.enum(TOOL_NAMES);
@@ -105,6 +127,94 @@ export const usageSchema = z.strictObject({
 
 export type Usage = z.infer<typeof usageSchema>;
 
+/* ------------------------------------------------- attempt accounting (T08) */
+
+/** Verified overlap between provider input tokens and cache counters. */
+export const USAGE_INPUT_RELATIONS = ['exclusive', 'inclusive'] as const;
+export const usageInputRelationSchema = z.enum(USAGE_INPUT_RELATIONS);
+export type UsageInputRelation = z.infer<typeof usageInputRelationSchema>;
+
+/** Input estimate and output capacity for one provider send. */
+export const modelAttemptCeilingSchema = z.strictObject({
+  maxInputTokens: z.number().int().nonnegative(),
+  maxOutputTokens: z.number().int().nonnegative(),
+});
+export type ModelAttemptCeiling = z.infer<typeof modelAttemptCeilingSchema>;
+
+export const MODEL_ATTEMPT_STATUSES = [
+  'ok',
+  'parse_failed',
+  'request_failed',
+  'auth_failed',
+  'timeout',
+  'aborted',
+  'capability_unsupported',
+  'unknown',
+] as const;
+export const modelAttemptStatusSchema = z.enum(MODEL_ATTEMPT_STATUSES);
+export type ModelAttemptStatus = z.infer<typeof modelAttemptStatusSchema>;
+
+export const modelAttemptTokenUsageSchema = z.strictObject({
+  inputTokens: z.number().nullable().optional(),
+  outputTokens: z.number().nullable().optional(),
+  cacheReadTokens: z.number().nullable().optional(),
+  cacheWriteTokens: z.number().nullable().optional(),
+  inputRelation: z.string().nullable().optional(),
+});
+export type ModelAttemptTokenUsage = z.infer<typeof modelAttemptTokenUsageSchema>;
+
+export const modelAttemptCostSchema = z.strictObject({
+  amount: z.number().nullable(),
+  currency: z.string().min(1),
+  source: z.string().min(1),
+});
+export type ModelAttemptCost = z.infer<typeof modelAttemptCostSchema>;
+
+export const modelAttemptOutcomeSchema = z.strictObject({
+  purpose: z.string().min(1),
+  modelVersion: z.string().min(1),
+  providerRequestId: z.string().min(1).nullable().optional(),
+  status: modelAttemptStatusSchema,
+  usage: modelAttemptTokenUsageSchema.nullable().optional(),
+  cost: modelAttemptCostSchema.nullable().optional(),
+  durationMs: z.number().int().nonnegative(),
+});
+export type ModelAttemptOutcome = z.infer<typeof modelAttemptOutcomeSchema>;
+
+/**
+ * Accounting port implemented by `AttemptLedger` (core). Keeping this
+ * structural keeps the model adapter free of core imports.
+ */
+export interface ModelAttemptLedger {
+  reserve(ref: ExecutionRef, ceiling: ModelAttemptCeiling): Promise<string>;
+  settle(attemptId: string, outcome: ModelAttemptOutcome): Promise<BudgetSnapshot>;
+}
+
+/** Per-call accounting context passed by the loop through `CallOptions`. */
+export type ModelCallAccounting = {
+  /** Ledger override; defaults to `PiModelPortOptions.accounting?.ledger`. */
+  ledger?: ModelAttemptLedger;
+  ref: ExecutionRef;
+  /** Attempt purpose recorded in the ledger (`act`, `summarize`, `directory`, ...). */
+  purpose: string;
+  /** Ceiling for each provider send; a function receives the pre-send estimate. */
+  ceiling: ModelAttemptCeiling | ((estimate: TokenEstimate) => ModelAttemptCeiling);
+  /**
+   * Verified provider relation for the converted `Usage`. Omitted defaults to
+   * `exclusive` (the pi-ai normalized shape); `null` records unknown overlap.
+   */
+  usageRelation?: UsageInputRelation | null;
+  /** Billable cost source for port-computed cost; defaults to `pricing`. */
+  costSource?: 'provider' | 'pricing';
+  /** Model version recorded in attempts; defaults to the port profile's model id. */
+  modelVersion?: string;
+  /**
+   * Whether provider token counts are reported. Directory requests default to
+   * `unreported` so no tokens are invented; other calls default to `reported`.
+   */
+  usageReporting?: 'reported' | 'unreported';
+};
+
 /* ---------------------------------------------------------------- cache/estimate */
 
 /**
@@ -154,12 +264,153 @@ export const tapActionSchema = z.strictObject({
   kind: z.literal('tap'),
   ...actionCommon,
   target: targetAnchorSchema,
+  button: mouseButtonSchema.optional(),
+  count: pointerClickCountSchema.optional(),
 });
 
 export const keyActionSchema = z.strictObject({
   kind: z.literal('key'),
   ...actionCommon,
   keys: z.array(z.string().min(1)).min(1),
+});
+
+/** Bounded long-press (e.g. hold-to-run), capped at 10 seconds; releases in finally. */
+export const holdActionSchema = z.strictObject({
+  kind: z.literal('hold'),
+  ...actionCommon,
+  key: z.string().min(1),
+  durationMs: z.number().int().positive().max(10_000),
+});
+
+/** Independent relative mouse move (Maa `post_relative_move`). */
+export const moveActionSchema = z
+  .strictObject({
+    kind: z.literal('move'),
+    ...actionCommon,
+    dx: z.number().int().min(-4096).max(4096),
+    dy: z.number().int().min(-4096).max(4096),
+  })
+  .refine((action) => action.dx !== 0 || action.dy !== 0, {
+    message: 'move needs a non-zero dx or dy',
+  });
+
+/** Recorded wheels retain the observed anchor, axis and signed notch count. */
+export const wheelActionSchema = z
+  .strictObject({
+    kind: z.literal('wheel'),
+    ...actionCommon,
+    dx: z.number().int().min(-1200).max(1200).optional(),
+    dy: z.number().int().min(-1200).max(1200).optional(),
+    at: z
+      .strictObject({
+        target: targetAnchorSchema,
+        axis: inputAxisSchema,
+        steps: z
+          .number()
+          .int()
+          .min(-12)
+          .max(12)
+          .refine((steps) => steps !== 0),
+      })
+      .optional(),
+  })
+  .refine(
+    (action) =>
+      action.at === undefined
+        ? (action.dx ?? 0) !== 0 || (action.dy ?? 0) !== 0
+        : action.dx === undefined && action.dy === undefined,
+    {
+      message: 'wheel needs an anchored gesture or a non-zero dx or dy, not both',
+    },
+  );
+
+/** Bounded drag from a resolved anchor to another resolved anchor. */
+export const dragActionSchema = z.strictObject({
+  kind: z.literal('drag'),
+  ...actionCommon,
+  from: targetAnchorSchema,
+  to: targetAnchorSchema,
+  button: mouseButtonSchema.optional(),
+  durationMs: z.number().int().positive().max(10_000).optional(),
+});
+
+/** Multiple keys held simultaneously, released in reverse order in finally. */
+export const chordActionSchema = z.strictObject({
+  kind: z.literal('chord'),
+  ...actionCommon,
+  keys: z.array(z.string().min(1)).min(2),
+});
+
+/**
+ * Resolve—authorize—claim a target window at run time (I-02). Natural-language
+ * goals drive the model to call this; unknown executables are never blind-launched.
+ */
+export const acquireWindowActionSchema = z
+  .strictObject({
+    kind: z.literal('acquireWindow'),
+    ...actionCommon,
+    /** Server-issued short-lived target reference from discoverTargets. */
+    targetId: z.string().min(1).optional(),
+    mode: leaseModeSchema.optional(),
+    // Legacy raw-descriptor shape kept for callers that pre-date target refs.
+    executable: z.string().min(1).optional(),
+    processName: z.string().min(1).optional(),
+    className: z.string().min(1).optional(),
+    hwndHex: z.string().min(1).optional(),
+    pid: z.number().int().positive().optional(),
+    launchIfMissing: z.boolean().optional(),
+    timeoutMs: z.number().int().positive().max(120_000).optional(),
+  })
+  .refine(
+    (action) =>
+      (action.targetId !== undefined && action.mode !== undefined) ||
+      action.executable !== undefined ||
+      action.processName !== undefined ||
+      action.className !== undefined ||
+      action.hwndHex !== undefined ||
+      action.pid !== undefined,
+    {
+      message:
+        'acquireWindow needs targetId+mode or one of executable/processName/className/hwndHex/pid',
+    },
+  );
+
+/** Discover authorized desktop targets and get short-lived target refs. */
+export const discoverTargetsActionSchema = z
+  .strictObject({
+    kind: z.literal('discoverTargets'),
+    ...actionCommon,
+    intent: intentSchema.optional(),
+    goal: z.string().min(1).optional(),
+    appHint: z.string().min(1).optional(),
+    accountAlias: z.string().min(1).optional(),
+    workspaceId: z.string().min(1).optional(),
+  })
+  .refine((action) => action.intent !== undefined || action.goal !== undefined, {
+    message: 'discoverTargets needs an intent or goal',
+  });
+
+/** Observe the active lease-bound window and receive a short-lived observation ref. */
+export const observeActionSchema = z.strictObject({
+  kind: z.literal('observe'),
+  ...actionCommon,
+  leaseId: z.string().min(1),
+});
+
+/** Explicitly switch an existing lease to another already-running target. */
+export const switchWindowActionSchema = z.strictObject({
+  kind: z.literal('switchWindow'),
+  ...actionCommon,
+  leaseId: z.string().min(1),
+  targetId: z.string().min(1),
+  mode: leaseModeSchema.optional(),
+});
+
+/** Release a lease held by this owner; the coordinator confirms the release. */
+export const releaseWindowActionSchema = z.strictObject({
+  kind: z.literal('releaseWindow'),
+  ...actionCommon,
+  leaseId: z.string().min(1),
 });
 
 export const waitActionSchema = z.strictObject({
@@ -191,6 +442,123 @@ export const doneActionSchema = z.strictObject({
   ...actionCommon,
 });
 
+const workToolVersionSchema = z.union([z.number().int().nonnegative(), z.string().min(1)]);
+
+export const workToolSpecActionSchema = z.strictObject({
+  id: z.string().min(1),
+  version: workToolVersionSchema,
+  rootId: z.string().min(1).optional(),
+  files: z
+    .union([
+      z.record(z.string(), z.string()),
+      z.array(
+        z.strictObject({
+          path: z.string().min(1),
+          content: z.string(),
+          mode: z.number().int().optional(),
+        }),
+      ),
+    ])
+    .optional(),
+  sourceDir: z.string().min(1).optional(),
+  inputs: z.array(z.string()).optional(),
+  outputs: z.array(z.string()).optional(),
+  effects: z.array(z.string()).optional(),
+  testArgv: z.array(z.string()),
+  runArgv: z.array(z.string()),
+  buildArgv: z.array(z.string()).optional(),
+  installArgv: z.array(z.string()).optional(),
+  dependencies: z
+    .array(
+      z.strictObject({
+        name: z.string().min(1),
+        version: z.string().min(1),
+        license: z.string().min(1),
+        integrity: z.string().optional(),
+        source: z.string().optional(),
+      }),
+    )
+    .optional(),
+  lockfile: z.string().optional(),
+  networkOrigins: z.array(z.string()).optional(),
+  intent: z.string().optional(),
+});
+
+export const buildToolActionSchema = z.strictObject({
+  kind: z.literal('buildTool'),
+  ...actionCommon,
+  spec: workToolSpecActionSchema,
+});
+
+export const verifyToolActionSchema = z.strictObject({
+  kind: z.literal('verifyTool'),
+  ...actionCommon,
+  id: z.string().min(1),
+  version: workToolVersionSchema,
+});
+
+export const runToolActionSchema = z.strictObject({
+  kind: z.literal('runTool'),
+  ...actionCommon,
+  id: z.string().min(1),
+  version: workToolVersionSchema,
+  args: z.array(z.string()).default([]),
+});
+
+export const rollbackToolActionSchema = z.strictObject({
+  kind: z.literal('rollbackTool'),
+  ...actionCommon,
+  id: z.string().min(1),
+  version: workToolVersionSchema,
+});
+
+const workerRequestScopeSchema = z.strictObject({
+  workspaceRoots: z.array(z.string().min(1)).default([]),
+  appIds: z.array(z.string().min(1)).default([]),
+  accountAliases: z.array(z.string().min(1)).default([]),
+  effects: z.array(z.string().min(1)).default([]),
+  networkOrigins: z.array(z.string().min(1)).default([]),
+  tools: z.array(z.string().min(1)).optional(),
+  windows: z
+    .array(z.strictObject({ windowId: z.string().min(1), mode: leaseModeSchema }))
+    .optional(),
+  rev: z.number().int().nonnegative().optional(),
+});
+
+export const spawnAgentActionSchema = z.strictObject({
+  kind: z.literal('spawnAgent'),
+  ...actionCommon,
+  goal: z.string().min(1),
+  scope: workerRequestScopeSchema,
+  role: z.enum(['investigate', 'operate', 'verify']),
+});
+
+export const joinAgentActionSchema = z.strictObject({
+  kind: z.literal('joinAgent'),
+  ...actionCommon,
+  agentId: z.string().min(1),
+});
+
+export const cancelAgentActionSchema = z.strictObject({
+  kind: z.literal('cancelAgent'),
+  ...actionCommon,
+  agentId: z.string().min(1),
+});
+
+export const invokePluginActionSchema = z.strictObject({
+  kind: z.literal('invokePlugin'),
+  ...actionCommon,
+  /** Full dynamic tool name `mcp.<serverId>.<toolId>`. */
+  toolId: z
+    .string()
+    .min(1)
+    .regex(
+      /^mcp\.[a-z0-9][a-z0-9_-]*\.[A-Za-z0-9][A-Za-z0-9_-]*$/u,
+      'expected mcp.<server>.<tool>',
+    ),
+  args: z.record(z.string(), z.unknown()).default({}),
+});
+
 /**
  * Structured action (PRD §5.1-2). Free text never drives execution; this is the
  * only shape the guard accepts.
@@ -199,11 +567,29 @@ export const agentActionSchema = z.discriminatedUnion('kind', [
   // 游戏动作层
   tapActionSchema,
   keyActionSchema,
+  holdActionSchema,
+  moveActionSchema,
+  wheelActionSchema,
+  dragActionSchema,
+  chordActionSchema,
+  acquireWindowActionSchema,
+  discoverTargetsActionSchema,
+  observeActionSchema,
+  switchWindowActionSchema,
+  releaseWindowActionSchema,
   waitActionSchema,
   queryStateActionSchema,
   screenshotActionSchema,
   fetchEvidenceActionSchema,
   doneActionSchema,
+  buildToolActionSchema,
+  verifyToolActionSchema,
+  runToolActionSchema,
+  rollbackToolActionSchema,
+  spawnAgentActionSchema,
+  joinAgentActionSchema,
+  cancelAgentActionSchema,
+  invokePluginActionSchema,
   // 通用执行层（TRD §5.13）：同一套护栏，更大的作用面
   ...hostActionSchema.options,
 ]);
@@ -211,11 +597,29 @@ export const agentActionSchema = z.discriminatedUnion('kind', [
 export type AgentAction = z.infer<typeof agentActionSchema>;
 export type TapAction = z.infer<typeof tapActionSchema>;
 export type KeyAction = z.infer<typeof keyActionSchema>;
+export type HoldAction = z.infer<typeof holdActionSchema>;
+export type MoveAction = z.infer<typeof moveActionSchema>;
+export type WheelAction = z.infer<typeof wheelActionSchema>;
+export type DragAction = z.infer<typeof dragActionSchema>;
+export type ChordAction = z.infer<typeof chordActionSchema>;
+export type AcquireWindowAction = z.infer<typeof acquireWindowActionSchema>;
+export type DiscoverTargetsAction = z.infer<typeof discoverTargetsActionSchema>;
+export type ObserveAction = z.infer<typeof observeActionSchema>;
+export type SwitchWindowAction = z.infer<typeof switchWindowActionSchema>;
+export type ReleaseWindowAction = z.infer<typeof releaseWindowActionSchema>;
 export type WaitAction = z.infer<typeof waitActionSchema>;
 export type QueryStateAction = z.infer<typeof queryStateActionSchema>;
 export type ScreenshotAction = z.infer<typeof screenshotActionSchema>;
 export type FetchEvidenceAction = z.infer<typeof fetchEvidenceActionSchema>;
 export type DoneAction = z.infer<typeof doneActionSchema>;
+export type BuildToolAction = z.infer<typeof buildToolActionSchema>;
+export type VerifyToolAction = z.infer<typeof verifyToolActionSchema>;
+export type RunToolAction = z.infer<typeof runToolActionSchema>;
+export type RollbackToolAction = z.infer<typeof rollbackToolActionSchema>;
+export type SpawnAgentAction = z.infer<typeof spawnAgentActionSchema>;
+export type JoinAgentAction = z.infer<typeof joinAgentActionSchema>;
+export type CancelAgentAction = z.infer<typeof cancelAgentActionSchema>;
+export type InvokePluginAction = z.infer<typeof invokePluginActionSchema>;
 
 /* ---------------------------------------------------------------- ActOutput */
 
@@ -229,6 +633,10 @@ export const actOutputSchema = z.strictObject({
   cache: cacheObservationSchema.optional(),
   /** Request-token estimate recorded before this call. */
   estimate: tokenEstimateSchema.optional(),
+  /** Attempt ledger id for the provider send that produced this output (T08). */
+  attemptId: z.string().min(1).optional(),
+  /** Provider response id when reported (T08). */
+  providerRequestId: z.string().min(1).nullable().optional(),
 });
 
 export type ActOutput = z.infer<typeof actOutputSchema>;
@@ -255,8 +663,6 @@ export type ConstraintsLayer = {
   systemPolicy: string;
   dangerousElements: string[];
   tools: ToolName[];
-  budget: BudgetPolicy;
-  budgetRemaining: BudgetRemaining;
 };
 
 /** Goal layer: never compressed, only structured. */
@@ -399,6 +805,8 @@ export type TrajectoryLayer = {
 
 /** Six-layer decision package plus the session history layer (TRD §4.9). */
 export type DecisionPackage = {
+  /** Budgeted local recall, advisory only. Never participates in authorization. */
+  advisoryMemory?: readonly string[];
   constraints: ConstraintsLayer;
   goal: GoalLayer;
   skill: SkillLayer;
@@ -417,6 +825,11 @@ export type CallOptions = {
   parseRetries: 0 | 1;
   /** Session scope for provider-side prompt-cache routing (never a secret). */
   sessionId?: string;
+  /**
+   * T08 attempt accounting: reserve before every actual provider send and
+   * settle once after it, including parse and network retries.
+   */
+  accounting?: ModelCallAccounting;
 };
 
 export type DecisionInput = {
@@ -424,7 +837,6 @@ export type DecisionInput = {
   mode: RunMode;
   package: DecisionPackage;
   tools: ToolName[];
-  budgetRemaining: BudgetRemaining;
   lastResult?: VerifyResult;
 };
 
@@ -443,6 +855,10 @@ export type SummaryOutput = {
   degraded: boolean;
   cache?: CacheObservation;
   estimate?: TokenEstimate;
+  /** Attempt ledger id for the provider send that produced this output (T08). */
+  attemptId?: string;
+  /** Provider response id when reported (T08). */
+  providerRequestId?: string | null;
 };
 
 export interface ModelPort {

@@ -26,6 +26,11 @@ export const READ_FILE_DEFAULT_BYTES = 256 * 1024;
 export const READ_FILE_MAX_BYTES = 1024 * 1024;
 /** 列目录条数上限。 */
 export const LIST_DIR_MAX_ENTRIES = 1000;
+/** 结构化进程的默认超时上限与输出预览上限。 */
+export const PROCESS_TIMEOUT_CEILING_MS = 120_000;
+export const PROCESS_OUTPUT_LIMIT_BYTES = 16 * 1024;
+/** 工具运行时可回读的完整输出上限（字节）。 */
+export const TOOL_FULL_OUTPUT_MAX_BYTES = 1024 * 1024;
 /** 剪贴板写入上限（字符）。 */
 export const CLIPBOARD_WRITE_LIMIT = 64 * 1024;
 /** 单个补丁文件上限（字节）；超过则拒绝，不把大文件读进内存。 */
@@ -46,7 +51,7 @@ export const SEARCH_MAX_FILES_SCANNED = 5000;
  * 拒绝模式（TRD §5.13）。
  *
  * 匹配命令原文小写化后的字符串。这是**兜底**不是**沙箱**：它挡住明显的破坏性
- * 命令，不能替代操作系统权限。真正的隔离靠给灵弈一个低权限账户。
+ * 命令，不能替代操作系统权限。真正的隔离靠给CapyAgent一个低权限账户。
  */
 export const DESTRUCTIVE_PATTERNS: readonly { readonly pattern: string; readonly why: string }[] = [
   { pattern: 'rm -rf /', why: 'deletes the filesystem root' },
@@ -86,6 +91,31 @@ export const HOST_ACTION_KINDS = [
 ] as const;
 
 export const hostActionKindSchema = z.enum(HOST_ACTION_KINDS);
+
+/**
+ * Effect classification shared by the loop guard and exact-effect policy.
+ * Anything not listed as read-only is treated as producing (fail-closed).
+ */
+export const READ_ONLY_HOST_ACTION_KINDS = [
+  'readFile',
+  'searchFiles',
+  'listDir',
+  'clipboardRead',
+] as const;
+export const SENSITIVE_HOST_ACTION_KINDS = ['clipboardRead'] as const;
+export const FOREGROUND_HOST_ACTION_KINDS = ['osClick', 'osKey'] as const;
+export const PRODUCING_HOST_ACTION_KINDS = [
+  'launchApp',
+  'shell',
+  'writeFile',
+  'applyPatch',
+  'deletePath',
+  'movePath',
+  'makeDir',
+  'osClick',
+  'osKey',
+  'clipboardWrite',
+] as const;
 
 const hostActionTail = {
   /** 执行后要验证的断言；通用执行层的验证多为退出码/文件内容，这里可省。 */
@@ -251,6 +281,8 @@ export type ShellResult = {
   readonly durationMs: number;
   /** 超时被杀。 */
   readonly timedOut: boolean;
+  /** 调用方取消后进程树已被回收。 */
+  readonly cancelled?: boolean;
 };
 
 export type FileStatResult = {
@@ -342,6 +374,144 @@ export type LaunchResult = {
 };
 
 /**
+ * 结构化进程请求（T14）：exe 与 argv 分开传递，绝不经 shell 拼接。
+ * 调用方负责在派发前过授权；执行器负责净化环境、真实路径与进程树回收。
+ */
+export type ProcessRequest = {
+  readonly exe: string;
+  readonly argv: readonly string[];
+  readonly cwd?: string;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+  /** 额外环境变量；仍会与净化后的默认环境合并并去掉凭据类键。 */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** 单流输出预览上限；默认 `PROCESS_OUTPUT_LIMIT_BYTES`（16 KiB）。 */
+  readonly outputLimitBytes?: number;
+  /** 保留在 `full` 中的完整输出上限；默认 `TOOL_FULL_OUTPUT_MAX_BYTES`。 */
+  readonly fullOutputLimitBytes?: number;
+};
+
+export type ProcessFullOutput = {
+  readonly stdout: string;
+  readonly stderr: string;
+  /** 完整输出超过上限被截断。 */
+  readonly truncated: boolean;
+};
+
+export type ProcessResult = {
+  readonly exitCode: number | null;
+  /** 每流最多 16 KiB 的尾部预览，保留结尾错误与堆栈。 */
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly truncated: boolean;
+  readonly durationMs: number;
+  readonly timedOut: boolean;
+  readonly cancelled: boolean;
+  /** 完整输出的有界副本（若执行器保留）；不替代 artifact。 */
+  readonly full?: ProcessFullOutput;
+  /** 本次进程树回收的 PIDs（仅本次创建的进程）。 */
+  readonly cleanedPids?: readonly number[];
+};
+
+/**
+ * 工作区工具的持久描述（T14）。工具存于
+ * `<workspace>/.capyagent/tools/<id>/<version>/`，不安装到全局。
+ */
+export type WorkTool = {
+  readonly id: string;
+  readonly version: number;
+  readonly rootId: string;
+  readonly entryHash: string;
+  readonly lockHash: string;
+  readonly inputs: readonly string[];
+  readonly outputs: readonly string[];
+  readonly effects: readonly string[];
+  readonly testArgv: readonly string[];
+  readonly runArgv: readonly string[];
+};
+
+const PROCESS_SAFE_ENV_KEYS: Readonly<Record<string, true>> = {
+  PATH: true,
+  Path: true,
+  SYSTEMROOT: true,
+  SystemRoot: true,
+  WINDIR: true,
+  COMSPEC: true,
+  ComSpec: true,
+  TEMP: true,
+  TMP: true,
+  TMPDIR: true,
+  HOME: true,
+  USERPROFILE: true,
+  SYSTEMDRIVE: true,
+  PATHEXT: true,
+  NUMBER_OF_PROCESSORS: true,
+  LANG: true,
+  LC_ALL: true,
+  LC_CTYPE: true,
+  TERM: true,
+  NODE_ENV: true,
+};
+
+const CREDENTIAL_ENV_NAME =
+  /(^|_)(api_?key|access_?key|private_?key|secret|client_?secret|token|access_?token|refresh_?token|auth_?token|password|passwd|pwd|credential|credentials|authorization|cookie|session)($|_)/i;
+
+/** Names that must never reach a child process by default. */
+export function isCredentialEnvName(name: string): boolean {
+  return CREDENTIAL_ENV_NAME.test(name);
+}
+
+/**
+ * Build a minimal, sanitized environment for a child process. `source` is
+ * limited to non-sensitive system variables; `extra` is explicit keys still
+ * stripped of credential-looking names. Never a copy of the full host env.
+ */
+export function sanitizeProcessEnv(
+  source: Readonly<Record<string, string | undefined>>,
+  extra: Readonly<Record<string, string | undefined>> = {},
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of Object.keys(PROCESS_SAFE_ENV_KEYS)) {
+    const value = source[key];
+    if (value !== undefined && !isCredentialEnvName(key)) out[key] = value;
+  }
+  for (const [key, value] of Object.entries(extra)) {
+    if (value === undefined || key === '' || key.includes('=') || key.includes('\0')) continue;
+    if (isCredentialEnvName(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+/** Strip credential-shaped substrings before logs, previews or artifacts. */
+export function redactSensitiveText(input: string): string {
+  if (input === '') return input;
+  let text = input.replace(
+    /-----BEGIN[^-]*(?:PRIVATE KEY|CERTIFICATE)-----[\s\S]*?-----END[^-]*-----/g,
+    '[redacted]',
+  );
+  text = text.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{6,}/gi, '$1 [redacted]');
+  text = text.replace(/\b(Basic)\s+[A-Za-z0-9+/=]{6,}/gi, '$1 [redacted]');
+  text = text.replace(
+    /(["']?\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd|authorization|credential|private[_-]?key)\b["']?\s*[:=]\s*)(["']?)(?!Bearer\b|Basic\b)([^\s"',;]+)\2/gi,
+    (_match, prefix: string, quote: string) => `${prefix}${quote}[redacted]${quote}`,
+  );
+  text = text.replace(
+    /\b(?:sk|pk|rk|tk)-[A-Za-z0-9_-]{12,}\b|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b|\bAKIA[0-9A-Z]{16}\b/g,
+    '[redacted-token]',
+  );
+  return text;
+}
+
+/** Canonical executable identity bound into exact command rules. */
+export type HostExecutableIdentity = {
+  /** Absolute real path (symlinks/junctions resolved). */
+  readonly realPath: string;
+  /** Lowercase hex SHA-256 of the executable bytes. */
+  readonly sha256: string;
+};
+
+/**
  * 通用执行端口（TRD §5.13）。
  *
  * 组合根注入：真实实现走 Node 的 `child_process` 与 `fs`；测试注入替身。
@@ -354,7 +524,14 @@ export interface HostPort {
     args?: readonly string[];
     cwd?: string;
   }): Promise<LaunchResult>;
-  runShell(args: { command: string; cwd?: string; timeoutMs?: number }): Promise<ShellResult>;
+  runShell(args: {
+    command: string;
+    cwd?: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  }): Promise<ShellResult>;
+  /** 结构化进程（不经 shell）；实现应在取消/超时时回收本次进程树。 */
+  runProcess?(args: ProcessRequest): Promise<ProcessResult>;
   /** 只读 stat，用于读取缓存的版本判断（路径围栏与 `readFile` 相同）。 */
   statPath(args: { path: string }): Promise<FileStatResult>;
   readFile(args: {
@@ -363,16 +540,26 @@ export interface HostPort {
     offset?: number;
     limit?: number;
   }): Promise<FileReadResult>;
-  writeFile(args: { path: string; content: string; encoding?: 'utf8' | 'base64' }): Promise<void>;
+  writeFile(args: {
+    path: string;
+    content: string;
+    encoding?: 'utf8' | 'base64';
+    signal?: AbortSignal | undefined;
+  }): Promise<void>;
   applyPatch(args: {
     path: string;
     oldText: string;
     newText: string;
     replaceAll?: boolean;
+    signal?: AbortSignal | undefined;
   }): Promise<PatchResult>;
-  deletePath(args: { path: string }): Promise<DeleteResult>;
-  movePath(args: { from: string; to: string }): Promise<MoveResult>;
-  makeDir(args: { path: string }): Promise<MakeDirResult>;
+  deletePath(args: { path: string; signal?: AbortSignal | undefined }): Promise<DeleteResult>;
+  movePath(args: {
+    from: string;
+    to: string;
+    signal?: AbortSignal | undefined;
+  }): Promise<MoveResult>;
+  makeDir(args: { path: string; signal?: AbortSignal | undefined }): Promise<MakeDirResult>;
   searchFiles(args: {
     path: string;
     glob?: string;
@@ -384,6 +571,8 @@ export interface HostPort {
   osKey(args: { keys: readonly string[] }): Promise<void>;
   clipboardRead(): Promise<string>;
   clipboardWrite(args: { text: string }): Promise<void>;
+  /** Canonical real path + hash used to bind rules; optional for test doubles. */
+  executableIdentity?(args: { executable: string }): Promise<HostExecutableIdentity>;
 }
 
 /** 执行器的配置：围栏、超时、输出上限都在这里。 */

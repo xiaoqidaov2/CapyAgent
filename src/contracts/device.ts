@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { RelPoint } from './common.js';
-import { contentHashSchema, frameRefSchema, regionSchema } from './common.js';
+import { contentHashSchema, frameRefSchema, regionSchema, relPointSchema } from './common.js';
 import { errorCodeSchema } from './errors.js';
 import {
   exeIdentitySchema,
@@ -21,8 +21,8 @@ import type { Assertion, AssertionResult } from './workflow.js';
 
 /* ------------------------------------------------------------------ primitives */
 
-/** 截图方式；首版只允许 FramePool 与 PrintWindow（§6.3）。 */
-export const captureModeSchema = z.enum(['frame_pool', 'print_window']);
+export const windowsCaptureModeSchema = z.enum(['frame_pool', 'print_window']);
+export const captureModeSchema = z.enum([...windowsCaptureModeSchema.options, 'x11_xgetimage']);
 export type CaptureMode = z.infer<typeof captureModeSchema>;
 
 /** 输入方式；是否被游戏接受由探测决定，不由能力声明保证（§6.1、§6.4）。 */
@@ -69,7 +69,7 @@ export type AnchoredTouchUnavailableReason = z.infer<typeof anchoredTouchUnavail
 /** 启动时探测的静态能力（§6.1）。 */
 export const deviceCapabilitiesSchema = z.strictObject({
   platform: z.literal('windows'),
-  captureModes: z.array(captureModeSchema),
+  captureModes: z.array(windowsCaptureModeSchema),
   inputModes: z.array(inputModeSchema),
   anchoredTouchAvailability: z.enum(['available', 'unavailable']),
   anchoredTouchUnavailableReason: anchoredTouchUnavailableReasonSchema.optional(),
@@ -79,6 +79,16 @@ export const deviceCapabilitiesSchema = z.strictObject({
   windowsBuild: z.string().min(1),
 });
 export type DeviceCapabilities = z.infer<typeof deviceCapabilitiesSchema>;
+
+export const linuxDeviceCapabilitiesSchema = z.strictObject({
+  platform: z.literal('linux'),
+  backend: z.literal('x11'),
+  captureModes: z.array(z.literal('x11_xgetimage')),
+  inputModes: z.array(z.literal('foreground')),
+  binding: bindingIdentitySchema,
+});
+export type LinuxDeviceCapabilities = z.infer<typeof linuxDeviceCapabilitiesSchema>;
+export type PlatformDeviceCapabilities = DeviceCapabilities | LinuxDeviceCapabilities;
 
 /* --------------------------------------------------------------------- windows */
 
@@ -216,11 +226,91 @@ export const foregroundConsentSchema = z.strictObject({
 });
 export type ForegroundConsent = z.infer<typeof foregroundConsentSchema>;
 
+export const mouseButtonSchema = z.enum(['left', 'right', 'middle']);
+export type MouseButton = z.infer<typeof mouseButtonSchema>;
+
+export const pointerClickCountSchema = z.union([z.literal(1), z.literal(2)]);
+export type PointerClickCount = z.infer<typeof pointerClickCountSchema>;
+
+export const inputAxisSchema = z.enum(['horizontal', 'vertical']);
+export type InputAxis = z.infer<typeof inputAxisSchema>;
+
+/** Bounded gesture/move/hold duration shared by model-facing input actions. */
+export const MIN_INPUT_DURATION_MS = 20;
+export const MAX_INPUT_DURATION_MS = 5000;
+export const MAX_TYPE_TEXT_LENGTH = 1024;
+const inputDurationSchema = z.number().int().min(MIN_INPUT_DURATION_MS).max(MAX_INPUT_DURATION_MS);
+
+const boundedPointerMoveSchema = z.strictObject({
+  to: relPointSchema,
+  durationMs: inputDurationSchema,
+});
+
+/**
+ * Strict model/device input union (T13). Every coordinate is normalized to the
+ * latest observed client area; no raw down/up state can be expressed, so a
+ * model can never leave a key or pointer button pressed.
+ */
+export const inputActionSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('tap'),
+    point: relPointSchema,
+    button: mouseButtonSchema.default('left'),
+    count: pointerClickCountSchema.default(1),
+  }),
+  z.strictObject({
+    kind: z.literal('move'),
+    to: relPointSchema,
+    durationMs: inputDurationSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('drag'),
+    from: relPointSchema,
+    to: relPointSchema,
+    button: mouseButtonSchema.default('left'),
+    durationMs: inputDurationSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('hold'),
+    /** A key name (`Enter`, `space`, …) or mouse button (`left`/`right`/`middle`). */
+    keyOrButton: z.string().min(1).max(64),
+    durationMs: inputDurationSchema,
+  }),
+  z
+    .strictObject({
+      kind: z.literal('wheel'),
+      point: relPointSchema,
+      axis: inputAxisSchema,
+      /** Signed notches: negative/positive direction, magnitude 1–12. */
+      steps: z.number().int().min(-12).max(12),
+    })
+    .refine((action) => action.steps !== 0, { message: 'wheel steps must be non-zero' }),
+  z.strictObject({
+    kind: z.literal('key'),
+    /** 1–4 keys pressed together; released in reverse order. */
+    chord: z.array(z.string().min(1).max(64)).min(1).max(4),
+    /** Optional bounded pointer move while the chord is held. */
+    move: boundedPointerMoveSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('typeText'),
+    text: z.string().min(1).max(MAX_TYPE_TEXT_LENGTH),
+    /** Sensitive text is handed to the human, never dispatched or traced. */
+    sensitive: z.boolean().optional(),
+  }),
+]);
+export type InputAction = z.infer<typeof inputActionSchema>;
+export type InputActionKind = InputAction['kind'];
+
 export const inputOptionsSchema = z.strictObject({
   mode: inputModeSchema,
   timeoutMs: z.number().int().positive().optional(),
   signal: abortSignalSchema.optional(),
   foregroundConsent: foregroundConsentSchema.optional(),
+  /** Pointer button for click/tap gestures; defaults to left. */
+  button: mouseButtonSchema.optional(),
+  /** Single or double click; defaults to single. */
+  count: pointerClickCountSchema.optional(),
 });
 export type InputOptions = z.infer<typeof inputOptionsSchema>;
 
@@ -229,6 +319,8 @@ export const dragOptionsSchema = inputOptionsSchema.extend({
   steps: z.number().int().min(1).max(64).optional(),
   /** 拖拽总时长；缺省由实现估算。 */
   durationMs: z.number().int().positive().max(10000).optional(),
+  /** Pointer button; defaults to left. Right/middle need a binding that exposes them. */
+  button: mouseButtonSchema.optional(),
 });
 export type DragOptions = z.infer<typeof dragOptionsSchema>;
 
@@ -255,6 +347,51 @@ export const inputDispatchResultSchema = z.strictObject({
   errorCode: errorCodeSchema.optional(),
 });
 export type InputDispatchResult = z.infer<typeof inputDispatchResultSchema>;
+
+/** Evidence captured immediately before/after one trusted-host input gesture. */
+export const inputEvidenceSchema = z.strictObject({
+  frame: frameRefSchema.optional(),
+  hwndHex: z.string().min(1).optional(),
+  generation: z.number().int().nonnegative().optional(),
+  clientArea: clientAreaSchema.optional(),
+  dpi: z.number().positive().optional(),
+  foreground: z.boolean().optional(),
+  observedAt: z.iso.datetime(),
+});
+export type InputEvidence = z.infer<typeof inputEvidenceSchema>;
+
+export const inputReleaseSchema = z.strictObject({
+  ok: z.boolean(),
+  /** Inputs released successfully, in release order. */
+  released: z.array(z.string().min(1)),
+  /** Inputs whose release failed; any entry disables further desktop writes. */
+  failed: z.array(z.string().min(1)),
+  /** True when a release failure disabled this desktop's write channel. */
+  writeDisabled: z.boolean(),
+  message: z.string().min(1).optional(),
+});
+export type InputRelease = z.infer<typeof inputReleaseSchema>;
+
+/** Receipt returned by `InputSession.perform` (T13). */
+export const inputReceiptSchema = z.strictObject({
+  actionKind: z.enum(['tap', 'move', 'drag', 'hold', 'wheel', 'key', 'typeText']),
+  mode: inputModeSchema,
+  dispatched: z.boolean(),
+  effect: inputOutcomeSchema,
+  before: inputEvidenceSchema.optional(),
+  after: inputEvidenceSchema.optional(),
+  /** True when the after frame content hash differs from the before frame. */
+  changed: z.boolean().optional(),
+  release: inputReleaseSchema,
+  /** Set when sensitive input was routed to the human instead of the desktop. */
+  handoff: z.literal('human').optional(),
+  /** True when sensitive content was omitted from this receipt. */
+  redacted: z.boolean().optional(),
+  dispatchMs: z.number().nonnegative(),
+  at: z.iso.datetime(),
+  errorCode: errorCodeSchema.optional(),
+});
+export type InputReceipt = z.infer<typeof inputReceiptSchema>;
 
 /** 探测前后对比项（PRD §5.1、§6.4）。`opacity` 归一化为 0–1；非分层窗口为 null。 */
 export const windowStateSchema = z.strictObject({
@@ -363,7 +500,7 @@ export type ProbePlan = z.infer<typeof probePlanSchema>;
 export const probeCacheResultSchema = z.strictObject({
   inputMode: inputModeSchema.or(z.literal('unverified')),
   keyMode: inputModeSchema.or(z.literal('unverified')),
-  captureMode: captureModeSchema,
+  captureMode: windowsCaptureModeSchema,
   anchoredTouch: anchoredTouchOutcomeSchema,
   decidedAt: z.iso.datetime(),
 });
@@ -401,7 +538,7 @@ export const displayHandleResolutionSchema = z.enum(['matched', 'fallback_by_bou
 export type DisplayHandleResolution = z.infer<typeof displayHandleResolutionSchema>;
 
 /** 环境指纹（§6.4，写入 Trace/诊断包/运行报告）；恢复运行不一致即重新探测。 */
-export const envFingerprintSchema = z.strictObject({
+const envFingerprintFields = {
   schemaVersion: z.literal(1),
   gameProfileRef: gameProfileRefSchema,
   exeIdentity: exeIdentitySchema.optional(),
@@ -413,9 +550,14 @@ export const envFingerprintSchema = z.strictObject({
     width: z.number().int().positive(),
     height: z.number().int().positive(),
   }),
-  captureMode: captureModeSchema,
-  displayHandleResolution: displayHandleResolutionSchema,
   monitorTopologySignature: z.string().min(1),
+  recordedAt: z.iso.datetime(),
+};
+
+export const windowsEnvFingerprintSchema = z.strictObject({
+  ...envFingerprintFields,
+  captureMode: windowsCaptureModeSchema,
+  displayHandleResolution: displayHandleResolutionSchema,
   contentProtected: z.boolean(),
   inputMode: inputModeSchema.or(z.literal('unverified')),
   maaFrameworkVersion: maaFrameworkVersionSchema,
@@ -424,8 +566,24 @@ export const envFingerprintSchema = z.strictObject({
   hostIntegrity: integrityLevelSchema,
   gameIntegrity: integrityLevelSchema,
   windowsBuild: z.string().min(1),
-  recordedAt: z.iso.datetime(),
 });
+export type WindowsEnvFingerprint = z.infer<typeof windowsEnvFingerprintSchema>;
+
+export const linuxEnvFingerprintSchema = z.strictObject({
+  ...envFingerprintFields,
+  platform: z.literal('linux'),
+  backend: z.literal('x11'),
+  displayId: z.string().min(1),
+  captureMode: z.literal('x11_xgetimage'),
+  inputMode: z.enum(['foreground', 'unverified']),
+  inputVerification: z.enum(['transport_only', 'not_exercised']),
+  binding: bindingIdentitySchema,
+});
+export type LinuxEnvFingerprint = z.infer<typeof linuxEnvFingerprintSchema>;
+export const envFingerprintSchema = z.union([
+  windowsEnvFingerprintSchema,
+  linuxEnvFingerprintSchema,
+]);
 export type EnvFingerprint = z.infer<typeof envFingerprintSchema>;
 
 /* --------------------------------------------------------------------- errors */
@@ -440,7 +598,7 @@ export const cancelReasonSchema = z.enum([
 export type CancelReason = z.infer<typeof cancelReasonSchema>;
 
 /**
- * 设备层错误形状。实现抛出 `LingyiError`（`errors.ts`），字段与本形状兼容；
+ * 设备层错误形状。实现抛出 `CapyAgentError`（`errors.ts`），字段与本形状兼容；
  * 模块间只传已登记错误码（§3.14、§6.1）。
  */
 export const deviceErrorSchema = z.strictObject({
@@ -455,7 +613,7 @@ export type DeviceError = z.infer<typeof deviceErrorSchema>;
 
 export interface DevicePort {
   /** 同步读取启动时探测的静态能力。 */
-  capabilities(): DeviceCapabilities;
+  capabilities(): PlatformDeviceCapabilities;
   listWindows(filter: WindowFilter): Promise<WindowSummary[]>;
   bind(target: WindowTarget): Promise<WindowBinding>;
   screenshot(opts?: ScreenshotOptions): Promise<Frame>;
@@ -472,6 +630,31 @@ export interface DevicePort {
    */
   drag(from: RelPoint, to: RelPoint, opts: DragOptions): Promise<InputDispatchResult>;
   key(keys: string[], opts: InputOptions): Promise<InputDispatchResult>;
+  /** Bounded long-press; implementations must release the key in a finally block. */
+  hold?(key: string, durationMs: number, opts: InputOptions): Promise<InputDispatchResult>;
+  /** Relative mouse move (pixels, Maa `post_relative_move`). */
+  move?(delta: { dx: number; dy: number }, opts: InputOptions): Promise<InputDispatchResult>;
+  /** Mouse wheel scroll (Maa `post_scroll`; multiples of 120 recommended). */
+  wheel?(delta: { dx: number; dy: number }, opts: InputOptions): Promise<InputDispatchResult>;
+  /** Multiple keys held simultaneously; implementations release all in finally. */
+  chord?(keys: string[], opts: InputOptions): Promise<InputDispatchResult>;
+  /** Bounded mouse-button hold; implementations must release in finally. */
+  holdButton?(
+    button: MouseButton,
+    durationMs: number,
+    opts: InputOptions,
+  ): Promise<InputDispatchResult>;
+  /** Absolute normalized move with bounded duration (device adapter dependent). */
+  moveTo?(to: RelPoint, durationMs: number, opts: InputOptions): Promise<InputDispatchResult>;
+  /** Scroll at a normalized client point (Maa `post_scroll`; 120 units per notch). */
+  wheelAt?(
+    point: RelPoint,
+    axis: InputAxis,
+    steps: number,
+    opts: InputOptions,
+  ): Promise<InputDispatchResult>;
+  /** Bounded text input (≤1024 chars); sensitive text never reaches the device. */
+  typeText?(text: string, opts: InputOptions): Promise<InputDispatchResult>;
   /** 不发送输入；取消时立即中止。 */
   wait(ms: number, signal?: AbortSignal): Promise<void>;
   queryWindowState(): Promise<WindowState>;

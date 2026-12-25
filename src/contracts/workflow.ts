@@ -267,7 +267,26 @@ export type BranchCase = {
 
 export type WorkflowAction =
   | { kind: 'assert' }
-  | { kind: 'click'; target: TargetAnchor }
+  | {
+      kind: 'click';
+      target: TargetAnchor;
+      button?: 'left' | 'right' | 'middle' | undefined;
+      count?: 1 | 2 | undefined;
+    }
+  | {
+      kind: 'drag';
+      from: TargetAnchor;
+      to: TargetAnchor;
+      button: 'left' | 'right' | 'middle';
+      durationMs: number;
+    }
+  | { kind: 'hold'; key: string; durationMs: number }
+  | {
+      kind: 'wheel';
+      target: TargetAnchor;
+      axis: 'horizontal' | 'vertical';
+      steps: number;
+    }
   | { kind: 'key'; keys: string[] }
   | { kind: 'waitFor'; pollIntervalMs: number }
   | { kind: 'branch'; cases: BranchCase[]; defaultCaseId?: string | undefined }
@@ -304,12 +323,38 @@ const branchCaseSchema = z.strictObject({
   steps: z.array(workflowStepSchema).min(1),
 });
 
+const pointerButtonSchema = z.enum(['left', 'right', 'middle']);
+const wheelAxisSchema = z.enum(['horizontal', 'vertical']);
+const inputDurationMsSchema = z.number().int().min(20).max(5000);
+
 const workflowActionUnion = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('assert') }),
   z.strictObject({
     kind: z.literal('click'),
     target: targetAnchorSchema,
+    button: pointerButtonSchema.optional(),
+    count: z.union([z.literal(1), z.literal(2)]).optional(),
   }),
+  z.strictObject({
+    kind: z.literal('drag'),
+    from: targetAnchorSchema,
+    to: targetAnchorSchema,
+    button: pointerButtonSchema,
+    durationMs: inputDurationMsSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('hold'),
+    key: z.string().min(1).max(64),
+    durationMs: inputDurationMsSchema,
+  }),
+  z
+    .strictObject({
+      kind: z.literal('wheel'),
+      target: targetAnchorSchema,
+      axis: wheelAxisSchema,
+      steps: z.number().int().min(-12).max(12),
+    })
+    .refine((action) => action.steps !== 0, { message: 'wheel steps must be non-zero' }),
   z.strictObject({
     kind: z.literal('key'),
     /** 白名单按键或组合键；白名单词表待设备层冻结（TRD §5.1）。 */
@@ -357,7 +402,13 @@ function checkStepRules(step: WorkflowStep, ctx: z.RefinementCtx): void {
     ctx.addIssue({ code: 'custom', message });
   };
 
-  if (action.kind === 'click' || action.kind === 'key') {
+  if (
+    action.kind === 'click' ||
+    action.kind === 'key' ||
+    action.kind === 'drag' ||
+    action.kind === 'hold' ||
+    action.kind === 'wheel'
+  ) {
     if (step.preconditions.length === 0) fail(`${action.kind} steps need preconditions`);
     if (step.postconditions.length === 0) fail(`${action.kind} steps need postconditions`);
   }
@@ -408,13 +459,12 @@ const workflowStepShape = z
     sideEffect: sideEffectLevelSchema,
     unattendedAllowed: z.boolean(),
     onFailure: z.enum(['retry', 'branch', 'skip', 'stop']),
-    /** 仅 `onFailure='branch'`；步数上限列入 TRD §5.12 待决 3。 */
+    /** 仅 `onFailure='branch'`；只允许只读或可逆操作。 */
     failureHandler: z.array(workflowStepSchema).min(1).optional(),
   })
   .superRefine(checkStepRules);
 
-export const compatibilitySchema = z.strictObject({
-  platform: z.literal('windows'),
+const compatibilityFields = {
   // z.lazy breaks the workflow↔game ESM cycle: game.ts imports assertionSchema
   // from this file, so reading gameProfileRefSchema eagerly at module init fails
   // when game.ts (or a module importing it first) is the entry point.
@@ -445,7 +495,17 @@ export const compatibilitySchema = z.strictObject({
     })
     .optional(),
   gameVersionRange: z.string().min(1).optional(),
-});
+};
+
+export const compatibilitySchema = z.discriminatedUnion('platform', [
+  z.strictObject({ ...compatibilityFields, platform: z.literal('windows') }),
+  z.strictObject({
+    ...compatibilityFields,
+    platform: z.literal('linux'),
+    backend: z.literal('x11'),
+    targetExecutable: z.string().regex(/^\/[^\p{Cc}\p{Cf}]+$/u),
+  }),
+]);
 
 export type Compatibility = z.infer<typeof compatibilitySchema>;
 

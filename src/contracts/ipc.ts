@@ -15,25 +15,48 @@ import {
   windowSummarySchema,
   windowTargetSchema,
 } from './device.js';
+import { effectDecisionSchema, effectRuleSchema, policyModeSchema } from './effect.js';
 import { ERROR, type ErrorCode, errorCodeSchema } from './errors.js';
+import { receiptSchema } from './execution.js';
 import { windowModeSchema } from './game.js';
-import { toolNameSchema } from './model.js';
 import {
-  budgetPolicySchema,
+  memoryFactInputSchema,
+  memoryFactSchema,
+  memoryScopeSchema,
+  memoryTombstoneSchema,
+} from './memory.js';
+import { historyLayerSchema, toolNameSchema } from './model.js';
+import {
+  planDecisionRequestSchema,
+  planEventSchema,
+  planGetRequestSchema,
+  planReviseRequestSchema,
+  planSchema,
+} from './plan.js';
+import {
+  pluginDisclosureRequestSchema,
+  pluginListRequestSchema,
+  pluginServerDisclosureSchema,
+  pluginServerListingSchema,
+  pluginServerRefSchema,
+  serverSpecSchema,
+} from './plugin.js';
+import {
   budgetSnapshotSchema,
   cancelStepResultSchema,
   pendingSideEffectSchema,
+  runCheckpointSchema,
   runEventSchema,
   runReportSchema,
 } from './run.js';
-import { workflowRefSchema } from './workflow.js';
+import { assertionResultSchema, workflowRefSchema } from './workflow.js';
 
 /**
  * GUI IPC 契约（TRD §7.2）：首版通道白名单与载荷 Zod。
  *
  * 这是渲染进程能看到的主进程能力全集。preload 与主进程各自持有一份清单，清单外通道
  * 一律 `IPC_CHANNEL_UNKNOWN`。渲染进程不发请求语义之外的消息，事件只从主进程流向渲染
- * 进程（`lingyi:run:event`、`lingyi:capability:event`）。
+ * 进程（`capyagent:run:event`、`capyagent:capability:event`）。
  *
  * 落点说明：TRD §2.7 把 IPC 载荷登记在 `contracts/ipc.ts`。此处先按 GUI 骨架需要落成，
  * 契约合稿时整体迁入 `contracts/ipc.ts` 并升 `schemaVersion`（见交付说明待决项）。
@@ -285,7 +308,6 @@ export const goalSubmitRequestSchema = z
     text: z.string().min(1),
     mode: runModeSchema,
     workflowRef: workflowRefSchema.optional(),
-    budget: budgetPolicySchema.optional(),
     windowBindingId: idSchema.optional(),
     /**
      * Chosen work folder (`work` only). It is not part of `RunRequest`: the
@@ -293,13 +315,15 @@ export const goalSubmitRequestSchema = z
      * existing path fence, so the request never carries a second fence source.
      */
     workspaceRoot: z.string().min(1).optional(),
+    /** Start in read-only plan mode: a visible draft must be accepted before any producing effect. */
+    planMode: z.boolean().optional(),
   })
   .superRefine((request, ctx) => {
-    if (request.mode === 'explore' && request.budget === undefined) {
+    if (request.planMode === true && (request.mode === 'record' || request.mode === 'rerun')) {
       ctx.addIssue({
         code: 'custom',
-        path: ['budget'],
-        message: 'explore needs an explicit budget (PRD §9.2)',
+        path: ['planMode'],
+        message: 'planMode is only available for explore and work runs',
       });
     }
     if (request.mode === 'rerun' && request.workflowRef === undefined) {
@@ -330,6 +354,7 @@ export const goalAcceptanceSchema = z.strictObject({
   sessionId: idSchema,
   messageId: idSchema,
   runId: idSchema.optional(),
+  planId: idSchema.optional(),
   accepted: z.boolean(),
   warnings: z.array(noticeSchema).optional(),
   code: errorCodeSchema.optional(),
@@ -492,17 +517,40 @@ export const authorizationDecisionSchema = z.strictObject({
     stepId: idSchema,
     workflowVersion: idSchema.optional(),
   }),
-  /** v1.1 只允许一次性授权或拒绝，不提供版本内复用（TRD §7.10A）。 */
-  decision: z.enum(['approve_once', 'deny']),
+  /**
+   * Exact-effect decisions: approve/deny once, stop the task, or create an
+   * exact low-risk rule after the UI preview. No allow-all value exists.
+   */
+  decision: effectDecisionSchema,
 });
 export type AuthorizationDecision = z.infer<typeof authorizationDecisionSchema>;
 
 export const authReceiptSchema = z.strictObject({
   authId: idSchema,
-  decision: z.enum(['approve_once', 'deny']),
+  decision: effectDecisionSchema,
   recordedAt: z.iso.datetime(),
 });
 export type AuthReceipt = z.infer<typeof authReceiptSchema>;
+
+/* ------------------------------------------------- exact-effect policy rules */
+
+export const policyViewSchema = z.strictObject({
+  mode: policyModeSchema,
+  rules: z.array(effectRuleSchema),
+});
+export type PolicyView = z.infer<typeof policyViewSchema>;
+
+export const policySetModeRequestSchema = z.strictObject({ mode: policyModeSchema });
+export type PolicySetModeRequest = z.infer<typeof policySetModeRequestSchema>;
+
+export const policyToggleRuleRequestSchema = z.strictObject({
+  ruleId: idSchema,
+  disabled: z.boolean(),
+});
+export type PolicyToggleRuleRequest = z.infer<typeof policyToggleRuleRequestSchema>;
+
+export const policyDeleteRuleRequestSchema = z.strictObject({ ruleId: idSchema });
+export type PolicyDeleteRuleRequest = z.infer<typeof policyDeleteRuleRequestSchema>;
 
 /* ------------------------------------------------------------------ candidate */
 
@@ -636,7 +684,6 @@ export const scheduleCreateRequestSchema = z.strictObject({
   timeZone: z.string().min(1).max(80),
   goalText: z.string().min(1).max(2000),
   workflowRef: workflowRefSchema.optional(),
-  budget: budgetPolicySchema.optional(),
 });
 export type ScheduleCreateRequest = z.infer<typeof scheduleCreateRequestSchema>;
 
@@ -654,7 +701,6 @@ export const storedScheduleSchema = z.strictObject({
   timeZone: z.string().min(1).max(80),
   goalText: z.string().min(1).max(2000),
   workflowRef: workflowRefSchema.optional(),
-  budget: budgetPolicySchema.optional(),
   createdAt: z.iso.datetime(),
 });
 export type StoredSchedule = z.infer<typeof storedScheduleSchema>;
@@ -698,7 +744,8 @@ export type RuntimeConfigIssue = z.infer<typeof runtimeConfigIssueSchema>;
 
 /**
  * 密钥状态只描述「哪里配了」，从不包含明文，也不读取文件内容。
- * `keyFile` 是旧配置里的路径；`secretsPath` 是本机密钥文件位置。
+ * `hasKey` / `credentialSource` 是 T03 ConfigAuthority 的脱敏状态；旧字段保留
+ * 给既有界面兼容，不再扫描 `.secrets`。
  */
 export const credentialStatusSchema = z.strictObject({
   envDetected: z.boolean(),
@@ -706,8 +753,208 @@ export const credentialStatusSchema = z.strictObject({
   secretsDetected: z.boolean(),
   secretsPath: z.string().min(1).optional(),
   keyFile: z.string().min(1).optional(),
+  hasKey: z.boolean().optional(),
+  credentialSource: z.enum(['vault', 'session-env', 'none']).optional(),
 });
 export type CredentialStatus = z.infer<typeof credentialStatusSchema>;
+
+export const factSourceSchema = z.enum(['reported', 'measured', 'configured', 'unknown']);
+export type FactSource = z.infer<typeof factSourceSchema>;
+
+export type ModelFact<T> = {
+  readonly value: T | null;
+  readonly source: FactSource;
+  readonly asOf?: string;
+};
+
+export const modelFactSchema = <T extends z.ZodType>(valueSchema: T) =>
+  z.strictObject({
+    value: valueSchema.nullable(),
+    source: factSourceSchema,
+    asOf: z.iso.datetime().optional(),
+  });
+
+export const modelPricingFactSchema = z.strictObject({
+  inputPerMTok: z.number().nonnegative(),
+  outputPerMTok: z.number().nonnegative(),
+  cacheReadPerMTok: z.number().nonnegative().nullable(),
+  cacheWritePerMTok: z.number().nonnegative().nullable(),
+  currency: z.literal('USD'),
+});
+export type ModelPricingFact = z.infer<typeof modelPricingFactSchema>;
+
+export const modelCacheFactSchema = z.strictObject({
+  mode: z.enum(['cache_control', 'prompt_cache_key', 'none', 'unknown']),
+  supported: z.boolean().nullable(),
+});
+export type ModelCacheFact = z.infer<typeof modelCacheFactSchema>;
+
+export const discoveryActionSchema = z.enum(['retry', 'check_address', 'change_key']);
+export type DiscoveryAction = z.infer<typeof discoveryActionSchema>;
+
+export const discoveryErrorCodeSchema = z.enum([
+  'credential_missing',
+  'credential_expired',
+  'credential_scope_mismatch',
+  'credential_stale',
+  'credential_rejected',
+  'access_denied',
+  'invalid_base_url',
+  'https_required',
+  'invalid_endpoint_id',
+  'invalid_revision',
+  'models_not_supported',
+  'redirect_blocked',
+  'response_too_large',
+  'invalid_response',
+  'timeout',
+  'aborted',
+  'network_error',
+  'rate_limited',
+  'server_error',
+  'http_error',
+  'empty_list',
+  'no_compatible_model',
+  'probe_rejected',
+  'model_not_found',
+  'model_not_usable',
+]);
+export type DiscoveryErrorCode = z.infer<typeof discoveryErrorCodeSchema>;
+
+export const modelProbeCostEstimateSchema = z.strictObject({
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  costUsd: z.number().nonnegative().nullable(),
+});
+export type ModelProbeCostEstimate = z.infer<typeof modelProbeCostEstimateSchema>;
+
+export const modelProbeUsageSchema = z.strictObject({
+  inputTokens: z.number().nonnegative().nullable(),
+  outputTokens: z.number().nonnegative().nullable(),
+  totalTokens: z.number().nonnegative().nullable(),
+  costUsd: z.number().nonnegative().nullable(),
+});
+export type ModelProbeUsage = z.infer<typeof modelProbeUsageSchema>;
+
+export const modelVerificationSchema = z.strictObject({
+  ok: z.boolean(),
+  requestId: z.string().min(1),
+  requestedModelId: z.string().min(1),
+  reasoning: modelFactSchema(z.boolean()),
+  tools: modelFactSchema(z.boolean()),
+  imageInput: modelFactSchema(z.boolean()),
+  costEstimate: modelProbeCostEstimateSchema,
+  usage: modelProbeUsageSchema.optional(),
+  errorCode: discoveryErrorCodeSchema.optional(),
+  message: z.string().min(1).optional(),
+  at: z.iso.datetime(),
+});
+export type ModelVerification = z.infer<typeof modelVerificationSchema>;
+
+export const modelProbeSchema = z.strictObject({
+  ok: z.boolean(),
+  modelId: z.string().min(1),
+  requestId: z.string().min(1),
+  at: z.iso.datetime(),
+  reasoning: modelFactSchema(z.boolean()),
+  tools: modelFactSchema(z.boolean()),
+  imageInput: modelFactSchema(z.boolean()),
+  costEstimate: modelProbeCostEstimateSchema,
+  latencyMs: z.number().nonnegative(),
+  errorCode: discoveryErrorCodeSchema.optional(),
+  message: z.string().min(1).optional(),
+  actions: z.array(discoveryActionSchema).max(3).optional(),
+  httpStatus: z.number().int().positive().optional(),
+  usage: modelProbeUsageSchema.optional(),
+});
+export type ModelProbe = z.infer<typeof modelProbeSchema>;
+
+/** One model advertised by an OpenAI-compatible endpoint (`GET {base}/models`). */
+export const modelChoiceSchema = z.strictObject({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  contextWindow: modelFactSchema(z.number().int().positive()),
+  maxOutputTokens: modelFactSchema(z.number().int().positive()),
+  imageInput: modelFactSchema(z.boolean()),
+  tools: modelFactSchema(z.boolean()),
+  pricing: modelFactSchema(modelPricingFactSchema),
+  cache: modelFactSchema(modelCacheFactSchema),
+  status: z.enum(['candidate', 'verified']),
+  verification: modelVerificationSchema.optional(),
+});
+export type ModelChoiceView = z.infer<typeof modelChoiceSchema>;
+
+/**
+ * Model settings saved through ConfigAuthority; a new user can finish
+ * onboarding with only key + model without a full window config.
+ */
+export const modelSettingsSchema = z.strictObject({
+  baseUrl: z.string().min(1).optional(),
+  modelId: z.string().min(1),
+  selection: z.enum(['auto', 'pinned']).optional(),
+  contextWindowTokens: z.number().int().positive().optional(),
+  maxOutputTokens: z.number().int().positive().optional(),
+});
+export type ModelSettings = z.infer<typeof modelSettingsSchema>;
+
+export const modelStageRequestSchema = z.strictObject({
+  apiKey: z.string().min(1).max(8192),
+  baseUrl: z.string().min(1).optional(),
+  revision: z.number().int().nonnegative(),
+});
+export type ModelStageRequest = z.infer<typeof modelStageRequestSchema>;
+
+export const modelStageResponseSchema = z.strictObject({
+  credentialId: z.string().min(1),
+  revision: z.number().int().nonnegative(),
+});
+export type ModelStageResponse = z.infer<typeof modelStageResponseSchema>;
+
+export const modelDiscoverRequestSchema = z.strictObject({
+  baseUrl: z.string().min(1),
+  credentialId: z.string().min(1).optional(),
+  revision: z.number().int().nonnegative(),
+  probeModelId: z.string().min(1).optional(),
+  probe: z.boolean().optional(),
+});
+export type ModelDiscoverRequest = z.infer<typeof modelDiscoverRequestSchema>;
+
+export const modelDiscoverResponseSchema = z.strictObject({
+  revision: z.number().int().nonnegative(),
+  status: z.enum(['ok', 'empty', 'failed']),
+  models: z.array(modelChoiceSchema),
+  recommendedId: z.string().min(1).optional(),
+  errorCode: discoveryErrorCodeSchema.optional(),
+  message: z.string().min(1).optional(),
+  actions: z.array(discoveryActionSchema).max(3).optional(),
+  requestId: z.string().min(1).optional(),
+  path: z.string().optional(),
+  reasons: z.array(z.string()).optional(),
+  catalogReadable: z.boolean().optional(),
+  usable: z.boolean().optional(),
+  requestedModelId: z.string().min(1).optional(),
+  probe: modelProbeSchema.optional(),
+  at: z.iso.datetime().optional(),
+});
+export type ModelDiscoverResponse = z.infer<typeof modelDiscoverResponseSchema>;
+
+export const modelSaveRequestSchema = z.strictObject({
+  baseUrl: z.string().min(1).optional(),
+  modelId: z.string().min(1),
+  selection: z.enum(['auto', 'pinned']).optional(),
+  contextWindowTokens: z.number().int().positive().nullable().optional(),
+  maxOutputTokens: z.number().int().positive().nullable().optional(),
+  revision: z.number().int().nonnegative(),
+});
+export type ModelSaveRequest = z.infer<typeof modelSaveRequestSchema>;
+
+export const modelSaveResponseSchema = z.strictObject({
+  savedAt: z.iso.datetime(),
+  revision: z.number().int().nonnegative(),
+  settings: modelSettingsSchema,
+  credential: credentialStatusSchema,
+});
+export type ModelSaveResponse = z.infer<typeof modelSaveResponseSchema>;
 
 export const runtimeConfigGetResponseSchema = z.strictObject({
   path: z.string().min(1),
@@ -715,13 +962,14 @@ export const runtimeConfigGetResponseSchema = z.strictObject({
   config: runtimeConfigDocumentSchema.nullable(),
   error: runtimeConfigIssueSchema.nullable(),
   credential: credentialStatusSchema,
+  /** Model-only settings and their revision from ConfigAuthority. */
+  modelSettings: modelSettingsSchema.nullable().optional(),
+  modelRevision: z.number().int().nonnegative().optional(),
 });
 export type RuntimeConfigGetResponse = z.infer<typeof runtimeConfigGetResponseSchema>;
 
 export const runtimeConfigSaveRequestSchema = z.strictObject({
   config: runtimeConfigDocumentSchema,
-  /** 只写不读；服务端写入 `.secrets/model-key` 后不回显。 */
-  apiKey: z.string().min(1).max(8192).optional(),
 });
 export type RuntimeConfigSaveRequest = z.infer<typeof runtimeConfigSaveRequestSchema>;
 
@@ -810,15 +1058,12 @@ export type AssetVersionsRequest = z.infer<typeof assetVersionsRequestSchema>;
 /**
  * 非敏感设置（TRD §3.12、§9.4）。
  *
- * `settings.json` 是配置 `config.json` 的首版切片：只存模型档案名称、默认预算与
- * 语言；baseUrl、模型名与密钥都不在此处，密钥只存操作系统凭据引用。持久化形状
- * 放契约层，主进程、CLI 与测试共用同一份校验。
+ * 模型档案名称与语言；模型端点及其凭据由独立的模型配置入口管理。
  */
 export const settingsLanguageSchema = z.literal('zh-CN');
 
 export const settingsViewSchema = z.strictObject({
   modelProfileName: z.string().min(1).max(120).optional(),
-  defaultBudget: budgetPolicySchema,
   language: settingsLanguageSchema,
 });
 export type SettingsView = z.infer<typeof settingsViewSchema>;
@@ -826,7 +1071,6 @@ export type SettingsView = z.infer<typeof settingsViewSchema>;
 export const settingsUpdateSchema = z
   .strictObject({
     modelProfileName: z.string().min(1).max(120).optional(),
-    defaultBudget: budgetPolicySchema.optional(),
     language: settingsLanguageSchema.optional(),
   })
   .refine((value) => Object.values(value).some((entry) => entry !== undefined), {
@@ -838,7 +1082,6 @@ export type SettingsUpdate = z.infer<typeof settingsUpdateSchema>;
 export const storedSettingsSchema = z.strictObject({
   schemaVersion: z.literal(1),
   modelProfileName: z.string().min(1).max(120).optional(),
-  defaultBudget: budgetPolicySchema,
   language: settingsLanguageSchema,
   updatedAt: z.iso.datetime(),
 });
@@ -896,6 +1139,113 @@ export type LogReadResponse = z.infer<typeof logReadResponseSchema>;
 
 /* ------------------------------------------------------------------- session */
 
+/** Strict action-journal entry shape returned by `session:resume` (T16). */
+export const actionJournalEntrySchema = z.strictObject({
+  runId: idSchema,
+  stepId: idSchema,
+  actionId: idSchema,
+  actionDigest: idSchema,
+  intent: z.string().min(1),
+  sideEffect: sideEffectLevelSchema,
+  recordedAt: z.iso.datetime(),
+  status: z.enum(['intent', 'dispatching', 'not_sent', 'sent', 'unknown']),
+  dispatchDetail: z.string().min(1).optional(),
+  dispatchedAt: z.iso.datetime().optional(),
+  verification: z
+    .strictObject({
+      passed: z.boolean(),
+      assertions: z.array(assertionResultSchema),
+      evidenceRefs: z.array(evidenceRefSchema).optional(),
+      frameSha256: contentHashSchema.optional(),
+      note: z.string().min(1).optional(),
+      recordedAt: z.iso.datetime(),
+    })
+    .optional(),
+  lastRecordedAt: z.iso.datetime(),
+});
+export type ActionJournalEntryView = z.infer<typeof actionJournalEntrySchema>;
+
+export const RESTORE_BLOCKED_REASONS = [
+  'session_invalid',
+  'session_missing',
+  'run_missing',
+  'checkpoint_missing',
+  'checkpoint_invalid',
+  'journal_invalid',
+  'pending_side_effect',
+  'action_outcome_unknown',
+  'trace_invalid',
+  'trace_mismatch',
+  'ledger_invalid',
+  'workspace_mismatch',
+] as const;
+export const restoreBlockedReasonSchema = z.enum(RESTORE_BLOCKED_REASONS);
+export type RestoreBlockedReason = z.infer<typeof restoreBlockedReasonSchema>;
+
+const resumeTraceIntegritySchema = z.strictObject({
+  seq: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+  sha256: contentHashSchema,
+  tornBytes: z.number().int().nonnegative(),
+});
+
+/** Work rounds store a goal item without `mode`; GUI items use the full shape. */
+const resumeConversationItemSchema = z.union([
+  conversationItemSchema,
+  z.strictObject({
+    kind: z.literal('user_goal'),
+    itemId: idSchema,
+    text: z.string().min(1),
+    at: z.iso.datetime(),
+  }),
+]);
+
+/** Strict `ResumeView` response for `capyagent:session:resume` (T16). */
+export const resumeViewSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  sessionId: idSchema,
+  runId: idSchema,
+  source: z.enum(['gui', 'work']).optional(),
+  mode: runModeSchema.optional(),
+  status: z.enum(['ready', 'blocked', 'terminal', 'missing']),
+  available: z.boolean(),
+  readOnly: z.boolean(),
+  resumedFrom: z.number().int().nonnegative().optional(),
+  checkpoint: runCheckpointSchema.optional(),
+  traceSeq: z.number().int().nonnegative().optional(),
+  traceIntegrity: resumeTraceIntegritySchema.optional(),
+  tailRepaired: z.boolean(),
+  workflowRef: workflowRefSchema.optional(),
+  budget: budgetSnapshotSchema.optional(),
+  ledgerSpend: budgetSnapshotSchema.optional(),
+  restoredSpend: budgetSnapshotSchema.optional(),
+  pendingSideEffects: z.array(pendingSideEffectSchema),
+  pendingActions: z.array(actionJournalEntrySchema),
+  recoveredNotSent: z.array(actionJournalEntrySchema),
+  blockedReason: restoreBlockedReasonSchema.optional(),
+  detail: z.string().min(1).optional(),
+  terminal: terminalStateSchema.optional(),
+  terminalReason: z.string().min(1).optional(),
+  items: z.array(resumeConversationItemSchema),
+  history: historyLayerSchema.optional(),
+  summarySource: z.enum(['model', 'deterministic']).optional(),
+  requiresProbe: z.boolean(),
+  discarded: z.strictObject({
+    leases: z.literal(true),
+    handles: z.literal(true),
+    approvals: z.literal(true),
+  }),
+  checkpointPreserved: z.boolean(),
+  sessionUpdatedAt: z.string().min(1).optional(),
+});
+export type ResumeView = z.infer<typeof resumeViewSchema>;
+
+export const sessionResumeRequestSchema = z.strictObject({
+  sessionId: idSchema,
+  runId: idSchema,
+});
+export type SessionResumeRequest = z.infer<typeof sessionResumeRequestSchema>;
+
 export const sessionViewSchema = z.strictObject({
   session: sessionSummarySchema,
   items: z.array(conversationItemSchema),
@@ -913,145 +1263,243 @@ const voidResponse = z.null();
 
 /** invoke 通道 → 请求/响应载荷。键即通道名，顺序与 TRD §7.2 表格一致。 */
 export const IPC_INVOKE_CHANNELS = {
-  'lingyi:session:list': { request: emptyRequest, response: z.array(sessionSummarySchema) },
-  'lingyi:session:open': {
+  'capyagent:session:list': { request: emptyRequest, response: z.array(sessionSummarySchema) },
+  'capyagent:session:open': {
     request: z.strictObject({ sessionId: idSchema }),
     response: sessionViewSchema,
   },
-  'lingyi:goal:submit': { request: goalSubmitRequestSchema, response: goalAcceptanceSchema },
-  'lingyi:workspace:check': {
+  'capyagent:session:resume': {
+    request: sessionResumeRequestSchema,
+    response: resumeViewSchema,
+  },
+  'capyagent:goal:submit': { request: goalSubmitRequestSchema, response: goalAcceptanceSchema },
+  'capyagent:workspace:check': {
     request: workspaceCheckRequestSchema,
     response: workspaceCheckResponseSchema,
   },
-  'lingyi:workspace:choose': { request: emptyRequest, response: workspaceChooseResponseSchema },
-  'lingyi:path:choose': {
+  'capyagent:workspace:choose': { request: emptyRequest, response: workspaceChooseResponseSchema },
+  'capyagent:path:choose': {
     request: pathChooseRequestSchema,
     response: workspaceChooseResponseSchema,
   },
-  'lingyi:record:start': { request: recordStartRequestSchema, response: recordStartResponseSchema },
-  'lingyi:record:stop': { request: recordStopRequestSchema, response: recordStopResponseSchema },
-  'lingyi:record:status': {
+  'capyagent:record:start': {
+    request: recordStartRequestSchema,
+    response: recordStartResponseSchema,
+  },
+  'capyagent:record:stop': { request: recordStopRequestSchema, response: recordStopResponseSchema },
+  'capyagent:record:status': {
     request: recordStatusRequestSchema,
     response: recordStatusResponseSchema,
   },
-  'lingyi:run:subscribe': {
+  'capyagent:run:subscribe': {
     request: z.strictObject({
       runId: idSchema,
       fromSeq: z.number().int().nonnegative(),
     }),
     response: z.strictObject({ lastSeq: z.number().int().nonnegative() }),
   },
-  'lingyi:run:snapshot': {
+  'capyagent:run:snapshot': {
     request: z.strictObject({ runId: idSchema }),
     response: runSnapshotSchema,
   },
-  'lingyi:run:evidence': {
+  'capyagent:run:evidence': {
     request: z.strictObject({ runId: idSchema }),
     response: runEvidenceSchema,
   },
-  'lingyi:run:correct': {
+  'capyagent:run:correct': {
     request: correctionRequestSchema,
     response: correctionReceiptSchema,
   },
-  'lingyi:run:stop': { request: z.strictObject({ runId: idSchema }), response: stopReceiptSchema },
-  'lingyi:run:interruptStep': {
+  'capyagent:run:stop': {
+    request: z.strictObject({ runId: idSchema }),
+    response: stopReceiptSchema,
+  },
+  'capyagent:run:interruptStep': {
     request: z.strictObject({ runId: idSchema }),
     response: cancelStepResultSchema,
   },
-  'lingyi:run:pause': { request: z.strictObject({ runId: idSchema }), response: voidResponse },
-  'lingyi:run:resume': {
+  'capyagent:run:cancelWorker': {
+    request: z.strictObject({ runId: idSchema, agentId: idSchema }),
+    response: z.strictObject({ accepted: z.boolean() }),
+  },
+  'capyagent:run:pause': { request: z.strictObject({ runId: idSchema }), response: voidResponse },
+  'capyagent:run:resume': {
     request: resumeRunRequestSchema,
     response: resumeReceiptSchema,
   },
-  'lingyi:candidate:get': {
+  'capyagent:candidate:get': {
     request: z.strictObject({ candidateId: idSchema }),
     response: candidateViewSchema,
   },
-  'lingyi:candidate:edit': {
+  'capyagent:candidate:edit': {
     request: candidateEditRequestSchema,
     response: z.strictObject({ candidateId: idSchema }),
   },
-  'lingyi:candidate:publish': {
+  'capyagent:candidate:publish': {
     request: z.strictObject({
       candidateId: idSchema,
       acknowledgedBadges: z.array(z.string().min(1)),
     }),
     response: publishedRefSchema,
   },
-  'lingyi:candidate:validate': {
+  'capyagent:candidate:validate': {
     request: z.strictObject({ candidateId: idSchema }),
     response: validationSummarySchema,
   },
-  'lingyi:candidate:validate:cancel': {
+  'capyagent:candidate:validate:cancel': {
     request: z.strictObject({ candidateId: idSchema }),
     response: voidResponse,
   },
-  'lingyi:candidate:reject': {
+  'capyagent:candidate:reject': {
     request: z.strictObject({ candidateId: idSchema, reason: z.string().min(1).optional() }),
     response: voidResponse,
   },
-  'lingyi:auth:respond': {
+  'capyagent:auth:respond': {
     request: authorizationDecisionSchema,
     response: authReceiptSchema,
   },
-  'lingyi:capability:get': { request: emptyRequest, response: capabilitySnapshotSchema },
-  'lingyi:capability:listWindows': {
+  'capyagent:policy:get': { request: emptyRequest, response: policyViewSchema },
+  'capyagent:policy:setMode': {
+    request: policySetModeRequestSchema,
+    response: policyViewSchema,
+  },
+  'capyagent:policy:toggleRule': {
+    request: policyToggleRuleRequestSchema,
+    response: policyViewSchema,
+  },
+  'capyagent:policy:deleteRule': {
+    request: policyDeleteRuleRequestSchema,
+    response: policyViewSchema,
+  },
+  'capyagent:policy:revokeAll': { request: emptyRequest, response: policyViewSchema },
+  'capyagent:capability:get': { request: emptyRequest, response: capabilitySnapshotSchema },
+  'capyagent:capability:listWindows': {
     request: windowFilterSchema,
     response: z.array(windowSummarySchema),
   },
-  'lingyi:capability:bind': {
+  'capyagent:capability:bind': {
     request: windowTargetSchema,
     response: z.strictObject({ jobId: idSchema }),
   },
-  'lingyi:capability:reprobe': {
+  'capyagent:capability:reprobe': {
     request: z.strictObject({ reason: z.enum(['user_request', 'input_anomaly']) }),
     response: z.strictObject({ jobId: idSchema }),
   },
-  'lingyi:budget:get': {
-    request: z.strictObject({ runId: idSchema.optional(), mode: runModeSchema.optional() }),
-    response: z.strictObject({
-      policy: budgetPolicySchema,
-      snapshot: budgetSnapshotSchema,
-    }),
+  'capyagent:budget:get': {
+    request: z.strictObject({ runId: idSchema.optional() }),
+    response: z.strictObject({ snapshot: budgetSnapshotSchema }),
   },
-  'lingyi:schedule:list': { request: emptyRequest, response: z.array(scheduleSummarySchema) },
-  'lingyi:schedule:create': {
+  'capyagent:schedule:list': { request: emptyRequest, response: z.array(scheduleSummarySchema) },
+  'capyagent:schedule:create': {
     request: scheduleCreateRequestSchema,
     response: scheduleSummarySchema,
   },
-  'lingyi:schedule:cancel': {
+  'capyagent:schedule:cancel': {
     request: scheduleCancelRequestSchema,
     response: voidResponse,
   },
-  'lingyi:activity:today': { request: emptyRequest, response: activitySummarySchema },
-  'lingyi:runtime-config:get': { request: emptyRequest, response: runtimeConfigGetResponseSchema },
-  'lingyi:runtime-config:save': {
+  'capyagent:activity:today': { request: emptyRequest, response: activitySummarySchema },
+  'capyagent:runtime-config:get': {
+    request: emptyRequest,
+    response: runtimeConfigGetResponseSchema,
+  },
+  'capyagent:runtime-config:save': {
     request: runtimeConfigSaveRequestSchema,
     response: runtimeConfigSaveResponseSchema,
   },
-  'lingyi:runtime-config:open': { request: emptyRequest, response: voidResponse },
-  'lingyi:asset:list': {
+  'capyagent:runtime-config:open': { request: emptyRequest, response: voidResponse },
+  'capyagent:model:stage': {
+    request: modelStageRequestSchema,
+    response: modelStageResponseSchema,
+  },
+  'capyagent:model:discover': {
+    request: modelDiscoverRequestSchema,
+    response: modelDiscoverResponseSchema,
+  },
+  'capyagent:model:save': { request: modelSaveRequestSchema, response: modelSaveResponseSchema },
+  'capyagent:asset:list': {
     request: assetListRequestSchema,
     response: z.array(assetSummarySchema),
   },
-  'lingyi:asset:get': { request: assetGetRequestSchema, response: assetViewSchema },
-  'lingyi:asset:versions': {
+  'capyagent:asset:get': { request: assetGetRequestSchema, response: assetViewSchema },
+  'capyagent:asset:versions': {
     request: assetVersionsRequestSchema,
     response: z.array(assetVersionSummarySchema),
   },
-  'lingyi:settings:get': { request: emptyRequest, response: settingsViewSchema },
-  'lingyi:settings:set': { request: settingsUpdateSchema, response: settingsViewSchema },
-  'lingyi:logs:list': {
+  'capyagent:settings:get': { request: emptyRequest, response: settingsViewSchema },
+  'capyagent:settings:set': { request: settingsUpdateSchema, response: settingsViewSchema },
+  'capyagent:logs:list': {
     request: logListRequestSchema,
     response: z.array(logFileSummarySchema).max(200),
   },
-  'lingyi:logs:read': { request: logReadRequestSchema, response: logReadResponseSchema },
+  'capyagent:logs:read': { request: logReadRequestSchema, response: logReadResponseSchema },
+  'capyagent:memory:list': {
+    request: z.strictObject({ scope: memoryScopeSchema.optional() }),
+    response: z.array(memoryFactSchema),
+  },
+  'capyagent:memory:save': {
+    request: z.strictObject({
+      fact: memoryFactInputSchema,
+      expectedRev: z.number().int().nonnegative(),
+    }),
+    response: memoryFactSchema,
+  },
+  'capyagent:memory:forget': {
+    request: z.strictObject({
+      id: z.string().min(1),
+      expectedRev: z.number().int().nonnegative(),
+    }),
+    response: memoryTombstoneSchema,
+  },
+  'capyagent:plugin:register': {
+    request: serverSpecSchema,
+    response: pluginServerListingSchema,
+  },
+  'capyagent:plugin:list': {
+    request: pluginListRequestSchema,
+    response: z.array(pluginServerListingSchema),
+  },
+  'capyagent:plugin:enable': {
+    request: pluginServerRefSchema,
+    response: pluginServerListingSchema,
+  },
+  'capyagent:plugin:disable': {
+    request: pluginServerRefSchema,
+    response: pluginServerListingSchema,
+  },
+  'capyagent:plugin:remove': {
+    request: pluginServerRefSchema,
+    response: voidResponse,
+  },
+  'capyagent:plugin:disclosure': {
+    request: pluginDisclosureRequestSchema,
+    response: pluginServerDisclosureSchema,
+  },
+  'capyagent:plan:get': {
+    request: planGetRequestSchema,
+    response: z.strictObject({
+      plan: planSchema,
+      events: z.array(planEventSchema),
+    }),
+  },
+  'capyagent:plan:revise': {
+    request: planReviseRequestSchema,
+    response: receiptSchema(planSchema),
+  },
+  'capyagent:plan:accept': {
+    request: planDecisionRequestSchema,
+    response: receiptSchema(planSchema),
+  },
+  'capyagent:plan:reject': {
+    request: planDecisionRequestSchema,
+    response: receiptSchema(planSchema),
+  },
 } as const;
 
 /** event 通道：只允许主进程 → 渲染进程。 */
 export const IPC_EVENT_CHANNELS = {
-  'lingyi:run:event': runEventBatchSchema,
-  'lingyi:capability:event': capabilityEventSchema,
+  'capyagent:run:event': runEventBatchSchema,
+  'capyagent:capability:event': capabilityEventSchema,
 } as const;
 
 export type InvokeChannelName = keyof typeof IPC_INVOKE_CHANNELS;
@@ -1067,7 +1515,7 @@ export const INVOKE_CHANNELS = Object.keys(IPC_INVOKE_CHANNELS) as InvokeChannel
 export const EVENT_CHANNELS = Object.keys(IPC_EVENT_CHANNELS) as EventChannelName[];
 
 const CHANNEL_NAME_PATTERN =
-  /^lingyi:(session|goal|record|run|candidate|auth|capability|budget|schedule|activity|runtime-config|asset|settings|logs|path):[a-z][A-Za-z]*$/;
+  /^capyagent:(session|goal|record|run|candidate|auth|policy|capability|budget|schedule|activity|runtime-config|model|asset|settings|logs|path|plugin|plan):[a-z][A-Za-z]*$/;
 
 export function isInvokeChannel(channel: string): channel is InvokeChannelName {
   return Object.hasOwn(IPC_INVOKE_CHANNELS, channel);

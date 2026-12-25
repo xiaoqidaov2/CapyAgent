@@ -16,7 +16,7 @@ import { resolveDefaultHookScript } from '../../src/main/services/real-service.j
  */
 
 test('打包产物存在 input-hook/hook.ps1 时优先使用 resourcesPath', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-hook-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-hook-'));
   try {
     const hookDir = path.join(root, 'input-hook');
     await mkdir(hookDir, { recursive: true });
@@ -29,7 +29,7 @@ test('打包产物存在 input-hook/hook.ps1 时优先使用 resourcesPath', asy
 });
 
 test('resourcesPath 下没有脚本时回退到仓库 resources/input-hook/hook.ps1', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-hook-empty-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-hook-empty-'));
   try {
     const resolved = resolveDefaultHookScript(root);
     assert.equal(path.basename(resolved), 'hook.ps1');

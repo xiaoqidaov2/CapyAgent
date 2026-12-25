@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { parseInvokeResult } from '../../src/contracts/ipc.js';
+import { LocalLogReader } from '../../src/core/logs/log-reader.js';
 import { createRouter } from '../../src/main/ipc/router.js';
 import { DemoGuiService } from '../../src/main/services/demo-service.js';
 import type { EventSink } from '../../src/main/services/gui-service.js';
+import { IpcLog } from '../../src/main/services/ipc-log.js';
 import { RealGuiService } from '../../src/main/services/real-service.js';
 
 /**
@@ -22,7 +24,7 @@ const SINK: EventSink = { runEvent: () => undefined, capabilityEvent: () => unde
 const CLOCK = { now: () => 1_767_000_000_000 };
 
 async function tempRoot(t: TestContext): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-logs-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-logs-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
   });
@@ -49,7 +51,7 @@ async function seed(root: string): Promise<void> {
 }
 
 function codeOf(error: unknown): string | undefined {
-  return error instanceof LingyiError ? error.code : undefined;
+  return error instanceof CapyAgentError ? error.code : undefined;
 }
 
 function failureCode(raw: unknown): string | undefined {
@@ -184,8 +186,8 @@ test('路由出口：日志响应过 Zod，越界错误回契约信封', async (
   });
 
   const listed = parseInvokeResult(
-    'lingyi:logs:list',
-    await router.dispatch('lingyi:logs:list', {
+    'capyagent:logs:list',
+    await router.dispatch('capyagent:logs:list', {
       requestId: 'r1',
       payload: { area: 'trace' },
     }),
@@ -198,8 +200,8 @@ test('路由出口：日志响应过 Zod，越界错误回契约信封', async (
   );
 
   const read = parseInvokeResult(
-    'lingyi:logs:read',
-    await router.dispatch('lingyi:logs:read', {
+    'capyagent:logs:read',
+    await router.dispatch('capyagent:logs:read', {
       requestId: 'r2',
       payload: { fileId: 'settings-audit.jsonl', maxLines: 1 },
     }),
@@ -211,7 +213,7 @@ test('路由出口：日志响应过 Zod，越界错误回契约信封', async (
 
   assert.equal(
     failureCode(
-      await router.dispatch('lingyi:logs:read', {
+      await router.dispatch('capyagent:logs:read', {
         requestId: 'r3',
         payload: { fileId: '../outside.log' },
       }),
@@ -232,4 +234,56 @@ test('演示服务返回示例日志，未知文件明确失败', () => {
     () => demo.readLog({ fileId: 'traces/missing/trace.jsonl' }),
     (error: unknown) => codeOf(error) === ERROR.LOG_FILE_NOT_FOUND,
   );
+});
+
+test('T07: runtime.jsonl 错误日志可通过只读日志读取器按阶段/关联 ID/耗时查询', async (t) => {
+  const root = await tempRoot(t);
+  const writer = new IpcLog({ dataRoot: root, now: () => 1_767_000_000_000 });
+  await writer.ipcError({
+    phase: 'dispatch',
+    requestId: 'req-1',
+    runId: 'run-1',
+    agentId: 'agent-1',
+    stepId: 'step-1',
+    code: 'IPC_PAYLOAD_INVALID',
+    durationMs: 15,
+  });
+  await writer.modelError({
+    phase: 'request',
+    requestId: 'req-2',
+    runId: 'run-1',
+    agentId: 'agent-2',
+    stepId: 'step-2',
+    code: 'MODEL_TIMEOUT',
+    durationMs: 300,
+  });
+  await writer.deviceError({
+    phase: 'capture',
+    requestId: 'req-3',
+    runId: 'run-2',
+    agentId: 'agent-1',
+    stepId: 'step-3',
+    code: 'DEVICE_CAPTURE_FAILED',
+    durationMs: 5,
+  });
+  const reader = new LocalLogReader(root);
+  const byRun = await reader.queryRuntime({ runId: 'run-1' });
+  assert.deepEqual(
+    byRun.map((entry) => entry.requestId),
+    ['req-1', 'req-2'],
+  );
+  const byAgent = await reader.queryRuntime({ agentId: 'agent-1' });
+  assert.deepEqual(
+    byAgent.map((entry) => entry.requestId),
+    ['req-1', 'req-3'],
+  );
+  const slow = await reader.queryRuntime({ minDurationMs: 100 });
+  assert.deepEqual(
+    slow.map((entry) => entry.code),
+    ['MODEL_TIMEOUT'],
+  );
+  const byPhase = await reader.queryRuntime({ phase: 'capture' });
+  assert.equal(byPhase[0]?.source, 'device');
+  // Runtime logs stay outside the area-restricted read-only registry.
+  assert.deepEqual(await reader.list({}), []);
 });

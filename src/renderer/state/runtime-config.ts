@@ -1,11 +1,13 @@
+import { EndpointUrlError, normalizeEndpointUrl } from '../../contracts/endpoint.js';
+import type { FactSource, ModelChoiceView, ModelFact } from '../../contracts/ipc.js';
 import { T } from '../i18n/zh-CN.js';
 
 /**
  * 运行配置表单的纯状态逻辑：配置文档 ⇄ 草稿字符串，以及保存前的逐字段校验。
  *
  * 表单把数字与数组都当文本编辑（逐行、JSON 文本域），提交时统一转换；这里不访问
- * IPC 也不读文件，服务端 `parseGuiRuntimeConfig` 仍是唯一权威校验。时长在界面上
- * 用秒/分钟，写入配置时换算回毫秒，存储口径不变。
+ * IPC 也不读文件，服务端 `parseGuiRuntimeConfig` 仍是唯一权威校验。界面上的秒
+ * 写入配置时换算回毫秒。
  */
 
 export const HOST_INTEGRITY_LEVELS = ['untrusted', 'low', 'medium', 'high', 'system'] as const;
@@ -14,8 +16,56 @@ export type HostIntegrityLevel = (typeof HOST_INTEGRITY_LEVELS)[number];
 export const RECOGNIZER_CHOICES = ['maa', 'none'] as const;
 export type RecognizerChoice = (typeof RECOGNIZER_CHOICES)[number];
 
-export const MODEL_PROVIDERS = ['deepseek', 'custom'] as const;
-export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
+export type ConfiguredModelFactsInput = {
+  readonly id: string;
+  readonly name?: string;
+  readonly contextWindowTokens?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly imageInput?: boolean | undefined;
+};
+
+/** Configured limits only; missing values stay explicitly unknown, never vendor defaults. */
+export function configuredModelFacts(input: ConfiguredModelFactsInput): ModelChoiceView {
+  const configured = <T>(value: T | undefined): ModelFact<T> =>
+    value === undefined ? { value: null, source: 'unknown' } : { value, source: 'configured' };
+  return {
+    id: input.id,
+    name: input.name ?? input.id,
+    contextWindow: configured(input.contextWindowTokens),
+    maxOutputTokens: configured(input.maxOutputTokens),
+    imageInput: configured(input.imageInput),
+    tools: { value: null, source: 'unknown' },
+    pricing: { value: null, source: 'unknown' },
+    cache: { value: null, source: 'unknown' },
+    status: 'candidate',
+  };
+}
+
+export function discoveryReasonLabel(reason: string): string {
+  if (reason.startsWith('recommended:')) {
+    return T.discovery.reasons.recommended.replace('{id}', reason.slice('recommended:'.length));
+  }
+  if (reason.startsWith('excluded:')) {
+    const [id, detail = ''] = reason.slice('excluded:'.length).split(':');
+    return T.discovery.reasons.excluded.replace('{id}', id ?? '').replace('{detail}', detail);
+  }
+  switch (reason) {
+    case 'verified_capabilities':
+      return T.discovery.reasons.verifiedCapabilities;
+    case 'context_window_satisfied':
+      return T.discovery.reasons.contextWindowSatisfied;
+    case 'candidate_unverified_capabilities':
+      return T.discovery.reasons.candidateUnverified;
+    case 'known_cost':
+      return T.discovery.reasons.knownCost;
+    case 'stable_id_sort':
+      return T.discovery.reasons.stableIdSort;
+    case 'no_compatible_model':
+      return T.discovery.reasons.noCompatibleModel;
+    default:
+      return reason;
+  }
+}
 
 export type CredentialMode = 'keep' | 'env';
 
@@ -26,39 +76,75 @@ export type RuntimeConfigDraft = {
   allowRoots: string;
   hostIntegrity: HostIntegrityLevel;
   recognizer: RecognizerChoice;
-  taskGoalType: string;
+  readonly legacyTaskGoalType?: string;
+  /** 表单不编辑的模型限额：原样保留，保存时不能悄悄删掉手写配置。 */
+  readonly preservedModelLimits?: {
+    readonly contextWindowTokens?: number;
+    readonly maxOutputTokens?: number;
+  };
   goalAssertions: string;
-  modelProvider: ModelProvider;
   modelBaseUrl: string;
-  modelEndpointId: string;
   modelId: string;
   apiKeyFile: string;
   credentialMode: CredentialMode;
   modelTimeoutSeconds: string;
-  maxSteps: string;
-  maxDurationMinutes: string;
-  maxTokens: string;
-  maxCostUsd: string;
   settleSeconds: string;
   foreground: boolean;
 };
 
 export type RuntimeConfigErrors = Partial<Record<keyof RuntimeConfigDraft, string>>;
 
-export const DEFAULT_RUNTIME_BUDGET = {
-  maxSteps: 12,
-  maxDurationMs: 600_000,
-  maxTokens: 200_000,
-} as const;
-
 export const DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
 
-/** 未填地址或指向默认端点时按 DeepSeek 处理，其余地址都是自定义 OpenAI 兼容服务。 */
-export function providerForBaseUrl(baseUrl: string): ModelProvider {
-  const trimmed = baseUrl.trim();
-  return trimmed.length === 0 || trimmed.replace(/\/+$/, '') === DEEPSEEK_BASE_URL
-    ? 'deepseek'
-    : 'custom';
+type ModelBaseUrlCheck =
+  | { readonly ok: true; readonly normalized: string }
+  | { readonly ok: false; readonly message: string };
+
+export function checkModelBaseUrl(raw: string): ModelBaseUrlCheck {
+  try {
+    return { ok: true, normalized: normalizeEndpointUrl(raw) };
+  } catch (error) {
+    if (!(error instanceof EndpointUrlError)) throw error;
+    return {
+      ok: false,
+      message:
+        error.code === 'https_required'
+          ? T.runtimeConfig.errors.modelHttpsRequired
+          : T.runtimeConfig.errors.modelUrl,
+    };
+  }
+}
+
+/** Display helpers that respect fact provenance rather than guessing. */
+export function modelContextLabel(choice: ModelChoiceView): string {
+  if (choice.contextWindow.value === null) {
+    return `上下文未知（${factSourceLabel(choice.contextWindow.source)}）`;
+  }
+  return `上下文窗口 ${choice.contextWindow.value} tokens（${factSourceLabel(
+    choice.contextWindow.source,
+  )}）`;
+}
+
+export function modelOutputLabel(choice: ModelChoiceView): string {
+  if (choice.maxOutputTokens.value === null) {
+    return `最大输出未知（${factSourceLabel(choice.maxOutputTokens.source)}）`;
+  }
+  return `最大输出 ${choice.maxOutputTokens.value} tokens（${factSourceLabel(
+    choice.maxOutputTokens.source,
+  )}）`;
+}
+
+export function factSourceLabel(source: FactSource): string {
+  switch (source) {
+    case 'reported':
+      return '端点报告';
+    case 'measured':
+      return '实测';
+    case 'configured':
+      return '用户配置';
+    default:
+      return '未知';
+  }
 }
 
 function textOf(value: unknown): string {
@@ -75,26 +161,15 @@ function lineTextOf(value: unknown): string {
   return value.filter((entry): entry is string => typeof entry === 'string').join('\n');
 }
 
-function numberTextOf(value: unknown, fallback: number): string {
-  return typeof value === 'number' && Number.isFinite(value) ? String(value) : String(fallback);
-}
-
-/** 毫秒 → 分钟文本；600000 → "10"，90000 → "1.5"。 */
-function minutesTextOf(value: unknown, fallbackMs: number): string {
-  const ms = typeof value === 'number' && Number.isFinite(value) ? value : fallbackMs;
-  return String(Number((ms / 60_000).toFixed(3)));
-}
-
 /** 毫秒 → 秒文本；缺省时返回空串，交给占位提示说明默认值。 */
 function secondsTextOf(value: unknown): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '';
   return String(Number((value / 1_000).toFixed(3)));
 }
 
-/** 配置文档（或缺失）→ 可编辑草稿；缺失时只给预算/识别默认值，不伪造路径。 */
+/** 配置文档（或缺失）→ 可编辑草稿；缺失时不伪造路径。 */
 export function runtimeConfigDraft(config: Record<string, unknown> | null): RuntimeConfigDraft {
   const source = config ?? {};
-  const budget = recordOf(source.budget);
   const model = recordOf(source.model);
   const integrity =
     HOST_INTEGRITY_LEVELS.find((level) => level === source.hostIntegrity) ?? 'medium';
@@ -108,24 +183,27 @@ export function runtimeConfigDraft(config: Record<string, unknown> | null): Runt
     allowRoots: lineTextOf(source.allowRoots),
     hostIntegrity: integrity,
     recognizer,
-    taskGoalType: textOf(source.taskGoalType) || 'custom',
+    ...(typeof source.taskGoalType === 'string' ? { legacyTaskGoalType: source.taskGoalType } : {}),
+    ...(typeof model.contextWindowTokens === 'number' || typeof model.maxOutputTokens === 'number'
+      ? {
+          preservedModelLimits: {
+            ...(typeof model.contextWindowTokens === 'number'
+              ? { contextWindowTokens: model.contextWindowTokens }
+              : {}),
+            ...(typeof model.maxOutputTokens === 'number'
+              ? { maxOutputTokens: model.maxOutputTokens }
+              : {}),
+          },
+        }
+      : {}),
     goalAssertions: Array.isArray(source.goalAssertions)
       ? JSON.stringify(source.goalAssertions, null, 2)
       : '',
-    modelProvider: providerForBaseUrl(baseUrl),
     modelBaseUrl: baseUrl,
-    modelEndpointId: textOf(model.endpointId),
     modelId: textOf(model.modelId),
     apiKeyFile,
     credentialMode: apiKeyFile.length > 0 ? 'keep' : 'env',
     modelTimeoutSeconds: secondsTextOf(source.modelTimeoutMs),
-    maxSteps: numberTextOf(budget.maxSteps, DEFAULT_RUNTIME_BUDGET.maxSteps),
-    maxDurationMinutes: minutesTextOf(budget.maxDurationMs, DEFAULT_RUNTIME_BUDGET.maxDurationMs),
-    maxTokens: numberTextOf(budget.maxTokens, DEFAULT_RUNTIME_BUDGET.maxTokens),
-    maxCostUsd:
-      typeof recordOf(budget.maxCost).amount === 'number'
-        ? String(recordOf(budget.maxCost).amount)
-        : '',
     settleSeconds: secondsTextOf(source.settleMs),
     foreground: source.foreground === true,
   };
@@ -163,52 +241,17 @@ export function validateRuntimeConfigDraft(draft: RuntimeConfigDraft): {
   const errors: RuntimeConfigErrors = {};
 
   const executable = draft.executable.trim();
-  if (executable.length === 0) errors.executable = T.runtimeConfig.errors.executable;
   const gameProfilePath = draft.gameProfilePath.trim();
-  if (gameProfilePath.length === 0) {
-    errors.gameProfilePath = T.runtimeConfig.errors.gameProfilePath;
-  }
 
   let goalAssertions: unknown[] | undefined;
   const assertionsText = draft.goalAssertions.trim();
-  if (assertionsText.length === 0) {
-    errors.goalAssertions = T.runtimeConfig.errors.goalAssertionsEmpty;
-  } else {
+  if (assertionsText.length > 0) {
     try {
       const parsed: unknown = JSON.parse(assertionsText);
       if (Array.isArray(parsed) && parsed.length > 0) goalAssertions = parsed;
       else errors.goalAssertions = T.runtimeConfig.errors.goalAssertionsEmpty;
     } catch {
       errors.goalAssertions = T.runtimeConfig.errors.goalAssertionsJson;
-    }
-  }
-
-  const maxSteps = positiveIntegerText(draft.maxSteps);
-  if (maxSteps === undefined) errors.maxSteps = T.runtimeConfig.errors.positiveInteger;
-  const maxTokens = positiveIntegerText(draft.maxTokens);
-  if (maxTokens === undefined) errors.maxTokens = T.runtimeConfig.errors.positiveInteger;
-
-  const durationMinutes = decimalText(draft.maxDurationMinutes);
-  const maxDurationMs =
-    durationMinutes === undefined ? undefined : Math.round(durationMinutes * 60_000);
-  if (
-    durationMinutes === undefined ||
-    durationMinutes <= 0 ||
-    maxDurationMs === undefined ||
-    !Number.isSafeInteger(maxDurationMs) ||
-    maxDurationMs <= 0
-  ) {
-    errors.maxDurationMinutes = T.runtimeConfig.errors.durationMinutes;
-  }
-
-  let maxCost: { amount: number; currency: 'USD' } | undefined;
-  const costText = draft.maxCostUsd.trim();
-  if (costText.length > 0) {
-    const amount = decimalText(costText);
-    if (amount === undefined || amount < 0) {
-      errors.maxCostUsd = T.runtimeConfig.errors.maxCost;
-    } else {
-      maxCost = { amount, currency: 'USD' };
     }
   }
 
@@ -232,38 +275,25 @@ export function validateRuntimeConfigDraft(draft: RuntimeConfigDraft): {
     }
   }
 
-  const modelBaseUrl = draft.modelBaseUrl.trim();
-  if (modelBaseUrl.length > 0 && !/^https?:\/\//i.test(modelBaseUrl)) {
-    errors.modelBaseUrl = T.runtimeConfig.errors.modelUrl;
-  } else if (draft.modelProvider === 'custom' && modelBaseUrl.length === 0) {
-    errors.modelBaseUrl = T.runtimeConfig.errors.customBaseUrl;
+  let modelBaseUrl: string | undefined;
+  if (draft.modelBaseUrl.trim().length > 0) {
+    const check = checkModelBaseUrl(draft.modelBaseUrl);
+    if (check.ok) modelBaseUrl = check.normalized;
+    else errors.modelBaseUrl = check.message;
   }
-  const modelEndpointId = draft.modelEndpointId.trim();
   const modelId = draft.modelId.trim();
   const apiKeyFile = draft.apiKeyFile.trim();
 
-  if (
-    Object.keys(errors).length > 0 ||
-    goalAssertions === undefined ||
-    maxSteps === undefined ||
-    maxTokens === undefined ||
-    maxDurationMs === undefined
-  ) {
-    return { errors, config: null };
-  }
-
-  const budget: Record<string, unknown> = { maxSteps, maxDurationMs, maxTokens };
-  if (maxCost !== undefined) budget.maxCost = maxCost;
+  if (Object.keys(errors).length > 0) return { errors, config: null };
 
   const config: Record<string, unknown> = {
-    executable,
+    ...(executable.length === 0 ? {} : { executable }),
     executableArgs: linesOf(draft.executableArgs),
-    gameProfilePath,
+    ...(gameProfilePath.length === 0 ? {} : { gameProfilePath }),
     hostIntegrity: draft.hostIntegrity,
     recognizer: draft.recognizer,
-    taskGoalType: draft.taskGoalType.trim() || 'custom',
-    goalAssertions,
-    budget,
+    ...(draft.legacyTaskGoalType ? { taskGoalType: draft.legacyTaskGoalType } : {}),
+    ...(goalAssertions === undefined ? {} : { goalAssertions }),
     foreground: draft.foreground,
   };
   const allowRoots = linesOf(draft.allowRoots);
@@ -272,10 +302,15 @@ export function validateRuntimeConfigDraft(draft: RuntimeConfigDraft): {
   if (modelTimeoutMs !== undefined) config.modelTimeoutMs = modelTimeoutMs;
 
   const model: Record<string, unknown> = {};
-  if (modelBaseUrl.length > 0) model.baseUrl = modelBaseUrl;
-  if (modelEndpointId.length > 0) model.endpointId = modelEndpointId;
+  if (modelBaseUrl !== undefined) model.baseUrl = modelBaseUrl;
   if (modelId.length > 0) model.modelId = modelId;
   if (draft.credentialMode === 'keep' && apiKeyFile.length > 0) model.apiKeyFile = apiKeyFile;
+  if (draft.preservedModelLimits?.contextWindowTokens !== undefined) {
+    model.contextWindowTokens = draft.preservedModelLimits.contextWindowTokens;
+  }
+  if (draft.preservedModelLimits?.maxOutputTokens !== undefined) {
+    model.maxOutputTokens = draft.preservedModelLimits.maxOutputTokens;
+  }
   if (Object.keys(model).length > 0) config.model = model;
 
   return { errors, config };

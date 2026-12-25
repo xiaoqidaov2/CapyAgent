@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { WindowFacts, WindowQueryBackend } from '../../src/device/windows/win32-query.js';
 import { type Win32BindingLayer, WindowsDevice } from '../../src/device/windows/windows-device.js';
 
@@ -134,7 +134,7 @@ test('queryWindowState 对无应答查询仍在 40s 预算处报 DEVICE_TIMEOUT'
   await assert.rejects(
     pending,
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.DEVICE_TIMEOUT &&
       /queryWindowState timed out after 40000ms/.test(error.message),
   );

@@ -25,115 +25,191 @@ import type {
 export type Awaitable<T> = T | Promise<T>;
 
 export type GuiService = {
-  listSessions(): Awaitable<InvokeResponseOf<'lingyi:session:list'>>;
-  openSession(payload: InvokeRequestOf<'lingyi:session:open'>): Awaitable<SessionView>;
+  listSessions(): Awaitable<InvokeResponseOf<'capyagent:session:list'>>;
+  openSession(payload: InvokeRequestOf<'capyagent:session:open'>): Awaitable<SessionView>;
+  resumeSession(
+    payload: InvokeRequestOf<'capyagent:session:resume'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:session:resume'>>;
   submitGoal(payload: GoalSubmitRequest): Awaitable<GoalAcceptance>;
   checkWorkspace(
-    payload: InvokeRequestOf<'lingyi:workspace:check'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:workspace:check'>>;
+    payload: InvokeRequestOf<'capyagent:workspace:check'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:workspace:check'>>;
   chooseWorkspace(
-    payload: InvokeRequestOf<'lingyi:workspace:choose'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:workspace:choose'>>;
+    payload: InvokeRequestOf<'capyagent:workspace:choose'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:workspace:choose'>>;
   choosePath(
-    payload: InvokeRequestOf<'lingyi:path:choose'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:path:choose'>>;
+    payload: InvokeRequestOf<'capyagent:path:choose'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:path:choose'>>;
   startRecording(
-    payload: InvokeRequestOf<'lingyi:record:start'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:record:start'>>;
+    payload: InvokeRequestOf<'capyagent:record:start'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:record:start'>>;
   stopRecording(
-    payload: InvokeRequestOf<'lingyi:record:stop'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:record:stop'>>;
+    payload: InvokeRequestOf<'capyagent:record:stop'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:record:stop'>>;
   recordingStatus(
-    payload: InvokeRequestOf<'lingyi:record:status'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:record:status'>>;
+    payload: InvokeRequestOf<'capyagent:record:status'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:record:status'>>;
   subscribeRun(
-    payload: InvokeRequestOf<'lingyi:run:subscribe'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:run:subscribe'>>;
+    payload: InvokeRequestOf<'capyagent:run:subscribe'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:run:subscribe'>>;
   runSnapshot(
-    payload: InvokeRequestOf<'lingyi:run:snapshot'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:run:snapshot'>>;
+    payload: InvokeRequestOf<'capyagent:run:snapshot'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:run:snapshot'>>;
   runEvidence(
-    payload: InvokeRequestOf<'lingyi:run:evidence'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:run:evidence'>>;
+    payload: InvokeRequestOf<'capyagent:run:evidence'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:run:evidence'>>;
   correctRun(
-    payload: InvokeRequestOf<'lingyi:run:correct'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:run:correct'>>;
-  stopRun(payload: InvokeRequestOf<'lingyi:run:stop'>): Awaitable<StopReceipt>;
+    payload: InvokeRequestOf<'capyagent:run:correct'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:run:correct'>>;
+  stopRun(payload: InvokeRequestOf<'capyagent:run:stop'>): Awaitable<StopReceipt>;
   interruptStep(
-    payload: InvokeRequestOf<'lingyi:run:interruptStep'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:run:interruptStep'>>;
-  pauseRun(payload: InvokeRequestOf<'lingyi:run:pause'>): Awaitable<null>;
+    payload: InvokeRequestOf<'capyagent:run:interruptStep'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:run:interruptStep'>>;
+  cancelWorker(
+    payload: InvokeRequestOf<'capyagent:run:cancelWorker'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:run:cancelWorker'>>;
+  pauseRun(payload: InvokeRequestOf<'capyagent:run:pause'>): Awaitable<null>;
   resumeRun(
-    payload: InvokeRequestOf<'lingyi:run:resume'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:run:resume'>>;
-  getCandidate(payload: InvokeRequestOf<'lingyi:candidate:get'>): Awaitable<CandidateView>;
+    payload: InvokeRequestOf<'capyagent:run:resume'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:run:resume'>>;
+  getCandidate(payload: InvokeRequestOf<'capyagent:candidate:get'>): Awaitable<CandidateView>;
   editCandidate(
-    payload: InvokeRequestOf<'lingyi:candidate:edit'>,
+    payload: InvokeRequestOf<'capyagent:candidate:edit'>,
   ): Awaitable<{ candidateId: string }>;
   publishCandidate(
-    payload: InvokeRequestOf<'lingyi:candidate:publish'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:candidate:publish'>>;
+    payload: InvokeRequestOf<'capyagent:candidate:publish'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:candidate:publish'>>;
   validateCandidate(
-    payload: InvokeRequestOf<'lingyi:candidate:validate'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:candidate:validate'>>;
+    payload: InvokeRequestOf<'capyagent:candidate:validate'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:candidate:validate'>>;
   cancelCandidateValidation(
-    payload: InvokeRequestOf<'lingyi:candidate:validate:cancel'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:candidate:validate:cancel'>>;
-  rejectCandidate(payload: InvokeRequestOf<'lingyi:candidate:reject'>): Awaitable<null>;
+    payload: InvokeRequestOf<'capyagent:candidate:validate:cancel'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:candidate:validate:cancel'>>;
+  rejectCandidate(payload: InvokeRequestOf<'capyagent:candidate:reject'>): Awaitable<null>;
   respondAuthorization(
-    payload: InvokeRequestOf<'lingyi:auth:respond'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:auth:respond'>>;
-  getCapability(payload: InvokeRequestOf<'lingyi:capability:get'>): Awaitable<CapabilitySnapshot>;
+    payload: InvokeRequestOf<'capyagent:auth:respond'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:auth:respond'>>;
+  getPolicy(
+    payload: InvokeRequestOf<'capyagent:policy:get'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:policy:get'>>;
+  setPolicyMode(
+    payload: InvokeRequestOf<'capyagent:policy:setMode'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:policy:setMode'>>;
+  togglePolicyRule(
+    payload: InvokeRequestOf<'capyagent:policy:toggleRule'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:policy:toggleRule'>>;
+  deletePolicyRule(
+    payload: InvokeRequestOf<'capyagent:policy:deleteRule'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:policy:deleteRule'>>;
+  revokeAllPolicyRules(
+    payload: InvokeRequestOf<'capyagent:policy:revokeAll'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:policy:revokeAll'>>;
+  getCapability(
+    payload: InvokeRequestOf<'capyagent:capability:get'>,
+  ): Awaitable<CapabilitySnapshot>;
   listWindows(
-    payload: InvokeRequestOf<'lingyi:capability:listWindows'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:capability:listWindows'>>;
-  bindWindow(payload: InvokeRequestOf<'lingyi:capability:bind'>): Awaitable<{ jobId: string }>;
-  reprobe(payload: InvokeRequestOf<'lingyi:capability:reprobe'>): Awaitable<{ jobId: string }>;
+    payload: InvokeRequestOf<'capyagent:capability:listWindows'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:capability:listWindows'>>;
+  bindWindow(payload: InvokeRequestOf<'capyagent:capability:bind'>): Awaitable<{ jobId: string }>;
+  reprobe(payload: InvokeRequestOf<'capyagent:capability:reprobe'>): Awaitable<{ jobId: string }>;
   getBudget(
-    payload: InvokeRequestOf<'lingyi:budget:get'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:budget:get'>>;
+    payload: InvokeRequestOf<'capyagent:budget:get'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:budget:get'>>;
   listSchedules(
-    payload: InvokeRequestOf<'lingyi:schedule:list'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:schedule:list'>>;
+    payload: InvokeRequestOf<'capyagent:schedule:list'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:schedule:list'>>;
   createSchedule(
-    payload: InvokeRequestOf<'lingyi:schedule:create'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:schedule:create'>>;
+    payload: InvokeRequestOf<'capyagent:schedule:create'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:schedule:create'>>;
   cancelSchedule(
-    payload: InvokeRequestOf<'lingyi:schedule:cancel'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:schedule:cancel'>>;
+    payload: InvokeRequestOf<'capyagent:schedule:cancel'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:schedule:cancel'>>;
   todayActivity(
-    payload: InvokeRequestOf<'lingyi:activity:today'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:activity:today'>>;
+    payload: InvokeRequestOf<'capyagent:activity:today'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:activity:today'>>;
   getRuntimeConfig(
-    payload: InvokeRequestOf<'lingyi:runtime-config:get'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:runtime-config:get'>>;
+    payload: InvokeRequestOf<'capyagent:runtime-config:get'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:runtime-config:get'>>;
   saveRuntimeConfig(
-    payload: InvokeRequestOf<'lingyi:runtime-config:save'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:runtime-config:save'>>;
+    payload: InvokeRequestOf<'capyagent:runtime-config:save'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:runtime-config:save'>>;
   openRuntimeConfig(
-    payload: InvokeRequestOf<'lingyi:runtime-config:open'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:runtime-config:open'>>;
+    payload: InvokeRequestOf<'capyagent:runtime-config:open'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:runtime-config:open'>>;
+  stageModel(
+    payload: InvokeRequestOf<'capyagent:model:stage'>,
+    senderId?: string,
+  ): Awaitable<InvokeResponseOf<'capyagent:model:stage'>>;
+  discoverModels(
+    payload: InvokeRequestOf<'capyagent:model:discover'>,
+    senderId?: string,
+  ): Awaitable<InvokeResponseOf<'capyagent:model:discover'>>;
+  saveModelConfig(
+    payload: InvokeRequestOf<'capyagent:model:save'>,
+    senderId?: string,
+  ): Awaitable<InvokeResponseOf<'capyagent:model:save'>>;
+  /** Main-process window lifecycle hook: revoke staged handles and abort discovery. */
+  releaseModelSender(senderId: string): Awaitable<void>;
   listAssets(
-    payload: InvokeRequestOf<'lingyi:asset:list'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:asset:list'>>;
+    payload: InvokeRequestOf<'capyagent:asset:list'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:asset:list'>>;
   getAsset(
-    payload: InvokeRequestOf<'lingyi:asset:get'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:asset:get'>>;
+    payload: InvokeRequestOf<'capyagent:asset:get'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:asset:get'>>;
   assetVersions(
-    payload: InvokeRequestOf<'lingyi:asset:versions'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:asset:versions'>>;
+    payload: InvokeRequestOf<'capyagent:asset:versions'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:asset:versions'>>;
   getSettings(
-    payload: InvokeRequestOf<'lingyi:settings:get'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:settings:get'>>;
+    payload: InvokeRequestOf<'capyagent:settings:get'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:settings:get'>>;
   setSettings(
-    payload: InvokeRequestOf<'lingyi:settings:set'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:settings:set'>>;
+    payload: InvokeRequestOf<'capyagent:settings:set'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:settings:set'>>;
   listLogs(
-    payload: InvokeRequestOf<'lingyi:logs:list'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:logs:list'>>;
+    payload: InvokeRequestOf<'capyagent:logs:list'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:logs:list'>>;
   readLog(
-    payload: InvokeRequestOf<'lingyi:logs:read'>,
-  ): Awaitable<InvokeResponseOf<'lingyi:logs:read'>>;
+    payload: InvokeRequestOf<'capyagent:logs:read'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:logs:read'>>;
+  listMemory(
+    payload: InvokeRequestOf<'capyagent:memory:list'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:memory:list'>>;
+  saveMemory(
+    payload: InvokeRequestOf<'capyagent:memory:save'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:memory:save'>>;
+  forgetMemory(
+    payload: InvokeRequestOf<'capyagent:memory:forget'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:memory:forget'>>;
+  registerPlugin(
+    payload: InvokeRequestOf<'capyagent:plugin:register'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:plugin:register'>>;
+  listPlugins(
+    payload: InvokeRequestOf<'capyagent:plugin:list'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:plugin:list'>>;
+  enablePlugin(
+    payload: InvokeRequestOf<'capyagent:plugin:enable'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:plugin:enable'>>;
+  disablePlugin(
+    payload: InvokeRequestOf<'capyagent:plugin:disable'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:plugin:disable'>>;
+  removePlugin(
+    payload: InvokeRequestOf<'capyagent:plugin:remove'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:plugin:remove'>>;
+  pluginDisclosure(
+    payload: InvokeRequestOf<'capyagent:plugin:disclosure'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:plugin:disclosure'>>;
+  getPlan(
+    payload: InvokeRequestOf<'capyagent:plan:get'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:plan:get'>>;
+  revisePlan(
+    payload: InvokeRequestOf<'capyagent:plan:revise'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:plan:revise'>>;
+  acceptPlan(
+    payload: InvokeRequestOf<'capyagent:plan:accept'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:plan:accept'>>;
+  rejectPlan(
+    payload: InvokeRequestOf<'capyagent:plan:reject'>,
+  ): Awaitable<InvokeResponseOf<'capyagent:plan:reject'>>;
 };
 
 /** 事件推送出口：主进程 → 渲染进程，只走两个白名单事件通道。 */
@@ -144,47 +220,70 @@ export type EventSink = {
 
 /** 通道 → 服务方法名。类型检查保证每个白名单通道都有落点。 */
 export const CHANNEL_METHOD: Readonly<Record<InvokeChannelName, keyof GuiService>> = {
-  'lingyi:session:list': 'listSessions',
-  'lingyi:session:open': 'openSession',
-  'lingyi:goal:submit': 'submitGoal',
-  'lingyi:workspace:check': 'checkWorkspace',
-  'lingyi:workspace:choose': 'chooseWorkspace',
-  'lingyi:path:choose': 'choosePath',
-  'lingyi:record:start': 'startRecording',
-  'lingyi:record:stop': 'stopRecording',
-  'lingyi:record:status': 'recordingStatus',
-  'lingyi:run:subscribe': 'subscribeRun',
-  'lingyi:run:snapshot': 'runSnapshot',
-  'lingyi:run:evidence': 'runEvidence',
-  'lingyi:run:correct': 'correctRun',
-  'lingyi:run:stop': 'stopRun',
-  'lingyi:run:interruptStep': 'interruptStep',
-  'lingyi:run:pause': 'pauseRun',
-  'lingyi:run:resume': 'resumeRun',
-  'lingyi:candidate:get': 'getCandidate',
-  'lingyi:candidate:edit': 'editCandidate',
-  'lingyi:candidate:publish': 'publishCandidate',
-  'lingyi:candidate:validate': 'validateCandidate',
-  'lingyi:candidate:validate:cancel': 'cancelCandidateValidation',
-  'lingyi:candidate:reject': 'rejectCandidate',
-  'lingyi:auth:respond': 'respondAuthorization',
-  'lingyi:capability:get': 'getCapability',
-  'lingyi:capability:listWindows': 'listWindows',
-  'lingyi:capability:bind': 'bindWindow',
-  'lingyi:capability:reprobe': 'reprobe',
-  'lingyi:budget:get': 'getBudget',
-  'lingyi:schedule:list': 'listSchedules',
-  'lingyi:schedule:create': 'createSchedule',
-  'lingyi:schedule:cancel': 'cancelSchedule',
-  'lingyi:activity:today': 'todayActivity',
-  'lingyi:runtime-config:get': 'getRuntimeConfig',
-  'lingyi:runtime-config:save': 'saveRuntimeConfig',
-  'lingyi:runtime-config:open': 'openRuntimeConfig',
-  'lingyi:asset:list': 'listAssets',
-  'lingyi:asset:get': 'getAsset',
-  'lingyi:asset:versions': 'assetVersions',
-  'lingyi:settings:get': 'getSettings',
-  'lingyi:settings:set': 'setSettings',
-  'lingyi:logs:list': 'listLogs',
-  'lingyi:logs:read': 'readLog',
+  'capyagent:session:list': 'listSessions',
+  'capyagent:session:open': 'openSession',
+  'capyagent:session:resume': 'resumeSession',
+  'capyagent:goal:submit': 'submitGoal',
+  'capyagent:workspace:check': 'checkWorkspace',
+  'capyagent:workspace:choose': 'chooseWorkspace',
+  'capyagent:path:choose': 'choosePath',
+  'capyagent:record:start': 'startRecording',
+  'capyagent:record:stop': 'stopRecording',
+  'capyagent:record:status': 'recordingStatus',
+  'capyagent:run:subscribe': 'subscribeRun',
+  'capyagent:run:snapshot': 'runSnapshot',
+  'capyagent:run:evidence': 'runEvidence',
+  'capyagent:run:correct': 'correctRun',
+  'capyagent:run:stop': 'stopRun',
+  'capyagent:run:interruptStep': 'interruptStep',
+  'capyagent:run:cancelWorker': 'cancelWorker',
+  'capyagent:run:pause': 'pauseRun',
+  'capyagent:run:resume': 'resumeRun',
+  'capyagent:candidate:get': 'getCandidate',
+  'capyagent:candidate:edit': 'editCandidate',
+  'capyagent:candidate:publish': 'publishCandidate',
+  'capyagent:candidate:validate': 'validateCandidate',
+  'capyagent:candidate:validate:cancel': 'cancelCandidateValidation',
+  'capyagent:candidate:reject': 'rejectCandidate',
+  'capyagent:auth:respond': 'respondAuthorization',
+  'capyagent:policy:get': 'getPolicy',
+  'capyagent:policy:setMode': 'setPolicyMode',
+  'capyagent:policy:toggleRule': 'togglePolicyRule',
+  'capyagent:policy:deleteRule': 'deletePolicyRule',
+  'capyagent:policy:revokeAll': 'revokeAllPolicyRules',
+  'capyagent:capability:get': 'getCapability',
+  'capyagent:capability:listWindows': 'listWindows',
+  'capyagent:capability:bind': 'bindWindow',
+  'capyagent:capability:reprobe': 'reprobe',
+  'capyagent:budget:get': 'getBudget',
+  'capyagent:schedule:list': 'listSchedules',
+  'capyagent:schedule:create': 'createSchedule',
+  'capyagent:schedule:cancel': 'cancelSchedule',
+  'capyagent:activity:today': 'todayActivity',
+  'capyagent:runtime-config:get': 'getRuntimeConfig',
+  'capyagent:runtime-config:save': 'saveRuntimeConfig',
+  'capyagent:runtime-config:open': 'openRuntimeConfig',
+  'capyagent:model:stage': 'stageModel',
+  'capyagent:model:discover': 'discoverModels',
+  'capyagent:model:save': 'saveModelConfig',
+  'capyagent:asset:list': 'listAssets',
+  'capyagent:asset:get': 'getAsset',
+  'capyagent:asset:versions': 'assetVersions',
+  'capyagent:settings:get': 'getSettings',
+  'capyagent:settings:set': 'setSettings',
+  'capyagent:logs:list': 'listLogs',
+  'capyagent:logs:read': 'readLog',
+  'capyagent:memory:list': 'listMemory',
+  'capyagent:memory:save': 'saveMemory',
+  'capyagent:memory:forget': 'forgetMemory',
+  'capyagent:plugin:register': 'registerPlugin',
+  'capyagent:plugin:list': 'listPlugins',
+  'capyagent:plugin:enable': 'enablePlugin',
+  'capyagent:plugin:disable': 'disablePlugin',
+  'capyagent:plugin:remove': 'removePlugin',
+  'capyagent:plugin:disclosure': 'pluginDisclosure',
+  'capyagent:plan:get': 'getPlan',
+  'capyagent:plan:revise': 'revisePlan',
+  'capyagent:plan:accept': 'acceptPlan',
+  'capyagent:plan:reject': 'rejectPlan',
 };

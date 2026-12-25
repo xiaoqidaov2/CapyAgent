@@ -1,22 +1,22 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:ab0ee0e8-b8c2-5aaf-923f-6eeaf006b33d",
+  "serialNumber": "urn:uuid:d83169bc-770d-50b4-afda-569adb16f55b",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-11T00:28:22.189Z",
+    "timestamp": "2026-12-25T07:42:30.244Z",
     "tools": [
       {
-        "vendor": "lingyi",
+        "vendor": "capyagent",
         "name": "scripts/build/compliance.mjs",
         "version": "1"
       }
     ],
     "component": {
       "type": "application",
-      "bom-ref": "pkg:npm/lingyi@0.1.0",
-      "name": "lingyi",
-      "version": "0.1.0",
+      "bom-ref": "pkg:npm/capyagent@0.2.0",
+      "name": "capyagent",
+      "version": "0.2.0",
       "licenses": [
         {
           "license": {
@@ -26,15 +26,15 @@
       ],
       "properties": [
         {
-          "name": "lingyi:commit",
-          "value": "dae527e8d30c80ea484490015dafdfb2cff0d39f"
+          "name": "capyagent:commit",
+          "value": "9c5fb4e2fc65fe6e711cd7740c4d1cdf652aa887"
         },
         {
-          "name": "lingyi:electron",
+          "name": "capyagent:electron",
           "value": "45.6.1"
         },
         {
-          "name": "lingyi:maaFramework",
+          "name": "capyagent:maaFramework",
           "value": "5.14.2"
         }
       ]
@@ -76,11 +76,11 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/colinhacks/zod.git"
         }
       ]
@@ -106,11 +106,11 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/promplate/partial-json-parser-js"
         }
       ]
@@ -136,11 +136,11 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "github:openai/openai-node"
         }
       ]
@@ -166,11 +166,11 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "compliance/overrides.json"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/MaaXYZ/MaaFramework.git"
         }
       ]
@@ -196,11 +196,11 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "compliance/overrides.json"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/MaaXYZ/MaaFramework.git"
         }
       ]
@@ -226,11 +226,11 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/earendil-works/pi.git"
         }
       ]
@@ -256,11 +256,11 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/earendil-works/pi.git"
         }
       ]
@@ -286,12 +286,552 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/earendil-works/pi.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.3",
+      "name": "@modelcontextprotocol/sdk",
+      "version": "1.32.3",
+      "purl": "pkg:npm/%40modelcontextprotocol/sdk@1.32.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "4bab517874daf5147c598627a1f14f9cb1b89ea29601057a3aca38e7ae4744c68f7f4530c0c9df8ccd5233eef0c155a19e57974f1b9fd02d42e8202a52313dd3"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "git+https://github.com/modelcontextprotocol/typescript-sdk.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/ajv@8.20.0",
+      "name": "ajv",
+      "version": "8.20.0",
+      "purl": "pkg:npm/ajv@8.20.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "4e16e58be3a53a3fa230f60505505f2773a60809da4b2367e0cd6fcfd4fa1a46b926df5b6bf1c8479ea3a32eb9b58ea4c7f142179557341f35f58eff194ac118"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "ajv-validator/ajv"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/ajv-formats@3.0.1",
+      "name": "ajv-formats",
+      "version": "3.0.1",
+      "purl": "pkg:npm/ajv-formats@3.0.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "f2252a979d04511fae51c7514371c3a9ae84572a3776870bf20e5627714d7169aeeb621b90652e7bfa44c8b056f1518a2ae7133e0a9e92ce1f214d43038ca8c1"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "git+https://github.com/ajv-validator/ajv-formats.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/content-type@1.0.5",
+      "name": "content-type",
+      "version": "1.0.5",
+      "purl": "pkg:npm/content-type@1.0.5",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "9d38ea7dc045122a4a7570afe180d05827e670b64a9bcd65745d29028a53bf2ac51956dc47a3ff54001de46ecdfb4b53afc42a894d2d15a743e852b836d27038"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "jshttp/content-type"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/cross-spawn@7.1.2",
+      "name": "cross-spawn",
+      "version": "7.1.2",
+      "purl": "pkg:npm/cross-spawn@7.1.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "f013cadabfac2960bcb038a74702f0ac532ada55d3041c33618101f4b882ce77ccbab3a2e053af41f96add738b186f873dd3125697be93fb3debe02d0c43a03e"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "git@github.com:moxystudio/node-cross-spawn.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/eventsource@3.0.7",
+      "name": "eventsource",
+      "version": "3.0.7",
+      "purl": "pkg:npm/eventsource@3.0.7",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "0914f5593cae4280fbef5196e7a5c464543f66849f5a27756a52860d832692ddb297c517ad5478a6ca6a58d11ca8abd523383a3c096d5a3c5c4923eb6e803888"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "git://git@github.com/EventSource/eventsource.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/eventsource-parser@3.1.1",
+      "name": "eventsource-parser",
+      "version": "3.1.1",
+      "purl": "pkg:npm/eventsource-parser@3.1.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "10a375bca00c719f0c95832968dbb137a47dc9a9331fab9a8c7707553a96273beee695b0f43ca16cfdf91c7f0c54143e7598c07c3c64f80f0d891f4a59a5e2c9"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "git+ssh://git@github.com/rexxars/eventsource-parser.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/pkce-challenge@5.0.2",
+      "name": "pkce-challenge",
+      "version": "5.0.2",
+      "purl": "pkg:npm/pkce-challenge@5.0.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "bc2739e3eab221f282e5ed94376f0064a125c2a8cb20d822215dd1288f290eef774e368026807742b80ccc4068bb2f3238ab175577408a73b5400ac97fdc7958"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "git+https://github.com/crouchcd/pkce-challenge.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/zod-to-json-schema@3.25.2",
+      "name": "zod-to-json-schema",
+      "version": "3.25.2",
+      "purl": "pkg:npm/zod-to-json-schema@3.25.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "ISC"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "3bf3e07e7a53d712920de4184827d12391b2de13dff7598a543b982d41d924c883169b6f3f8d4c4a75a87e6f1d9c29b4db9e9935f64833b0d2cee48c0059e31c"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "https://github.com/StefanTerdell/zod-to-json-schema"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/fast-deep-equal@3.1.3",
+      "name": "fast-deep-equal",
+      "version": "3.1.3",
+      "purl": "pkg:npm/fast-deep-equal@3.1.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "7f7a90f68432f63d808417bf1fd542f75c0b98a042094fe00ce9ca340606e61b303bb04b2a3d3d1dce4760dcfd70623efb19690c22200da8ad56cd3701347ce1"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "git+https://github.com/epoberezkin/fast-deep-equal.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/fast-uri@3.1.9",
+      "name": "fast-uri",
+      "version": "3.1.9",
+      "purl": "pkg:npm/fast-uri@3.1.9",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "852ff45addd86b4e37a0a5ecd2c231acca4a4084d784c2c8ad500a2978b8828cc60bdbfb6115959d7219ce334f4ced3633d05dc4b096a8ad7245780dce257225"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "git+https://github.com/fastify/fast-uri.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/json-schema-traverse@1.0.0",
+      "name": "json-schema-traverse",
+      "version": "1.0.0",
+      "purl": "pkg:npm/json-schema-traverse@1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "34cf3f3fd9f75e35e12199f594b86415a0024ce5114178d6855e0103f4673aff31be0aadaa9017f483b89914314b1d51968e2dab37aa6f4b0e96bb9a3b2dddba"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "git+https://github.com/epoberezkin/json-schema-traverse.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/require-from-string@2.0.2",
+      "name": "require-from-string",
+      "version": "2.0.2",
+      "purl": "pkg:npm/require-from-string@2.0.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "5dfd2759ee91b1ece214cbbe029f5b8a251b9a996ae92f7fa7eef0ed85cffc904786b5030d48706bebc0372b9bbaa7d9593bde53ffc36151ac0c6ed128bfef13"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "floatdrop/require-from-string"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/path-key@3.1.1",
+      "name": "path-key",
+      "version": "3.1.1",
+      "purl": "pkg:npm/path-key@3.1.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "a2399e374a9dfb2d23b3312da18e3caf43deab97703049089423aee90e5fe3595f92cc17b8ab58ae18284e92e7c887079b6e1486ac7ee53aa6d889d2c0b844e9"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "sindresorhus/path-key"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/shebang-command@2.0.0",
+      "name": "shebang-command",
+      "version": "2.0.0",
+      "purl": "pkg:npm/shebang-command@2.0.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "907c6bdb366962d766acdd6a0e3aeb5ff675ad1d641bc0f1fa09292b51b87979af5ecc26704d614d6056614ce5ada630d7fc99a7a62e0d8efb62dbdb3747660c"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "kevva/shebang-command"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/shebang-regex@3.0.0",
+      "name": "shebang-regex",
+      "version": "3.0.0",
+      "purl": "pkg:npm/shebang-regex@3.0.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "efef9d161b5cc77df9dee05aabc0c347836ec417ad0730bb6503a19934089c711de9b4ab5dd884cb30af1b4ed9e3851874b4a1594c97b7933fca1cfc7a471bd4"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "sindresorhus/shebang-regex"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40napi-rs/keyring@2.1.3",
+      "name": "@napi-rs/keyring",
+      "version": "2.1.3",
+      "purl": "pkg:npm/%40napi-rs/keyring@2.1.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "f4224e3129cc9cecc4a5d5376d69fa21063a7eb86bbf70b21c063056025eca8277a382cd07c9dcb401fbdd01665cd63b69314c535b5dbbba22135debdee339c2"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "https://github.com/Brooooooklyn/keyring-node"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40napi-rs/keyring-win32-x64-msvc@2.1.3",
+      "name": "@napi-rs/keyring-win32-x64-msvc",
+      "version": "2.1.3",
+      "purl": "pkg:npm/%40napi-rs/keyring-win32-x64-msvc@2.1.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "ed11715e3e65b9be2a5bb68b625b1b6d5f309e8c3f38fbeb07b4c8148d8d6bb4508d82a69c65f3741da44ca72c6d233ebdcbdeea7f43262d627f1fed8503c5c3"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "https://github.com/Brooooooklyn/keyring-node"
         }
       ]
     },
@@ -316,23 +856,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@floating-ui/core"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/floating-ui/floating-ui.git"
         }
       ]
@@ -358,23 +898,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@floating-ui/dom"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/floating-ui/floating-ui.git"
         }
       ]
@@ -400,23 +940,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@floating-ui/react-dom"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/floating-ui/floating-ui.git"
         }
       ]
@@ -442,23 +982,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@floating-ui/utils"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/floating-ui/floating-ui.git"
         }
       ]
@@ -484,23 +1024,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-arrow"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -526,23 +1066,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-collection"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -568,23 +1108,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-compose-refs"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -610,23 +1150,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-context"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -652,23 +1192,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-dialog"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -694,23 +1234,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-direction"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -736,23 +1276,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-dismissable-layer"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -778,23 +1318,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-dropdown-menu"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -820,23 +1360,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-focus-guards"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -862,23 +1402,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-focus-scope"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -904,23 +1444,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-id"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -946,23 +1486,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-menu"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -988,23 +1528,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-popper"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1030,23 +1570,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-portal"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1072,23 +1612,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-presence"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1114,23 +1654,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-primitive"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1156,23 +1696,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-roving-focus"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1198,23 +1738,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-slot"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1240,23 +1780,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-toggle"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1282,23 +1822,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-toggle-group"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1324,23 +1864,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-tooltip"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1366,23 +1906,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-use-callback-ref"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1408,23 +1948,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-use-controllable-state"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1450,23 +1990,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-use-effect-event"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1492,23 +2032,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-use-is-hydrated"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1534,23 +2074,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-use-layout-effect"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1576,23 +2116,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-use-size"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1618,23 +2158,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/react-visually-hidden"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1660,23 +2200,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/@radix-ui/utils"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/radix-ui/primitives.git"
         }
       ]
@@ -1702,23 +2242,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/class-variance-authority"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/joe-bell/cva.git"
         }
       ]
@@ -1744,23 +2284,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/clsx"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "lukeed/clsx"
         }
       ]
@@ -1786,23 +2326,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/detect-node-es"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/thekashey/detect-node"
         }
       ]
@@ -1828,23 +2368,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/get-nonce"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git@github.com:theKashey/get-nonce.git"
         }
       ]
@@ -1870,23 +2410,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/react"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/react/react.git"
         }
       ]
@@ -1912,23 +2452,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/react-dom"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/react/react.git"
         }
       ]
@@ -1954,23 +2494,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/react-remove-scroll"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/theKashey/react-remove-scroll"
         }
       ]
@@ -1996,23 +2536,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/react-remove-scroll-bar"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/theKashey/react-remove-scroll-bar"
         }
       ]
@@ -2038,23 +2578,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/react-style-singleton"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/theKashey/react-style-singleton"
         }
       ]
@@ -2080,23 +2620,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/scheduler"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/react/react.git"
         }
       ]
@@ -2122,23 +2662,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/tailwind-merge"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/dcastil/tailwind-merge.git"
         }
       ]
@@ -2164,23 +2704,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/tslib"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/Microsoft/tslib.git"
         }
       ]
@@ -2206,23 +2746,23 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/use-callback-ref"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/theKashey/use-callback-ref/"
         }
       ]
@@ -2248,24 +2788,66 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/use-sidecar"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "https://github.com/theKashey/use-sidecar"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/zod@4.6.7",
+      "name": "zod",
+      "version": "4.6.7",
+      "purl": "pkg:npm/zod@4.6.7",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "83c5b60f6914e9af2e9ed734e777d7d6e5412b333bcaa0315bfdf3c24f37fba472176f9228eb95f9cd30043854c335753da19aa66647fab99c5333dffb7086c2"
+        }
+      ],
+      "properties": [
+        {
+          "name": "capyagent:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "capyagent:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
+        },
+        {
+          "name": "capyagent:packagePath",
+          "value": "node_modules/zod"
+        },
+        {
+          "name": "capyagent:repository",
+          "value": "git+https://github.com/colinhacks/zod.git"
         }
       ]
     },
@@ -2290,30 +2872,30 @@
       ],
       "properties": [
         {
-          "name": "lingyi:licenseSource",
+          "name": "capyagent:licenseSource",
           "value": "package.json"
         },
         {
-          "name": "lingyi:bundledInto",
+          "name": "capyagent:bundledInto",
           "value": "dist/renderer/app.js"
         },
         {
-          "name": "lingyi:bundleSha256",
-          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+          "name": "capyagent:bundleSha256",
+          "value": "dd52f2483828d2f46e9f218707768c8590ff6c6a902dbfbf632743a243c82a6f"
         },
         {
-          "name": "lingyi:packagePath",
+          "name": "capyagent:packagePath",
           "value": "node_modules/zustand"
         },
         {
-          "name": "lingyi:repository",
+          "name": "capyagent:repository",
           "value": "git+https://github.com/pmndrs/zustand.git"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:fastdeploy_ppocr_maa.dll",
+      "bom-ref": "capyagent:native:fastdeploy_ppocr_maa.dll",
       "name": "fastdeploy_ppocr_maa.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2331,18 +2913,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/fastdeploy_ppocr_maa.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaAdbControlUnit.dll",
+      "bom-ref": "capyagent:native:MaaAdbControlUnit.dll",
       "name": "MaaAdbControlUnit.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2360,18 +2942,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAdbControlUnit.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaAgentClient.dll",
+      "bom-ref": "capyagent:native:MaaAgentClient.dll",
       "name": "MaaAgentClient.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2389,18 +2971,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAgentClient.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaAgentServer.dll",
+      "bom-ref": "capyagent:native:MaaAgentServer.dll",
       "name": "MaaAgentServer.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2418,18 +3000,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAgentServer.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaCustomControlUnit.dll",
+      "bom-ref": "capyagent:native:MaaCustomControlUnit.dll",
       "name": "MaaCustomControlUnit.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2447,18 +3029,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaCustomControlUnit.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaFramework.dll",
+      "bom-ref": "capyagent:native:MaaFramework.dll",
       "name": "MaaFramework.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2476,18 +3058,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaFramework.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaGamepadControlUnit.dll",
+      "bom-ref": "capyagent:native:MaaGamepadControlUnit.dll",
       "name": "MaaGamepadControlUnit.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2505,18 +3087,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaGamepadControlUnit.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaNode.node",
+      "bom-ref": "capyagent:native:MaaNode.node",
       "name": "MaaNode.node",
       "version": "5.14.2",
       "licenses": [
@@ -2534,18 +3116,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNode.node"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaNodeServer.node",
+      "bom-ref": "capyagent:native:MaaNodeServer.node",
       "name": "MaaNodeServer.node",
       "version": "5.14.2",
       "licenses": [
@@ -2563,18 +3145,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNodeServer.node"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaRecordControlUnit.dll",
+      "bom-ref": "capyagent:native:MaaRecordControlUnit.dll",
       "name": "MaaRecordControlUnit.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2592,18 +3174,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaRecordControlUnit.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaReplayControlUnit.dll",
+      "bom-ref": "capyagent:native:MaaReplayControlUnit.dll",
       "name": "MaaReplayControlUnit.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2621,18 +3203,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaReplayControlUnit.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaToolkit.dll",
+      "bom-ref": "capyagent:native:MaaToolkit.dll",
       "name": "MaaToolkit.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2650,18 +3232,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaToolkit.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaUtils.dll",
+      "bom-ref": "capyagent:native:MaaUtils.dll",
       "name": "MaaUtils.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2679,18 +3261,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaUtils.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaWin32ControlUnit.dll",
+      "bom-ref": "capyagent:native:MaaWin32ControlUnit.dll",
       "name": "MaaWin32ControlUnit.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2708,18 +3290,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaWin32ControlUnit.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:onnxruntime_maa.dll",
+      "bom-ref": "capyagent:native:onnxruntime_maa.dll",
       "name": "onnxruntime_maa.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2737,18 +3319,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/onnxruntime_maa.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:opencv_world4_maa.dll",
+      "bom-ref": "capyagent:native:opencv_world4_maa.dll",
       "name": "opencv_world4_maa.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2766,18 +3348,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/opencv_world4_maa.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:MaaPluginDemo.dll",
+      "bom-ref": "capyagent:native:MaaPluginDemo.dll",
       "name": "MaaPluginDemo.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2795,18 +3377,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/plugins/MaaPluginDemo.dll"
         }
       ]
     },
     {
       "type": "library",
-      "bom-ref": "lingyi:native:ViGEmClient.dll",
+      "bom-ref": "capyagent:native:ViGEmClient.dll",
       "name": "ViGEmClient.dll",
       "version": "5.14.2",
       "licenses": [
@@ -2824,18 +3406,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "MaaFramework"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/ViGEmClient.dll"
         }
       ]
     },
     {
       "type": "data",
-      "bom-ref": "lingyi:ocr:det.onnx",
+      "bom-ref": "capyagent:ocr:det.onnx",
       "name": "det.onnx",
       "version": "ppocr_v3-zh_cn",
       "licenses": [
@@ -2853,18 +3435,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "PP-OCRv3 models (MaaCommonAssets)"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/maa/ocr/det.onnx"
         }
       ]
     },
     {
       "type": "data",
-      "bom-ref": "lingyi:ocr:keys.txt",
+      "bom-ref": "capyagent:ocr:keys.txt",
       "name": "keys.txt",
       "version": "ppocr_v3-zh_cn",
       "licenses": [
@@ -2882,18 +3464,18 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "PP-OCRv3 models (MaaCommonAssets)"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/maa/ocr/keys.txt"
         }
       ]
     },
     {
       "type": "data",
-      "bom-ref": "lingyi:ocr:rec.onnx",
+      "bom-ref": "capyagent:ocr:rec.onnx",
       "name": "rec.onnx",
       "version": "ppocr_v3-zh_cn",
       "licenses": [
@@ -2911,11 +3493,11 @@
       ],
       "properties": [
         {
-          "name": "lingyi:group",
+          "name": "capyagent:group",
           "value": "PP-OCRv3 models (MaaCommonAssets)"
         },
         {
-          "name": "lingyi:path",
+          "name": "capyagent:path",
           "value": "resources/maa/ocr/rec.onnx"
         }
       ]

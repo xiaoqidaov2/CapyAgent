@@ -2,13 +2,13 @@
  * SBOM 与实际渲染 bundle 的一致性检查（Issue #69）。
  *
  * 唯一事实来源是构建期写出的 renderer-bundled-packages.json（见
- * scripts/build/renderer-manifest.mjs）。SBOM 中带 `lingyi:bundledInto` 的组件
- * 必须与该清单逐项相等，且 `lingyi:bundleSha256` 指向当前 app.js；任缺一项即失败。
+ * scripts/build/renderer-manifest.mjs）。SBOM 中带 `capyagent:bundledInto` 的组件
+ * 必须与该清单逐项相等，且 `capyagent:bundleSha256` 指向当前 app.js；任缺一项即失败。
  */
 import { RENDERER_BUNDLE_PATH } from '../build/renderer-manifest.mjs';
 
-export const BUNDLED_INTO_PROPERTY = 'lingyi:bundledInto';
-export const BUNDLE_SHA_PROPERTY = 'lingyi:bundleSha256';
+export const BUNDLED_INTO_PROPERTY = 'capyagent:bundledInto';
+export const BUNDLE_SHA_PROPERTY = 'capyagent:bundleSha256';
 
 const keyOf = (entry) => `${entry.name}@${entry.version}`;
 

@@ -149,13 +149,13 @@ for (const name of RUNTIME_PACKAGES) {
     hashes: [{ alg: 'SHA-512', content: hashHex }],
     properties: [
       {
-        name: 'lingyi:licenseSource',
+        name: 'capyagent:licenseSource',
         value: override === undefined ? 'package.json' : 'compliance/overrides.json',
       },
       ...(typeof meta.repository === 'string' || typeof meta.repository?.url === 'string'
         ? [
             {
-              name: 'lingyi:repository',
+              name: 'capyagent:repository',
               value: typeof meta.repository === 'string' ? meta.repository : meta.repository.url,
             },
           ]
@@ -228,14 +228,14 @@ for (const entry of rendererManifest.packages) {
     hashes: [{ alg: 'SHA-512', content: hashHex }],
     properties: [
       {
-        name: 'lingyi:licenseSource',
+        name: 'capyagent:licenseSource',
         value: override === undefined ? 'package.json' : 'compliance/overrides.json',
       },
-      { name: 'lingyi:bundledInto', value: RENDERER_BUNDLE_PATH },
-      { name: 'lingyi:bundleSha256', value: rendererManifest.bundle.sha256 },
-      { name: 'lingyi:packagePath', value: entry.path },
+      { name: 'capyagent:bundledInto', value: RENDERER_BUNDLE_PATH },
+      { name: 'capyagent:bundleSha256', value: rendererManifest.bundle.sha256 },
+      { name: 'capyagent:packagePath', value: entry.path },
       ...(typeof repository === 'string' && repository.length > 0
-        ? [{ name: 'lingyi:repository', value: repository }]
+        ? [{ name: 'capyagent:repository', value: repository }]
         : []),
     ],
   });
@@ -272,14 +272,14 @@ if (bindingVersion !== maaVersion) {
 
 const nativeComponents = nativeFiles.map((file) => ({
   type: 'library',
-  'bom-ref': `lingyi:native:${path.basename(file.path)}`,
+  'bom-ref': `capyagent:native:${path.basename(file.path)}`,
   name: path.basename(file.path),
   version: maaVersion,
   licenses: [{ license: { id: 'LGPL-3.0' } }],
   hashes: [{ alg: 'SHA-256', content: file.sha256 }],
   properties: [
-    { name: 'lingyi:group', value: 'MaaFramework' },
-    { name: 'lingyi:path', value: file.path },
+    { name: 'capyagent:group', value: 'MaaFramework' },
+    { name: 'capyagent:path', value: file.path },
   ],
 }));
 
@@ -308,14 +308,14 @@ if (missingOcr.length > 0) {
 
 const ocrComponents = runtimeAssets.map((asset) => ({
   type: 'data',
-  'bom-ref': `lingyi:ocr:${path.basename(asset.path)}`,
+  'bom-ref': `capyagent:ocr:${path.basename(asset.path)}`,
   name: path.basename(asset.path),
   version: 'ppocr_v3-zh_cn',
   licenses: [{ license: { id: 'Apache-2.0' } }],
   hashes: [{ alg: 'SHA-256', content: asset.sha256 }],
   properties: [
-    { name: 'lingyi:group', value: 'PP-OCRv3 models (MaaCommonAssets)' },
-    { name: 'lingyi:path', value: asset.path },
+    { name: 'capyagent:group', value: 'PP-OCRv3 models (MaaCommonAssets)' },
+    { name: 'capyagent:path', value: asset.path },
   ],
 }));
 
@@ -359,7 +359,7 @@ const sbom = {
   version: 1,
   metadata: {
     timestamp: BUILT_AT,
-    tools: [{ vendor: 'lingyi', name: 'scripts/build/compliance.mjs', version: '1' }],
+    tools: [{ vendor: 'capyagent', name: 'scripts/build/compliance.mjs', version: '1' }],
     component: {
       type: 'application',
       'bom-ref': `pkg:npm/${pkg.name}@${pkg.version}`,
@@ -367,9 +367,9 @@ const sbom = {
       version: pkg.version,
       licenses: [{ license: { id: 'Apache-2.0' } }],
       properties: [
-        { name: 'lingyi:commit', value: commit },
-        { name: 'lingyi:electron', value: electronVersion },
-        { name: 'lingyi:maaFramework', value: maaVersion },
+        { name: 'capyagent:commit', value: commit },
+        { name: 'capyagent:electron', value: electronVersion },
+        { name: 'capyagent:maaFramework', value: maaVersion },
       ],
     },
   },
@@ -394,7 +394,7 @@ writeFileSync(path.join(COMPLIANCE, 'SBOM.json'), `${JSON.stringify(sbom, null, 
 
 const buildInfo = {
   schemaVersion: 1,
-  product: '灵弈 (LingYi)',
+  product: 'CapyAgent (CapyAgent)',
   version: pkg.version,
   commit,
   commitShort: commit.slice(0, 7),
@@ -477,32 +477,32 @@ const notices = `# 第三方声明（THIRD_PARTY_NOTICES）
 本文件由 \`scripts/build/compliance.mjs\` 从实际打包暂存目录生成；不要手工编辑。
 生成时间：${BUILT_AT}；源码提交：\`${commit}\`。
 
-## 灵弈使用 MaaFramework（LGPL-3.0）
+## CapyAgent使用 MaaFramework（LGPL-3.0）
 
-灵弈（LingYi）v${pkg.version} 随包分发 **MaaFramework v${maaVersion}** 的未修改二进制
+CapyAgent（CapyAgent）v${pkg.version} 随包分发 **MaaFramework v${maaVersion}** 的未修改二进制
 （\`MaaFramework.dll\`、\`MaaToolkit.dll\`、\`MaaUtils.dll\`、各控制单元、\`MaaNode.node\` 等，
 完整清单见 \`LGPL-COMPLIANCE.json\` 的 \`distributedFiles\`）。
 MaaFramework 受 **GNU Lesser General Public License v3.0** 约束；许可证全文见
 \`LICENSES/LGPL-3.0.txt\`，GPL-3.0 全文见 \`LICENSES/GPL-3.0.txt\`。
-灵弈未修改 MaaFramework 源码或二进制；通过其公开 N-API 绑定动态加载 DLL。
+CapyAgent未修改 MaaFramework 源码或二进制；通过其公开 N-API 绑定动态加载 DLL。
 
 ### 对应源码的书面要约（LGPL-3.0 §4(d)）
 
-因分发 MaaFramework 二进制，灵弈承担提供对应源码的义务。依据 LGPL-3.0 §4(d)，
+因分发 MaaFramework 二进制，CapyAgent承担提供对应源码的义务。依据 LGPL-3.0 §4(d)，
 在此向任何接收者提供 MaaFramework **v${maaVersion}** 精确版本的完整对应源码：
 
 - 源码归档：<https://github.com/MaaXYZ/MaaFramework/archive/refs/tags/v${maaVersion}.tar.gz>
 - 源码标签：<https://github.com/MaaXYZ/MaaFramework/tree/v${maaVersion}>
 - 绑定包源码：同一仓库的 \`@maaxyz/maa-node\` 工程（版本 ${bindingVersion}）
-- 构建说明：上游仓库该标签下的 CMake 工程与 \`docs/\` 构建文档；灵弈不附加补丁
+- 构建说明：上游仓库该标签下的 CMake 工程与 \`docs/\` 构建文档；CapyAgent不附加补丁
 
 该要约不指向“最新版”，只指向 v${maaVersion}。获取源码如遇困难，可在项目仓库
-<https://github.com/xiaoqidaov2/lingyi/issues> 提出，由维护者提供同版本归档。
+<https://github.com/xiaoqidaov2/capyagent/issues> 提出，由维护者提供同版本归档。
 
 ### 替换与重新链接
 
 随包 DLL 位于安装目录 \`resources/app.asar.unpacked/dist/node_modules/${MAA_PACKAGE}/\`，
-是可单独替换的共享库；灵弈不做哈希或签名校验来阻止替换。替换步骤与验证证据见
+是可单独替换的共享库；CapyAgent不做哈希或签名校验来阻止替换。替换步骤与验证证据见
 \`LGPL-COMPLIANCE.md\` 与 \`LGPL-COMPLIANCE.json\` 的 \`replacementVerification\`。
 
 ## npm 运行时依赖
@@ -519,7 +519,7 @@ Electron ${electronVersion}（MIT）随包分发；其 Chromium/Node 第三方�
 以下 npm 包由 Rollup 编译进 \`dist/renderer/app.js\`（单文件，安装包内不保留独立
 包目录）。清单来自构建期模块图，bundle sha256 为
 \`${rendererManifest.bundle.sha256}\`；逐项版本、许可证与哈希见 \`SBOM.json\`
-中带 \`lingyi:bundledInto\` 属性的组件。
+中带 \`capyagent:bundledInto\` 属性的组件。
 
 | 包 | 版本 | 许可证 | purl |
 |---|---|---|---|
@@ -551,7 +551,7 @@ ${ocrRows || '| （未随包） | — | — | — |'}
 
 ## 自有代码
 
-灵弈自有代码暂定 Apache-2.0（PRD §17：最终许可证在首次公开发布前确认）。
+CapyAgent自有代码暂定 Apache-2.0（PRD §17：最终许可证在首次公开发布前确认）。
 本声明不改变该待决项。
 `;
 writeFileSync(path.join(COMPLIANCE, 'THIRD_PARTY_NOTICES.md'), notices, 'utf8');
@@ -564,7 +564,7 @@ const replacementEvidence = existsSync(REPLACEMENT_EVIDENCE)
 
 const lgplRecord = {
   schemaVersion: 2,
-  recordId: 'lingyi-lgpl-g4',
+  recordId: 'capyagent-lgpl-g4',
   status: 'final',
   stage: 'G4',
   recordedAt: BUILT_AT,
@@ -583,7 +583,7 @@ const lgplRecord = {
       'resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNode.node 通过 N-API 加载；MaaFramework.dll 及同级 DLL 由该原生模块动态加载。单一规范路径，无回退查找。',
     staticLinking: false,
     processModel: 'in_process',
-    processModelNote: 'Electron 主进程内原生绑定。DLL 是独立文件，替换不需要重新编译灵弈。',
+    processModelNote: 'Electron 主进程内原生绑定。DLL 是独立文件，替换不需要重新编译CapyAgent。',
   },
 
   maaVersion: {
@@ -599,7 +599,7 @@ const lgplRecord = {
 
   modified: {
     value: false,
-    detail: '灵弈未修改 MaaFramework 源码或二进制；未打补丁、未重编译。',
+    detail: 'CapyAgent未修改 MaaFramework 源码或二进制；未打补丁、未重编译。',
   },
 
   distributionPath: 'bundled_binary',
@@ -607,14 +607,14 @@ const lgplRecord = {
   lgplSection4Path: {
     choice: '4d1',
     reason:
-      'DLL 以共享库机制动态链接（Windows DLL），用户可用接口兼容的同版本 DLL 替换；灵弈不静态链接 MaaFramework，也不阻止替换。',
+      'DLL 以共享库机制动态链接（Windows DLL），用户可用接口兼容的同版本 DLL 替换；CapyAgent不静态链接 MaaFramework，也不阻止替换。',
   },
 
   declarations: {
     prominentNotice: {
       present: true,
       location: 'THIRD_PARTY_NOTICES.md（安装包根目录）与 resources/maa/README.md',
-      text: '灵弈使用 MaaFramework v5.14.2，受 GNU LGPL-3.0 约束；许可证全文见 LICENSES/LGPL-3.0.txt。',
+      text: 'CapyAgent使用 MaaFramework v5.14.2，受 GNU LGPL-3.0 约束；许可证全文见 LICENSES/LGPL-3.0.txt。',
     },
     licenseTexts: {
       gpl: { required: true, path: 'LICENSES/GPL-3.0.txt', present: true },
@@ -627,11 +627,11 @@ const lgplRecord = {
       note: '运行界面未显示任何版权声明，故 PRD §14“界面版权声明须含 Maa 版权与许可证位置”的条件不触发；安装包根目录随附完整声明与许可证文本。',
     },
     modificationAndReverseEngineering:
-      '灵弈条款不限制接收者修改 MaaFramework 部分，也不限制为调试该修改而进行逆向工程。',
+      'CapyAgent条款不限制接收者修改 MaaFramework 部分，也不限制为调试该修改而进行逆向工程。',
     installationInformation: {
       applicable: false,
       reason:
-        'LGPL-3.0 §4 的 Installation Information 要求针对 User Product 中的 GPL 部分；灵弈不随包分发 GPL-3.0 覆盖的 User Product 组件。',
+        'LGPL-3.0 §4 的 Installation Information 要求针对 User Product 中的 GPL 部分；CapyAgent不随包分发 GPL-3.0 覆盖的 User Product 组件。',
     },
   },
 
@@ -641,7 +641,7 @@ const lgplRecord = {
     tarball: `https://github.com/MaaXYZ/MaaFramework/archive/refs/tags/v${maaVersion}.tar.gz`,
     tag: `https://github.com/MaaXYZ/MaaFramework/tree/v${maaVersion}`,
     buildInstructions:
-      '上游仓库该标签的 CMake 工程与 docs/ 构建文档；灵弈未附加补丁，未修改构建脚本。',
+      '上游仓库该标签的 CMake 工程与 docs/ 构建文档；CapyAgent未附加补丁，未修改构建脚本。',
     location: 'THIRD_PARTY_NOTICES.md',
     present: true,
     note:

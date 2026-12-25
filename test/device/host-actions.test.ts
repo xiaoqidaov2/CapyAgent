@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import test, { after, before } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { ErrorCode } from '../../src/contracts/errors.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { type HostPolicy, SEARCH_PATTERN_MAX_CHARS } from '../../src/contracts/host.js';
 import { WindowsHost, type WindowsHostOptions } from '../../src/device/windows/host-actions.js';
 
@@ -19,7 +20,7 @@ async function expectCode(
   detail?: string,
 ): Promise<void> {
   await assert.rejects(promise, (error: unknown) => {
-    assert.ok(error instanceof LingyiError, 'expected a LingyiError');
+    assert.ok(error instanceof CapyAgentError, 'expected a CapyAgentError');
     assert.equal(error.code, code);
     if (detail !== undefined) assert.equal(error.detail, detail);
     return true;
@@ -34,13 +35,27 @@ function policy(overrides: Partial<HostPolicy> = {}): HostPolicy {
   };
 }
 
+/** Wait for a process-created marker instead of guessing a startup duration. */
+async function waitForFile(target: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      await readFile(target, 'utf8');
+      return;
+    } catch {
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${target}`);
+      await delay(10);
+    }
+  }
+}
+
 function makeHost(overrides: Partial<HostPolicy> = {}, options: Partial<WindowsHostOptions> = {}) {
   return new WindowsHost({ policy: policy(overrides), ...options });
 }
 
 before(async () => {
-  root = await mkdtemp(join(tmpdir(), 'lingyi-host-root-'));
-  outside = await mkdtemp(join(tmpdir(), 'lingyi-host-outside-'));
+  root = await mkdtemp(join(tmpdir(), 'capyagent-host-root-'));
+  outside = await mkdtemp(join(tmpdir(), 'capyagent-host-outside-'));
   await writeFile(join(root, 'inside.txt'), 'inside-payload', 'utf8');
   await writeFile(join(outside, 'secret.txt'), 'outside-payload', 'utf8');
   host = makeHost();
@@ -61,7 +76,7 @@ test('path fence: a file inside the allowed root is readable', async () => {
 });
 
 test('path fence: a `..` escape is rejected', async () => {
-  const escaped = join(root, '..', 'lingyi-host-outside-file.txt');
+  const escaped = join(root, '..', 'capyagent-host-outside-file.txt');
   await writeFile(escaped, 'escaped', 'utf8');
   await expectCode(
     host.readFile({ path: join(root, '..', '..', 'etc', 'passwd') }),
@@ -189,6 +204,188 @@ test('runShell truncates output at the policy limit and flags truncated', async 
   assert.equal(result.truncated, true);
 });
 
+test('runShell truncation keeps the tail and redacts credentials', async () => {
+  const tiny = makeHost({ outputLimitBytes: 96 });
+  const result = await tiny.runShell({
+    command: `"${process.execPath}" -e "process.stdout.write('x'.repeat(200)+'TAIL API_KEY=supersecret')"`,
+    timeoutMs: 20_000,
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.truncated, true);
+  assert.ok(result.stdout.length <= 96);
+  assert.match(result.stdout, /TAIL/);
+  assert.ok(!result.stdout.includes('supersecret'));
+  assert.match(result.stdout, /API_KEY=\[redacted\]/);
+});
+
+test('runShell cancellation stops the owned command and reports cancelled', async () => {
+  const ready = join(root, 'shell-cancel-ready.txt');
+  const marker = join(root, 'shell-cancel-marker.txt');
+  await rm(ready, { force: true });
+  await rm(marker, { force: true });
+  const controller = new AbortController();
+  const pending = host.runShell({
+    command: `"${process.execPath}" -e "require('node:fs').writeFileSync(process.argv[1], 'ready'); setTimeout(() => require('node:fs').writeFileSync(process.argv[2], 'late'), 800)" "${ready}" "${marker}"`,
+    timeoutMs: 20_000,
+    signal: controller.signal,
+  });
+  await waitForFile(ready);
+  controller.abort();
+  const result = await pending;
+  assert.equal(result.cancelled, true);
+  assert.equal(result.timedOut, false);
+  await assert.rejects(readFile(marker, 'utf8'));
+});
+
+/* ------------------------------------------------------- structured process */
+
+test('runProcess passes argv separately, sanitizes env and redacts output', async () => {
+  const script = join(root, 'inspector.cjs');
+  await writeFile(
+    script,
+    `console.log(JSON.stringify({argv:process.argv.slice(2),safe:process.env.CAPY_SAFE_TEST??null,leaked:process.env.API_TOKEN??null}));\n`,
+    'utf8',
+  );
+  const allowed = makeHost({ allowedExecutables: [process.execPath] });
+  const result = await allowed.runProcess({
+    exe: process.execPath,
+    argv: [script, 'a b', '"quoted"'],
+    cwd: root,
+    env: { CAPY_SAFE_TEST: 'ok', API_TOKEN: 'super-secret-token' },
+    timeoutMs: 20_000,
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.cancelled, false);
+  const parsed = JSON.parse(result.stdout) as {
+    argv: string[];
+    safe: string | null;
+    leaked: string | null;
+  };
+  assert.deepEqual(parsed.argv, ['a b', '"quoted"']);
+  assert.equal(parsed.safe, 'ok');
+  assert.equal(parsed.leaked, null);
+  const redacted = await allowed.runProcess({
+    exe: process.execPath,
+    argv: ['-e', "process.stdout.write('Authorization: Bearer supersecretoauth')"],
+    cwd: root,
+    timeoutMs: 20_000,
+  });
+  assert.equal(redacted.exitCode, 0);
+  assert.ok(!redacted.stdout.includes('supersecretoauth'));
+  assert.match(redacted.stdout, /Bearer \[redacted\]/);
+});
+
+test('runProcess keeps a 16 KiB tail preview and a bounded full output', async () => {
+  const allowed = makeHost({ allowedExecutables: [process.execPath] });
+  const result = await allowed.runProcess({
+    exe: process.execPath,
+    argv: ['-e', "process.stdout.write('x'.repeat(20000)+'PROCESS_TAIL')"],
+    cwd: root,
+    outputLimitBytes: 64,
+    timeoutMs: 20_000,
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.truncated, true);
+  assert.ok(result.stdout.length <= 64);
+  assert.ok(result.stdout.endsWith('PROCESS_TAIL'));
+  assert.equal(result.full?.stdout.endsWith('PROCESS_TAIL'), true);
+  assert.ok((result.full?.stdout.length ?? 0) > 64);
+});
+
+test('runProcess timeout kills the owned grandchild process and reports timeout', async () => {
+  const allowed = makeHost({ allowedExecutables: [process.execPath] });
+  const pidFile = join(root, 'grandchild-timeout.pid');
+  const spawner = join(root, 'spawner.cjs');
+  await writeFile(
+    spawner,
+    `const {spawn}=require('node:child_process');const fs=require('node:fs');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});fs.writeFileSync(process.argv[2],String(c.pid));setInterval(()=>{},1000);\n`,
+    'utf8',
+  );
+  await rm(pidFile, { force: true });
+  const result = await allowed.runProcess({
+    exe: process.execPath,
+    argv: [spawner, pidFile],
+    cwd: root,
+    timeoutMs: 250,
+  });
+  assert.equal(result.timedOut, true);
+  assert.equal(result.cancelled, false);
+  assert.ok(result.durationMs < 10_000);
+  const grandchild = Number(await readFile(pidFile, 'utf8'));
+  assert.ok(grandchild > 0);
+  let alive = true;
+  for (let attempt = 0; attempt < 50 && alive; attempt += 1) {
+    try {
+      process.kill(grandchild, 0);
+      await delay(20);
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false, 'grandchild must be reclaimed with the owned process tree');
+});
+
+test('runProcess signal cancellation reclaims the tree and pre-abort spawns nothing', async () => {
+  const allowed = makeHost({ allowedExecutables: [process.execPath] });
+  const preMarker = join(root, 'pre-abort-marker.txt');
+  await rm(preMarker, { force: true });
+  const pre = await allowed.runProcess({
+    exe: process.execPath,
+    argv: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(preMarker)},'x')`],
+    cwd: root,
+    signal: AbortSignal.abort(),
+    timeoutMs: 20_000,
+  });
+  assert.equal(pre.cancelled, true);
+  await assert.rejects(readFile(preMarker, 'utf8'));
+
+  const pidFile = join(root, 'grandchild-abort.pid');
+  const spawner = join(root, 'spawner-abort.cjs');
+  await writeFile(
+    spawner,
+    `const {spawn}=require('node:child_process');const fs=require('node:fs');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});fs.writeFileSync(process.argv[2],String(c.pid));setInterval(()=>{},1000);\n`,
+    'utf8',
+  );
+  await rm(pidFile, { force: true });
+  const controller = new AbortController();
+  const pending = allowed.runProcess({
+    exe: process.execPath,
+    argv: [spawner, pidFile],
+    cwd: root,
+    signal: controller.signal,
+    timeoutMs: 20_000,
+  });
+  await waitForFile(pidFile);
+  controller.abort();
+  const result = await pending;
+  assert.equal(result.cancelled, true);
+  const grandchild = Number(await readFile(pidFile, 'utf8'));
+  let alive = true;
+  for (let attempt = 0; attempt < 50 && alive; attempt += 1) {
+    try {
+      process.kill(grandchild, 0);
+      await delay(20);
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false);
+});
+
+test('runProcess refuses unallowlisted executables and cwd outside the roots', async () => {
+  const allowed = makeHost({ allowedExecutables: [process.execPath] });
+  await expectCode(
+    allowed.runProcess({ exe: '/bin/sh', argv: ['-c', 'echo nope'], cwd: root }),
+    ERROR.DEVICE_COMMAND_REFUSED,
+    'executable_not_allowed',
+  );
+  await expectCode(
+    allowed.runProcess({ exe: process.execPath, argv: ['-e', '0'], cwd: outside }),
+    ERROR.DEVICE_PATH_ESCAPE,
+    'out_of_root',
+  );
+});
+
 test('runShell clamps a timeout above the ceiling instead of rejecting', async () => {
   const result = await host.runShell({
     command: `"${process.execPath}" -e "process.stdout.write('ok')"`,
@@ -202,7 +399,7 @@ test('runShell refuses destructive patterns without executing them', async () =>
   for (const command of [
     'rm -rf /',
     'shutdown /s /t 0',
-    'reg add HKCU\\Software\\Lingyi /v Boot /d evil',
+    'reg add HKCU\\Software\\CapyAgent /v Boot /d evil',
   ]) {
     await expectCode(
       host.runShell({ command, timeoutMs: 5_000 }),
@@ -263,8 +460,8 @@ test('readFile clamps maxBytes to the contract ceiling', async () => {
 
 test('writeFile and readFile round-trip utf8 and base64', async () => {
   const text = join(root, 'round-trip.txt');
-  await host.writeFile({ path: text, content: '灵弈 host' });
-  assert.equal((await host.readFile({ path: text })).content, '灵弈 host');
+  await host.writeFile({ path: text, content: 'CapyAgent host' });
+  assert.equal((await host.readFile({ path: text })).content, 'CapyAgent host');
 
   const binary = join(root, 'bytes.bin');
   await host.writeFile({
@@ -542,7 +739,7 @@ test('new edit primitives reject paths outside the allowed roots', async () => {
 });
 
 test('applyPatch rejects .., device and symlink escapes before writing', async () => {
-  const escapePath = join(root, '..', 'lingyi-patch-escape.txt');
+  const escapePath = join(root, '..', 'capyagent-patch-escape.txt');
   await writeFile(escapePath, 'outside', 'utf8');
   await expectCode(
     host.applyPatch({ path: escapePath, oldText: 'outside', newText: 'changed' }),

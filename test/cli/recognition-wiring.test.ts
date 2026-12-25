@@ -13,7 +13,7 @@ import {
   resolveRecognitionDirs,
 } from '../../src/cli/composition.js';
 import { parseArgs } from '../../src/cli/run.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 
 const BASE = [
   'run',
@@ -65,8 +65,8 @@ test('a real run defaults to the Maa recognition engine and accepts an explicit 
 });
 
 test('maa resolves the default directories, builds through the factory and disposes once', async () => {
-  const previous = process.env.LINGYI_OCR_MODELS;
-  delete process.env.LINGYI_OCR_MODELS;
+  const previous = process.env.CAPYAGENT_OCR_MODELS;
+  delete process.env.CAPYAGENT_OCR_MODELS;
   const calls: { templatesDir: string; ocrModelDir: string }[] = [];
   const disposed: string[] = [];
   try {
@@ -92,15 +92,15 @@ test('maa resolves the default directories, builds through the factory and dispo
     created.dispose();
     assert.deepEqual(disposed, ['runtime'], 'dispose must be idempotent');
   } finally {
-    if (previous === undefined) delete process.env.LINGYI_OCR_MODELS;
-    else process.env.LINGYI_OCR_MODELS = previous;
+    if (previous === undefined) delete process.env.CAPYAGENT_OCR_MODELS;
+    else process.env.CAPYAGENT_OCR_MODELS = previous;
   }
 });
 
-test('LINGYI_OCR_MODELS and explicit template roots override the defaults', async () => {
-  const previous = process.env.LINGYI_OCR_MODELS;
+test('CAPYAGENT_OCR_MODELS and explicit template roots override the defaults', async () => {
+  const previous = process.env.CAPYAGENT_OCR_MODELS;
   const envDir = join(resolve('.'), '.tmp-ocr-models');
-  process.env.LINGYI_OCR_MODELS = envDir;
+  process.env.CAPYAGENT_OCR_MODELS = envDir;
   const calls: { templatesDir: string; ocrModelDir: string }[] = [];
   try {
     await createRecognizer('maa', {
@@ -127,8 +127,8 @@ test('LINGYI_OCR_MODELS and explicit template roots override the defaults', asyn
       ocrModelDir: resolve('D:/models/ppocr'),
     });
   } finally {
-    if (previous === undefined) delete process.env.LINGYI_OCR_MODELS;
-    else process.env.LINGYI_OCR_MODELS = previous;
+    if (previous === undefined) delete process.env.CAPYAGENT_OCR_MODELS;
+    else process.env.CAPYAGENT_OCR_MODELS = previous;
   }
 });
 
@@ -154,7 +154,7 @@ test('a missing OCR model fails explicitly with DEVICE_RECOGNITION_MODEL_MISSING
   assert.throws(
     () => assertRecognitionReady(missing),
     (error: unknown) => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.equal(error.code, ERROR.DEVICE_RECOGNITION_MODEL_MISSING);
       assert.equal(error.detail, 'ocr_model_missing');
       assert.match(error.message, /rec\.onnx/);
@@ -185,7 +185,7 @@ test('the dry-run recognition section prints directories, readiness and both cho
 });
 
 test('a data-root templates directory wins over the cwd default when it exists', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-recognition-'));
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-recognition-'));
   try {
     await mkdir(join(root, 'templates'));
     assert.equal(
@@ -204,7 +204,7 @@ test('a data-root templates directory wins over the cwd default when it exists',
 });
 
 test('a data root without a templates directory keeps the cwd default', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-recognition-'));
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-recognition-'));
   try {
     assert.equal(
       resolveRecognitionDirs({ dataRoot: root }).templatesDir,
@@ -216,9 +216,9 @@ test('a data root without a templates directory keeps the cwd default', async ()
 });
 
 test('createRecognizer forwards the resolved data-root directory to the runtime factory', async () => {
-  const previous = process.env.LINGYI_OCR_MODELS;
-  delete process.env.LINGYI_OCR_MODELS;
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-recognition-'));
+  const previous = process.env.CAPYAGENT_OCR_MODELS;
+  delete process.env.CAPYAGENT_OCR_MODELS;
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-recognition-'));
   const calls: { templatesDir: string; ocrModelDir: string }[] = [];
   try {
     await mkdir(join(root, 'templates'));
@@ -238,8 +238,8 @@ test('createRecognizer forwards the resolved data-root directory to the runtime 
     assert.equal(created.summary.templatesDir, join(root, 'templates'));
     created.dispose();
   } finally {
-    if (previous === undefined) delete process.env.LINGYI_OCR_MODELS;
-    else process.env.LINGYI_OCR_MODELS = previous;
+    if (previous === undefined) delete process.env.CAPYAGENT_OCR_MODELS;
+    else process.env.CAPYAGENT_OCR_MODELS = previous;
     await rm(root, { recursive: true, force: true });
   }
 });

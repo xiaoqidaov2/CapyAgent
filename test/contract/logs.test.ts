@@ -17,39 +17,45 @@ const AT = '2026-12-10T10:00:00.000Z';
 
 test('logs:list/read 在白名单内，且没有清空/写入通道', () => {
   const channels = Object.keys(IPC_INVOKE_CHANNELS);
-  assert.ok(channels.includes('lingyi:logs:list'));
-  assert.ok(channels.includes('lingyi:logs:read'));
+  assert.ok(channels.includes('capyagent:logs:list'));
+  assert.ok(channels.includes('capyagent:logs:read'));
   assert.deepEqual(
-    channels.filter((channel) => channel.startsWith('lingyi:logs:')),
-    ['lingyi:logs:list', 'lingyi:logs:read'],
+    channels.filter((channel) => channel.startsWith('capyagent:logs:')),
+    ['capyagent:logs:list', 'capyagent:logs:read'],
   );
 });
 
 test('logs:list 只接受登记 area，拒绝多余字段', () => {
-  assert.equal(parseInvokeRequest('lingyi:logs:list', {}).ok, true);
-  assert.equal(parseInvokeRequest('lingyi:logs:list', { area: 'trace' }).ok, true);
-  assert.equal(parseInvokeRequest('lingyi:logs:list', { area: 'password' }).ok, false);
-  assert.equal(parseInvokeRequest('lingyi:logs:list', { path: 'C:/secret' }).ok, false);
+  assert.equal(parseInvokeRequest('capyagent:logs:list', {}).ok, true);
+  assert.equal(parseInvokeRequest('capyagent:logs:list', { area: 'trace' }).ok, true);
+  assert.equal(parseInvokeRequest('capyagent:logs:list', { area: 'password' }).ok, false);
+  assert.equal(parseInvokeRequest('capyagent:logs:list', { path: 'C:/secret' }).ok, false);
 });
 
 test('logs:read 必须带 fileId，maxLines 限于 1..1000', () => {
-  assert.equal(parseInvokeRequest('lingyi:logs:read', { fileId: 'settings-audit.jsonl' }).ok, true);
   assert.equal(
-    parseInvokeRequest('lingyi:logs:read', { fileId: 'traces/run-1/trace.jsonl', maxLines: 1000 })
-      .ok,
+    parseInvokeRequest('capyagent:logs:read', { fileId: 'settings-audit.jsonl' }).ok,
     true,
   );
-  assert.equal(parseInvokeRequest('lingyi:logs:read', {}).ok, false);
   assert.equal(
-    parseInvokeRequest('lingyi:logs:read', { fileId: 'settings-audit.jsonl', maxLines: 0 }).ok,
+    parseInvokeRequest('capyagent:logs:read', {
+      fileId: 'traces/run-1/trace.jsonl',
+      maxLines: 1000,
+    }).ok,
+    true,
+  );
+  assert.equal(parseInvokeRequest('capyagent:logs:read', {}).ok, false);
+  assert.equal(
+    parseInvokeRequest('capyagent:logs:read', { fileId: 'settings-audit.jsonl', maxLines: 0 }).ok,
     false,
   );
   assert.equal(
-    parseInvokeRequest('lingyi:logs:read', { fileId: 'settings-audit.jsonl', maxLines: 1001 }).ok,
+    parseInvokeRequest('capyagent:logs:read', { fileId: 'settings-audit.jsonl', maxLines: 1001 })
+      .ok,
     false,
   );
   assert.equal(
-    parseInvokeRequest('lingyi:logs:read', {
+    parseInvokeRequest('capyagent:logs:read', {
       fileId: 'settings-audit.jsonl',
       dataRoot: 'C:/elsewhere',
     }).ok,

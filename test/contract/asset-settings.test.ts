@@ -19,43 +19,44 @@ import {
 const HASH = 'a'.repeat(64);
 const AT = '2026-12-10T10:00:00.000Z';
 
-const BUDGET = { maxSteps: 12, maxDurationMs: 600_000, maxTokens: 200_000 };
-
 test('asset 与 settings 通道都在 invoke 白名单内', () => {
   for (const channel of [
-    'lingyi:asset:list',
-    'lingyi:asset:get',
-    'lingyi:asset:versions',
-    'lingyi:settings:get',
-    'lingyi:settings:set',
+    'capyagent:asset:list',
+    'capyagent:asset:get',
+    'capyagent:asset:versions',
+    'capyagent:settings:get',
+    'capyagent:settings:set',
   ]) {
     assert.ok(Object.hasOwn(IPC_INVOKE_CHANNELS, channel), `missing channel: ${channel}`);
   }
 });
 
 test('asset:list 只接受 workflow|skill 过滤与可选 query', () => {
-  const ok = parseInvokeRequest('lingyi:asset:list', { kind: 'workflow', query: 'quest' });
+  const ok = parseInvokeRequest('capyagent:asset:list', { kind: 'workflow', query: 'quest' });
   assert.equal(ok.ok, true);
-  assert.equal(parseInvokeRequest('lingyi:asset:list', {}).ok, true);
+  assert.equal(parseInvokeRequest('capyagent:asset:list', {}).ok, true);
   // profile 不在通道过滤范围内（TRD §3.12）。
-  assert.equal(parseInvokeRequest('lingyi:asset:list', { kind: 'profile' }).ok, false);
-  assert.equal(parseInvokeRequest('lingyi:asset:list', { kind: 'skill', extra: 1 }).ok, false);
-  assert.equal(parseInvokeRequest('lingyi:asset:list', { query: '' }).ok, false);
+  assert.equal(parseInvokeRequest('capyagent:asset:list', { kind: 'profile' }).ok, false);
+  assert.equal(parseInvokeRequest('capyagent:asset:list', { kind: 'skill', extra: 1 }).ok, false);
+  assert.equal(parseInvokeRequest('capyagent:asset:list', { query: '' }).ok, false);
 });
 
 test('asset:get 必须带 assetId，version 可选', () => {
-  assert.equal(parseInvokeRequest('lingyi:asset:get', { assetId: 'skill.a' }).ok, true);
+  assert.equal(parseInvokeRequest('capyagent:asset:get', { assetId: 'skill.a' }).ok, true);
   assert.equal(
-    parseInvokeRequest('lingyi:asset:get', { assetId: 'skill.a', version: '1.0.0' }).ok,
+    parseInvokeRequest('capyagent:asset:get', { assetId: 'skill.a', version: '1.0.0' }).ok,
     true,
   );
-  assert.equal(parseInvokeRequest('lingyi:asset:get', { version: '1.0.0' }).ok, false);
-  assert.equal(parseInvokeRequest('lingyi:asset:get', { assetId: 'skill.a', data: 'x' }).ok, false);
+  assert.equal(parseInvokeRequest('capyagent:asset:get', { version: '1.0.0' }).ok, false);
+  assert.equal(
+    parseInvokeRequest('capyagent:asset:get', { assetId: 'skill.a', data: 'x' }).ok,
+    false,
+  );
 });
 
 test('asset:versions 必须带 assetId', () => {
-  assert.equal(parseInvokeRequest('lingyi:asset:versions', { assetId: 'skill.a' }).ok, true);
-  assert.equal(parseInvokeRequest('lingyi:asset:versions', {}).ok, false);
+  assert.equal(parseInvokeRequest('capyagent:asset:versions', { assetId: 'skill.a' }).ok, true);
+  assert.equal(parseInvokeRequest('capyagent:asset:versions', {}).ok, false);
 });
 
 test('AssetView 只含元数据与文件清单，拒绝文件内容字段', () => {
@@ -104,8 +105,8 @@ test('AssetSummary 版本项带 status 与可选 publishedAt', () => {
 });
 
 test('settings:get 只接受空载荷', () => {
-  assert.equal(parseInvokeRequest('lingyi:settings:get', {}).ok, true);
-  assert.equal(parseInvokeRequest('lingyi:settings:get', { path: '/etc/passwd' }).ok, false);
+  assert.equal(parseInvokeRequest('capyagent:settings:get', {}).ok, true);
+  assert.equal(parseInvokeRequest('capyagent:settings:get', { path: '/etc/passwd' }).ok, false);
 });
 
 test('settings:set 只接受非敏感字段，拒绝密钥类字段与空更新', () => {
@@ -113,37 +114,25 @@ test('settings:set 只接受非敏感字段，拒绝密钥类字段与空更新'
     settingsUpdateSchema.safeParse({ modelProfileName: '本地模型', language: 'zh-CN' }).success,
     true,
   );
-  assert.equal(settingsUpdateSchema.safeParse({ defaultBudget: BUDGET }).success, true);
   assert.equal(settingsUpdateSchema.safeParse({}).success, false);
   assert.equal(settingsUpdateSchema.safeParse({ apiKey: 'sk-SECRET' }).success, false);
-  assert.equal(
-    settingsUpdateSchema.safeParse({ defaultBudget: { ...BUDGET, maxSteps: 0 } }).success,
-    false,
-  );
+  assert.equal(settingsUpdateSchema.safeParse({ defaultBudget: { maxSteps: 1 } }).success, false);
   assert.equal(settingsUpdateSchema.safeParse({ language: 'en-US' }).success, false);
   assert.equal(
-    parseInvokeRequest('lingyi:settings:set', { dataRoot: 'C:/tmp', language: 'zh-CN' }).ok,
+    parseInvokeRequest('capyagent:settings:set', { dataRoot: 'C:/tmp', language: 'zh-CN' }).ok,
     false,
   );
 });
 
-test('SettingsView 形状：模型档案名称可选，预算与语言必填', () => {
-  assert.equal(
-    settingsViewSchema.safeParse({ defaultBudget: BUDGET, language: 'zh-CN' }).success,
-    true,
-  );
+test('SettingsView 形状：模型档案名称可选，语言必填', () => {
+  assert.equal(settingsViewSchema.safeParse({ language: 'zh-CN' }).success, true);
   assert.equal(
     settingsViewSchema.safeParse({
       modelProfileName: '本地模型',
-      defaultBudget: BUDGET,
       language: 'zh-CN',
     }).success,
     true,
   );
-  assert.equal(settingsViewSchema.safeParse({ language: 'zh-CN' }).success, false);
-  assert.equal(
-    settingsViewSchema.safeParse({ defaultBudget: BUDGET, language: 'zh-CN', apiKey: 'sk' })
-      .success,
-    false,
-  );
+  assert.equal(settingsViewSchema.safeParse({}).success, false);
+  assert.equal(settingsViewSchema.safeParse({ language: 'zh-CN', apiKey: 'sk' }).success, false);
 });

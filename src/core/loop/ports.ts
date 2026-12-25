@@ -6,9 +6,11 @@ import type {
   Frame,
   InputMode,
   ProbeRecoveryResult,
+  WindowBinding,
   WindowState,
 } from '../../contracts/device.js';
-import type { ToolArtifactRef } from '../../contracts/model.js';
+import type { Effect } from '../../contracts/effect.js';
+import type { AcquireWindowAction, ToolArtifactRef } from '../../contracts/model.js';
 import type { RunCheckpoint, RunEvent, RunRequest, WorkspaceContext } from '../../contracts/run.js';
 import type { ModelCallRecord, TraceStep } from '../../contracts/trace.js';
 import type { Assertion, AssertionResult } from '../../contracts/workflow.js';
@@ -111,14 +113,29 @@ export type AuthorizationDecision = {
   authId: string;
   granted: boolean;
   reason?: string;
+  /** Exact-effect receipt id; consumed once by the trusted dispatcher. */
+  grantId?: string;
+  /** False when policy allowed a rule/read-only effect without a prompt. */
+  prompted?: boolean;
+  /** Server-side effect bound to the decision. */
+  effect?: Effect;
 };
 
 /**
  * Per-step authorization gate (TRD §4.10A). The GUI confirmation card and the
  * scheduler resolve here; the loop never sends input while waiting.
+ *
+ * 0.2.0 exact-effect gates implement `authorizeEffect`/`consumeEffect`: the old
+ * step-level `request` remains for legacy hosts and tests.
  */
 export interface AuthorizationGate {
   request(args: AuthorizationRequest): Promise<AuthorizationDecision>;
+  /** Optional exact-effect authorization (hard deny → scope/plan → rule/ask). */
+  authorizeEffect?(effect: Effect, signal: AbortSignal): Promise<AuthorizationDecision>;
+  /** One-time pre-dispatch consumption; throws when revoked/changed/expired. */
+  consumeEffect?(grantId: string, effect: Effect): void;
+  /** Scope revision bound into effects by this gate (default 0). */
+  readonly scopeRev?: number;
 }
 
 /** Everything the loop needs from the outside world. */
@@ -132,6 +149,26 @@ export type LoopPorts = {
   probe: RuntimeProbe;
   authorization: AuthorizationGate;
 };
+
+/** Runtime target acquisition (0.2.0 unified execution plane): resolve → authorize → claim. */
+export type AttachWindowRequest = {
+  runId: string;
+  stepId: string;
+  action: AcquireWindowAction;
+  authorizationRef?: string;
+};
+
+export type AttachWindowResult = {
+  binding: WindowBinding;
+  probe: ProbeOutcome;
+  /** Human/model-readable summary fed back as the step's tool result. */
+  summary: string;
+  launched: boolean;
+};
+
+export interface WindowAttachPort {
+  acquire(args: { request: AttachWindowRequest; signal: AbortSignal }): Promise<AttachWindowResult>;
+}
 
 /** Read-only window query used by guard check 5 (TRD §4.4). */
 export type WindowStateQuery = () => Promise<WindowState>;

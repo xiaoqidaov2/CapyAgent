@@ -2,12 +2,16 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import process from 'node:process';
-import { PolicyAuthorizationGate } from '../app/authorization.js';
+import { EffectAuthorizationGate } from '../app/authorization.js';
 import {
   type BootstrapOptions,
   type BootstrapResult,
   ensureBoundWindow,
 } from '../app/bootstrap.js';
+import { type ComposedRun, type ComposeRunOptions, composeRun } from '../app/compose-run.js';
+import { ConfigAuthority, type RunConfig as ConfigSnapshot } from '../app/config-authority.js';
+import { createCredentialVault } from '../app/credential-vault.js';
+import { DesktopCoordinator } from '../app/desktop-coordinator.js';
 import { AssertionLedgerWriter, withLedgerWrites } from '../app/ledger-update.js';
 import { AppObserver } from '../app/observer.js';
 import {
@@ -18,44 +22,61 @@ import {
 } from '../app/probe.js';
 import { StateChangeVerifier } from '../app/probe-verifier.js';
 import type { WindowReadiness } from '../app/readiness.js';
+import { createTargetAttachPort } from '../app/target-resolver.js';
+import { WorkToolStore } from '../app/work-tools.js';
+import { createProductionWorkerBroker, type WorkerDeviceSession } from '../app/worker-broker.js';
+import type { WorkerPool } from '../app/worker-pool.js';
+import {
+  setActiveWorkerResourceManager,
+  WorkerResourceManager,
+  type WorkerResourceTarget,
+} from '../app/worker-resources.js';
 import type { FrameRef, RunMode } from '../contracts/common.js';
 import type {
-  DeviceCapabilities,
   DevicePort,
   DisplayHandleResolution,
   ForegroundConsent,
-  Frame,
-  InputDispatchResult,
-  InputProbeResult,
   IntegrityLevel,
-  StableFrame,
   WindowBinding,
-  WindowState,
   WindowSummary,
 } from '../contracts/device.js';
-import { ERROR, LingyiError } from '../contracts/errors.js';
+import type { AuthorizationPrompt, EffectDecision } from '../contracts/effect.js';
+import { normalizeEndpointUrl } from '../contracts/endpoint.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
+import type { Scope } from '../contracts/execution.js';
 import type { GameProfileRef, ProbeTarget } from '../contracts/game.js';
 import { type GameProfile, gameProfileSchema } from '../contracts/game.js';
 import type { HostPolicy, HostPort } from '../contracts/host.js';
-import type { HistoryLayer, ModelPort, ModelProfile } from '../contracts/model.js';
+import { type MemoryRecall, memoryScopeFromScope } from '../contracts/memory.js';
+import {
+  type HistoryLayer,
+  type ModelPort,
+  type ModelProfile,
+  TOOL_NAMES,
+} from '../contracts/model.js';
 import type {
   RecognitionImage,
   RecognitionRequest,
   RecognitionResult,
   Recognizer,
 } from '../contracts/recognition.js';
-import type {
-  BudgetPolicy,
-  RunCheckpoint,
-  RunProgress,
-  RunRequest,
-  WorkspaceContext,
-} from '../contracts/run.js';
+import type { RunCheckpoint, RunProgress, RunRequest, WorkspaceContext } from '../contracts/run.js';
 import { runRequestSchema, workspaceContextSchema } from '../contracts/run.js';
+import type { WindowKey } from '../contracts/run-context.js';
+import type { WorkerWindowGrant } from '../contracts/worker.js';
 import type { Assertion, Workflow, WorkflowRef } from '../contracts/workflow.js';
 import type { LoopControlChannel } from '../core/loop/control.js';
-import type { LoopResume, LoopRunOptions } from '../core/loop/loop.js';
-import { type LoopDependencies, type LoopResult, runLoop } from '../core/loop/loop.js';
+import type { LoopResume, LoopRunOptions, ReplaySource } from '../core/loop/loop.js';
+import {
+  type LoopDependencies,
+  type LoopResult,
+  type ObservationPort,
+  type PluginToolPort,
+  runLoop,
+  type WorkerToolPort,
+} from '../core/loop/loop.js';
+import type { PlanModeController } from '../core/loop/plan-mode.js';
+import { defaultScopeForRoots } from '../core/loop/policy.js';
 import type {
   AssertionEvaluator,
   AuthorizationGate,
@@ -63,10 +84,12 @@ import type {
   Clock,
   EventSink,
   RuntimeProbe,
+  WindowAttachPort,
   WorkspaceProbe,
 } from '../core/loop/ports.js';
 import { MemoryProbeCacheStore, type ProbeCacheStore } from '../core/probe/cache.js';
 import { type SkillRunSelection, selectSkillForRun } from '../core/skill/runtime.js';
+import { MemoryStore } from '../core/store/memory-store.js';
 import { FileArtifactStore } from '../core/trace/artifact-store.js';
 import { FileCheckpointStore } from '../core/trace/checkpoint.js';
 import { FileFrameStore } from '../core/trace/frame-store.js';
@@ -78,15 +101,26 @@ import {
 } from '../core/trace/resume.js';
 import { FileTraceSink } from '../core/trace/trace-sink.js';
 import { createAssertionEvaluator } from '../core/verify/assertions.js';
-import { RERUN_TASK_GOAL_TYPE, runWorkflowReplay } from '../core/workflow/runner.js';
+import {
+  buildRerunRequest,
+  RERUN_TASK_GOAL_TYPE,
+  runWorkflowReplay,
+} from '../core/workflow/runner.js';
 import { readTraceSteps, TraceReplaySource } from '../core/workflow/trace-replay.js';
 import { WindowsHost } from '../device/windows/host-actions.js';
 import { createMaaRecognitionRuntime } from '../device/windows/maa-recognition-runtime.js';
 import type { MaaOcrUnavailableDetail } from '../device/windows/maa-tasker-recognizer.js';
 import { Win32Query } from '../device/windows/win32-query.js';
 import { WindowsDevice } from '../device/windows/windows-device.js';
+import { sessionCredentialFromEnv } from '../model/config.js';
 import { PiModelPort } from '../model/port.js';
-import { createModelRuntime, type ModelChoice, type ModelRuntime } from '../model/runtime.js';
+import {
+  createModelRuntime,
+  createModelRuntimeFromSnapshot,
+  type ModelChoice,
+  type ModelRuntime,
+} from '../model/runtime.js';
+import { createCliWorkerPool, resolveCliWorkerEntryPath } from './worker.js';
 
 /**
  * 组合根（`docs/HARNESS.md` §5 第 3 项）：唯一允许把 device / model 接到 app 与 core 的地方。
@@ -103,12 +137,12 @@ import { createModelRuntime, type ModelChoice, type ModelRuntime } from '../mode
 
 export type RunConfig = {
   readonly dataRoot: string;
+  readonly snapshot?: ConfigSnapshot;
   /** 通用执行层的允许根（同时也是循环里路径围栏的根）。 */
   readonly allowRoots: readonly string[];
   readonly gameProfileRef: GameProfileRef;
   readonly goal: { readonly text: string; readonly taskGoalType: string };
   readonly goalAssertions: readonly Assertion[];
-  readonly budget: BudgetPolicy;
   /** 缺省 explore；record/replay 需要 traceIn。 */
   readonly mode?: RunMode;
   /** record/replay 的动作日志（JSONL Trace 或完整 Trace JSON）。 */
@@ -138,6 +172,11 @@ export type RunConfig = {
 };
 
 export type CompositionPorts = {
+  readonly existingWindow?: WindowSummary;
+  readonly resolveVisualAnchor?: LoopDependencies['resolveVisualAnchor'];
+  readonly beforeForegroundDispatch?: () => void;
+  readonly coordinator?: DesktopCoordinator;
+  readonly keyOf?: (binding: WindowBinding) => WindowKey;
   readonly device: DevicePort;
   readonly host: HostPort;
   readonly model: ModelPort;
@@ -148,6 +187,13 @@ export type CompositionPorts = {
   readonly events: EventSink;
   /** 绑定完成后才能构造探测：探测持有 `binding`，不从窗口状态重拼。 */
   readonly createProbe: (binding: WindowBinding) => Promise<RuntimeProbe>;
+  /** Fresh device binding + probe factory for worker-owned device effects (T20). */
+  readonly createDevice?: () => WorkerDeviceSession;
+  /** Optional target-discovery evidence forwarded to composeRun (T10/T12). */
+  readonly targetDiscovery?: Pick<
+    ComposeRunOptions,
+    'targets' | 'windows' | 'processes' | 'shortcuts' | 'windowDetails'
+  >;
 };
 
 export type CompositionResult = {
@@ -199,6 +245,21 @@ export function gameProfileRefOf(profile: GameProfile): GameProfileRef {
   return { id: profile.id, version: profile.version, contentHash: profile.contentHash };
 }
 
+/** Recall confirmed facts for this run's goal and scope; advisory only. */
+function recallMemoryForRun(
+  dataRoot: string,
+  scope: Scope,
+  goalText: string,
+  clock: Clock,
+): MemoryRecall {
+  const store = new MemoryStore(dataRoot, { clock });
+  try {
+    return store.recall(memoryScopeFromScope(scope), goalText);
+  } finally {
+    store.close();
+  }
+}
+
 export function buildRunRequest(config: RunConfig, windowBindingId: string): RunRequest {
   return runRequestSchema.parse({
     schemaVersion: 1,
@@ -210,7 +271,6 @@ export function buildRunRequest(config: RunConfig, windowBindingId: string): Run
     params: config.params ?? {},
     goalAssertions: [...config.goalAssertions],
     authorizationRefs: [...(config.authorizationRefs ?? [])],
-    budget: config.budget,
     ...(config.modelProfileId === undefined ? {} : { modelProfileId: config.modelProfileId }),
     ...(config.foregroundConsent === undefined
       ? {}
@@ -267,7 +327,7 @@ type RunRuntime = {
   readonly tracePath: string;
   readonly frameRoot: string;
   readonly checkpointRoot: string;
-  /** 恢复种子：循环据此续接账本、预算与 trace 分段。 */
+  /** 恢复种子：循环据此续接账本、用量与 trace 分段。 */
   readonly resume?: LoopResume;
 };
 
@@ -296,7 +356,7 @@ async function openRunRuntime(args: {
   if (config.resume === true) {
     const loaded = await checkpoints.read(runId);
     if (loaded === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
         `run ${runId} has no checkpoint under ${checkpointRoot}`,
       );
@@ -305,17 +365,33 @@ async function openRunRuntime(args: {
     assertCheckpointResumable(checkpoint, args.resumeExpectation ?? {});
   }
 
-  const bootstrap = await ensureBoundWindow({
-    device: ports.device,
-    host: ports.host,
-    gameProfileRef: config.gameProfileRef,
-    options: args.launch,
-    clock: ports.clock,
-    ...(args.sleep === undefined ? {} : { sleep: args.sleep }),
-    events: ports.events,
-    runId,
-    signal: args.signal,
-  });
+  const bootstrap =
+    ports.existingWindow === undefined
+      ? await ensureBoundWindow({
+          device: ports.device,
+          host: ports.host,
+          gameProfileRef: config.gameProfileRef,
+          options: args.launch,
+          clock: ports.clock,
+          ...(args.sleep === undefined ? {} : { sleep: args.sleep }),
+          events: ports.events,
+          runId,
+          signal: args.signal,
+        })
+      : {
+          binding: await ports.device.bind({
+            gameProfileRef: config.gameProfileRef,
+            hwndHex: ports.existingWindow.hwndHex,
+            expected: {
+              processName: ports.existingWindow.processName,
+              className: ports.existingWindow.className,
+            },
+          }),
+          launched: false,
+          waitedMs: 0,
+          readiness: null,
+          rebound: false,
+        };
 
   const frames = new FileFrameStore(frameRoot);
   const tracePath = config.traceOut ?? join(config.dataRoot, 'traces', runId, 'trace.jsonl');
@@ -372,18 +448,128 @@ async function openRunRuntime(args: {
   };
 }
 
-/** 把运行期对象收拢成循环端口（探索与复跑同一份）。 */
-function loopPortsOf(runtime: RunRuntime, ports: CompositionPorts) {
-  return {
-    clock: ports.clock,
-    events: ports.events,
-    frames: runtime.frames,
-    trace: runtime.trace,
-    checkpoints: runtime.checkpoints,
-    assertions: runtime.assertions,
-    probe: runtime.probe,
-    authorization: ports.authorization,
-  };
+/**
+ * Unified window execution plane (T12): composeRun owns the coordinator,
+ * RunContext, attempt ledger, target discovery and cross-plane tools. The
+ * bootstrap binding is attached to that shared context so the loop's direct
+ * window actions and pre-dispatch revalidation use the same lease table.
+ */
+async function openWindowExecutionPlane(args: {
+  readonly config: RunConfig;
+  readonly ports: CompositionPorts;
+  readonly runtime: RunRuntime;
+  readonly launch: BootstrapOptions;
+  readonly signal: AbortSignal;
+  readonly probeRequest: (bindingId: string) => RunRequest;
+}): Promise<{
+  readonly composed: ComposedRun;
+  readonly coordinator: DesktopCoordinator;
+  readonly foreground?: LoopRunOptions['foreground'];
+  readonly foregroundLeaseId?: string | undefined;
+  readonly scope: Scope;
+  readonly binding: WindowBinding;
+  readonly probeRequest: (bindingId: string) => RunRequest;
+}> {
+  const { config, ports, runtime } = args;
+  const baseConfig = config.snapshot ?? (await currentSnapshot(config.dataRoot, ports.clock));
+  const coordinator =
+    ports.coordinator ??
+    new DesktopCoordinator({
+      dbPath: join(config.dataRoot, 'leases.sqlite'),
+      clock: () => ports.clock.now(),
+    });
+  const scope = defaultScopeForRoots(config.allowRoots, ports.authorization.scopeRev ?? 0);
+  const discovery = ports.targetDiscovery;
+  const discoveryOptions =
+    discovery === undefined
+      ? {}
+      : {
+          ...(discovery.targets === undefined ? {} : { targets: discovery.targets }),
+          ...(discovery.windows === undefined ? {} : { windows: discovery.windows }),
+          ...(discovery.processes === undefined ? {} : { processes: discovery.processes }),
+          ...(discovery.shortcuts === undefined ? {} : { shortcuts: discovery.shortcuts }),
+          ...(discovery.windowDetails === undefined
+            ? {}
+            : { windowDetails: discovery.windowDetails }),
+        };
+  try {
+    const composed = await composeRun(
+      baseConfig,
+      { runId: runtime.runId, agentId: 'main' },
+      args.signal,
+      {
+        clock: ports.clock,
+        events: ports.events,
+        dataRoot: config.dataRoot,
+        runId: runtime.runId,
+        mode: config.mode ?? 'explore',
+        ...(config.sessionId === undefined ? {} : { sessionId: config.sessionId }),
+        allowedRoots: config.allowRoots,
+        scope,
+        coordinator,
+        authorization: ports.authorization,
+        host: ports.host,
+        deviceFactory: () => ports.device,
+        disposeDevice: false,
+        recognizer: ports.recognizer,
+        assertions: runtime.assertions,
+        probe: runtime.probe,
+        trace: runtime.trace,
+        checkpoints: runtime.checkpoints,
+        baseFrames: runtime.frames,
+        gameProfileRef: config.gameProfileRef,
+        allowedExecutables: [args.launch.executable],
+        ...discoveryOptions,
+        probeFor: async ({ binding, signal }) => {
+          const probe = await ports.createProbe(binding);
+          return probe.run({ request: args.probeRequest(binding.bindingId), signal });
+        },
+      },
+    );
+    let foreground: LoopRunOptions['foreground'];
+    let foregroundLeaseId: string | undefined;
+    if (ports.existingWindow === undefined) {
+      composed.context.attachBinding(runtime.bootstrap.binding);
+    } else {
+      if (!ports.keyOf || !ports.coordinator) throw new Error('前台复演缺少窗口身份及租约协调器');
+      const windowKey = ports.keyOf(runtime.bootstrap.binding);
+      const owner = composed.context.owner;
+      const acquired = await coordinator.acquire(owner, windowKey, 'write', args.signal, {
+        scopeRev: scope.rev,
+      });
+      if (!acquired.ok) {
+        await composed.dispose();
+        throw new Error(`复演窗口租约被拒绝：${acquired.code}`);
+      }
+      composed.context.bindLease(acquired.lease, runtime.bootstrap.binding);
+      foregroundLeaseId = acquired.lease.leaseId;
+      foreground = async (dispatch) => {
+        const result = await coordinator.withForeground(
+          { owner, leaseId: acquired.lease.leaseId, windowKey, signal: args.signal },
+          () => {
+            args.signal.throwIfAborted();
+            ports.beforeForegroundDispatch?.();
+            return dispatch();
+          },
+        );
+        if (!result.ok)
+          throw new CapyAgentError(ERROR.DEVICE_BINDING_MISMATCH, `目标不在前台：${result.code}`);
+        return result.value;
+      };
+    }
+    return {
+      foreground,
+      foregroundLeaseId,
+      composed,
+      coordinator,
+      scope,
+      binding: runtime.bootstrap.binding,
+      probeRequest: args.probeRequest,
+    };
+  } catch (error) {
+    if (coordinator !== ports.coordinator) await coordinator.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 /**
@@ -392,6 +578,8 @@ function loopPortsOf(runtime: RunRuntime, ports: CompositionPorts) {
  * 端口全部注入；本函数只负责装配与时序，不替任何一方做决定。
  */
 export async function runComposition(args: {
+  readonly replay?: ReplaySource;
+  readonly entryAssertions?: readonly Assertion[];
   readonly config: RunConfig;
   readonly ports: CompositionPorts;
   readonly launch: BootstrapOptions;
@@ -399,33 +587,41 @@ export async function runComposition(args: {
   /** 服务层控制面（pause/resume/cancelStep/correct/snapshot）。 */
   readonly control?: LoopControlChannel;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** Plan mode gate: producing effects require a confirmed plan revision. */
+  readonly planMode?: PlanModeController;
+  /** MCP/plugin invocation facade from the GUI service. */
+  readonly pluginHost?: PluginToolPort;
 }): Promise<CompositionResult> {
   const { config, ports } = args;
   const mode = config.mode ?? 'explore';
 
   if (mode === 'rerun') {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       'a workflow rerun needs a Workflow replay source; use runWorkflowReplayComposition',
     );
   }
   if (mode === 'work') {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       'a work run has no game window; use runWorkComposition',
     );
   }
-  if (mode !== 'explore' && config.traceIn === undefined) {
-    throw new LingyiError(
+  if (mode !== 'explore' && config.traceIn === undefined && args.replay === undefined) {
+    throw new CapyAgentError(
       ERROR.TRACE_INSUFFICIENT,
       `${mode} mode needs traceIn: the action journal to record or replay`,
     );
   }
 
+  const traceSteps =
+    mode !== 'explore' && config.traceIn !== undefined
+      ? await readTraceSteps(config.traceIn)
+      : undefined;
   const runtime = await openRunRuntime({
     ...args,
     resumeExpectation: { mode },
-    entryAssertions: [],
+    entryAssertions: args.entryAssertions ?? [],
   });
   const request = buildRunRequest(config, runtime.bootstrap.binding.bindingId);
 
@@ -442,11 +638,10 @@ export async function runComposition(args: {
     },
   });
 
-  const traceIn = config.traceIn;
-  let replay: TraceReplaySource | undefined;
-  if (mode !== 'explore' && traceIn !== undefined) {
+  let replay: ReplaySource | undefined = args.replay;
+  if (traceSteps) {
     replay = new TraceReplaySource(
-      await readTraceSteps(traceIn),
+      traceSteps,
       mode === 'record' ? 'human' : 'workflow',
       runtime.resume?.checkpoint.budget.stepsUsed ?? 0,
     );
@@ -454,61 +649,127 @@ export async function runComposition(args: {
 
   // One source for the fence and for what the model may read back (#79).
   const hostRoots = [...config.allowRoots];
-  const dependencies: LoopDependencies = {
-    ports: loopPortsOf(runtime, ports),
+  const memoryScope = defaultScopeForRoots(config.allowRoots);
+  const memory = recallMemoryForRun(config.dataRoot, memoryScope, request.goal.text, ports.clock);
+  const { composed, coordinator, scope, binding, probeRequest, foreground, foregroundLeaseId } =
+    await openWindowExecutionPlane({
+      config,
+      ports,
+      runtime,
+      launch: args.launch,
+      signal: args.signal,
+      probeRequest: (bindingId) => buildRunRequest(config, bindingId),
+    });
+  const workspaceRoot = config.allowRoots[0] ?? config.dataRoot;
+  const windowId = binding.bindingId;
+  const workerRuntime = createWorkersForRun({
+    composed,
     model: ports.model,
-    device: ports.device,
-    observer: runtime.observer,
-    host: ports.host,
-    artifacts: new FileArtifactStore(config.dataRoot, { readableRoots: hostRoots }),
-    hostPolicy: { allowedRoots: hostRoots },
-    ...(replay === undefined ? {} : { replay }),
-  };
-
-  const options: LoopRunOptions = {
-    signal: args.signal,
+    clock: ports.clock,
     runId: runtime.runId,
-    ...(runtime.resume === undefined ? {} : { resume: runtime.resume }),
-    ...(args.control === undefined ? {} : { control: args.control }),
-    ...(config.onProgress === undefined ? {} : { onProgress: config.onProgress }),
-    ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
-    ...(config.modelTimeoutMs === undefined ? {} : { modelTimeoutMs: config.modelTimeoutMs }),
-    ...(config.assertionTimeoutMs === undefined
-      ? {}
-      : { assertionTimeoutMs: config.assertionTimeoutMs }),
-    ...(config.maxDispatchRetries === undefined
-      ? {}
-      : { maxDispatchRetries: config.maxDispatchRetries }),
-    ...(config.trajectoryLimit === undefined ? {} : { trajectoryLimit: config.trajectoryLimit }),
-    ...(config.noProgressWindowSteps === undefined
-      ? {}
-      : { noProgressWindowSteps: config.noProgressWindowSteps }),
-    ...(config.progressFields === undefined ? {} : { progressFields: config.progressFields }),
+    scope,
+    workspaceRoot,
+    dataRoot: config.dataRoot,
     ...(config.systemPolicy === undefined ? {} : { systemPolicy: config.systemPolicy }),
-    skill: skillSelection.layer,
-  };
+    ...(config.modelTimeoutMs === undefined ? {} : { modelTimeoutMs: config.modelTimeoutMs }),
+    ...(ports.createDevice === undefined ? {} : { createDevice: ports.createDevice }),
+    gameProfileRef: config.gameProfileRef,
+    recognizer: ports.recognizer,
+    probeRequest,
+    events: ports.events,
+    parentWindows: [{ windowId, mode: 'write' }],
+    targets: [
+      {
+        targetId: windowId,
+        windowId,
+        windowKey: {
+          desktopId: 'desktop:default',
+          pid: binding.pid,
+          processStartedAt: binding.processStartedAt ?? binding.boundAt,
+          hwndHex: binding.hwndHex,
+          generation: 0,
+          accountScope: 'default',
+        },
+        workspaceRoot,
+      },
+    ],
+    signal: args.signal,
+  });
+  try {
+    const dependencies: LoopDependencies = {
+      ports: composed,
+      model: ports.model,
+      device: ports.device,
+      observer: runtime.observer,
+      host: ports.host,
+      ledger: composed.ledger,
+      artifacts: new FileArtifactStore(config.dataRoot, { readableRoots: hostRoots }),
+      hostPolicy: { allowedRoots: hostRoots },
+      context: composed.context,
+      crossPlane: composed.tools,
+      ...(ports.resolveVisualAnchor && foregroundLeaseId
+        ? { resolveVisualAnchor: ports.resolveVisualAnchor, foregroundLeaseId }
+        : {}),
+      ...(composed.attachWindow === undefined ? {} : { attachWindow: composed.attachWindow }),
+      ...(workerRuntime.workers === undefined ? {} : { workers: workerRuntime.workers }),
+      memory,
+      ...(args.planMode === undefined ? {} : { planMode: args.planMode }),
+      ...(args.pluginHost === undefined ? {} : { pluginHost: args.pluginHost }),
+      ...(replay === undefined ? {} : { replay }),
+    };
 
-  const result = await runLoop(dependencies, request, options);
-  if (mode !== 'explore' && result.modelCalls !== 0) {
-    throw new LingyiError(
-      ERROR.MODEL_REQUEST_FAILED,
-      `${mode} called a model ${result.modelCalls} time(s); the deterministic run is invalid`,
-    );
+    const options: LoopRunOptions = {
+      signal: args.signal,
+      runId: runtime.runId,
+      ...(runtime.resume === undefined ? {} : { resume: runtime.resume }),
+      ...(args.control === undefined ? {} : { control: args.control }),
+      ...(config.onProgress === undefined ? {} : { onProgress: config.onProgress }),
+      ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
+      ...(config.modelTimeoutMs === undefined ? {} : { modelTimeoutMs: config.modelTimeoutMs }),
+      ...(config.assertionTimeoutMs === undefined
+        ? {}
+        : { assertionTimeoutMs: config.assertionTimeoutMs }),
+      ...(config.maxDispatchRetries === undefined
+        ? {}
+        : { maxDispatchRetries: config.maxDispatchRetries }),
+      ...(config.trajectoryLimit === undefined ? {} : { trajectoryLimit: config.trajectoryLimit }),
+      ...(config.noProgressWindowSteps === undefined
+        ? {}
+        : { noProgressWindowSteps: config.noProgressWindowSteps }),
+      ...(config.progressFields === undefined ? {} : { progressFields: config.progressFields }),
+      ...(foreground === undefined
+        ? {}
+        : { foreground, strictReplay: true, entryAssertions: [...(args.entryAssertions ?? [])] }),
+      ...(config.systemPolicy === undefined ? {} : { systemPolicy: config.systemPolicy }),
+      skill: skillSelection.layer,
+    };
+
+    const result = await runLoop(dependencies, request, options);
+    if (mode !== 'explore' && result.modelCalls !== 0) {
+      throw new CapyAgentError(
+        ERROR.MODEL_REQUEST_FAILED,
+        `${mode} called a model ${result.modelCalls} time(s); the deterministic run is invalid`,
+      );
+    }
+    return {
+      result,
+      binding: runtime.bootstrap.binding,
+      request,
+      launched: runtime.bootstrap.launched,
+      waitedMs: runtime.bootstrap.waitedMs,
+      readiness: runtime.bootstrap.readiness,
+      rebound: runtime.bootstrap.rebound,
+      tracePath: runtime.trace.filePath,
+      frameRoot: runtime.frameRoot,
+      checkpointRoot: runtime.checkpointRoot,
+      skill: skillSummaryOf(skillSelection),
+      ...(runtime.resume === undefined ? {} : { resumedFrom: runtime.resume.checkpoint.traceSeq }),
+    };
+  } finally {
+    await workerRuntime.dispose().catch(() => undefined);
+    await composed.dispose().catch(() => undefined);
+    if (coordinator !== ports.coordinator) await coordinator.close().catch(() => undefined);
   }
-  return {
-    result,
-    binding: runtime.bootstrap.binding,
-    request,
-    launched: runtime.bootstrap.launched,
-    waitedMs: runtime.bootstrap.waitedMs,
-    readiness: runtime.bootstrap.readiness,
-    rebound: runtime.bootstrap.rebound,
-    tracePath: runtime.trace.filePath,
-    frameRoot: runtime.frameRoot,
-    checkpointRoot: runtime.checkpointRoot,
-    skill: skillSummaryOf(skillSelection),
-    ...(runtime.resume === undefined ? {} : { resumedFrom: runtime.resume.checkpoint.traceSeq }),
-  };
 }
 
 /**
@@ -517,7 +778,7 @@ export async function runComposition(args: {
  *
  * `workflowRef` 指的版本与 `workflow` 必须一致；调用方负责从资产库取「已发布且为
  * 当前版本」的那份（GUI 服务用 `resolveWorkflow`）。请求由 runner 依据 Workflow
- * 重建，goal 断言与预算都不取自 explore 的运行配置。
+ * 重建，goal 断言不取自 explore 的运行配置。
  */
 export async function runWorkflowReplayComposition(args: {
   readonly config: RunConfig;
@@ -531,12 +792,14 @@ export async function runWorkflowReplayComposition(args: {
 }): Promise<CompositionResult> {
   const { config, ports } = args;
   if ((config.mode ?? 'explore') !== 'rerun') {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       'runWorkflowReplayComposition needs mode=rerun',
     );
   }
 
+  if (args.workflow.compatibility.platform !== (ports.existingWindow ? 'linux' : 'windows'))
+    throw new CapyAgentError(ERROR.ENVIRONMENT_UNSUPPORTED, '工作流平台与执行设备不匹配');
   const runtime = await openRunRuntime({
     ...args,
     resumeExpectation: { mode: 'rerun', workflowRef: args.workflowRef },
@@ -551,54 +814,88 @@ export async function runWorkflowReplayComposition(args: {
     gameProfileRef: config.gameProfileRef,
     goal: { text: args.workflow.name, taskGoalType: RERUN_TASK_GOAL_TYPE },
   });
-  const replay = await runWorkflowReplay(
-    {
-      ports: loopPortsOf(runtime, ports),
-      device: ports.device,
-      observer: runtime.observer,
-    },
-    {
-      workflow: args.workflow,
-      workflowRef: args.workflowRef,
-      sessionId: config.sessionId ?? 'cli-session',
-      windowBindingId: runtime.bootstrap.binding.bindingId,
-      gameProfileRef: config.gameProfileRef,
-      ...(config.params === undefined ? {} : { params: config.params }),
-      budget: config.budget,
-      ...(config.authorizationRefs === undefined
-        ? {}
-        : { authorizationRefs: [...config.authorizationRefs] }),
-    },
-    {
-      signal: args.signal,
-      runId: runtime.runId,
-      ...(runtime.resume === undefined ? {} : { resume: runtime.resume }),
-      ...(runtime.resume === undefined
-        ? {}
-        : { skipActions: runtime.resume.checkpoint.budget.stepsUsed }),
-      ...(args.control === undefined ? {} : { control: args.control }),
-      ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
-      ...(config.assertionTimeoutMs === undefined
-        ? {}
-        : { assertionTimeoutMs: config.assertionTimeoutMs }),
-      skill: skillSelection.layer,
-    },
-  );
+  const { composed, coordinator, foreground, foregroundLeaseId } = await openWindowExecutionPlane({
+    config,
+    ports,
+    runtime,
+    launch: args.launch,
+    signal: args.signal,
+    probeRequest: (bindingId) =>
+      buildRerunRequest({
+        workflow: args.workflow,
+        workflowRef: args.workflowRef,
+        sessionId: config.sessionId ?? 'cli-session',
+        windowBindingId: bindingId,
+        gameProfileRef: config.gameProfileRef,
+        ...(config.params === undefined ? {} : { params: config.params }),
+        ...(config.authorizationRefs === undefined
+          ? {}
+          : { authorizationRefs: [...config.authorizationRefs] }),
+      }),
+  });
+  try {
+    const replay = await runWorkflowReplay(
+      {
+        ports: composed,
+        device: ports.device,
+        observer: runtime.observer,
+        context: composed.context,
+        host: ports.host,
+        ledger: composed.ledger,
+        crossPlane: composed.tools,
+        ...(ports.resolveVisualAnchor && foregroundLeaseId
+          ? { resolveVisualAnchor: ports.resolveVisualAnchor, foregroundLeaseId }
+          : {}),
+        ...(composed.attachWindow === undefined ? {} : { attachWindow: composed.attachWindow }),
+      },
+      {
+        workflow: args.workflow,
+        workflowRef: args.workflowRef,
+        sessionId: config.sessionId ?? 'cli-session',
+        windowBindingId: runtime.bootstrap.binding.bindingId,
+        gameProfileRef: config.gameProfileRef,
+        ...(config.params === undefined ? {} : { params: config.params }),
+        ...(config.authorizationRefs === undefined
+          ? {}
+          : { authorizationRefs: [...config.authorizationRefs] }),
+      },
+      {
+        signal: args.signal,
+        runId: runtime.runId,
+        ...(runtime.resume === undefined ? {} : { resume: runtime.resume }),
+        ...(runtime.resume === undefined
+          ? {}
+          : { skipActions: runtime.resume.checkpoint.budget.stepsUsed }),
+        ...(args.control === undefined ? {} : { control: args.control }),
+        ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
+        ...(config.assertionTimeoutMs === undefined
+          ? {}
+          : { assertionTimeoutMs: config.assertionTimeoutMs }),
+        skill: skillSelection.layer,
+        ...(foreground === undefined
+          ? {}
+          : { foreground, strictReplay: true, entryAssertions: args.workflow.entryAssertions }),
+      },
+    );
 
-  return {
-    result: replay.run,
-    binding: runtime.bootstrap.binding,
-    request: replay.request,
-    launched: runtime.bootstrap.launched,
-    waitedMs: runtime.bootstrap.waitedMs,
-    readiness: runtime.bootstrap.readiness,
-    rebound: runtime.bootstrap.rebound,
-    tracePath: runtime.trace.filePath,
-    frameRoot: runtime.frameRoot,
-    checkpointRoot: runtime.checkpointRoot,
-    skill: skillSummaryOf(skillSelection),
-    ...(runtime.resume === undefined ? {} : { resumedFrom: runtime.resume.checkpoint.traceSeq }),
-  };
+    return {
+      result: replay.run,
+      binding: runtime.bootstrap.binding,
+      request: replay.request,
+      launched: runtime.bootstrap.launched,
+      waitedMs: runtime.bootstrap.waitedMs,
+      readiness: runtime.bootstrap.readiness,
+      rebound: runtime.bootstrap.rebound,
+      tracePath: runtime.trace.filePath,
+      frameRoot: runtime.frameRoot,
+      checkpointRoot: runtime.checkpointRoot,
+      skill: skillSummaryOf(skillSelection),
+      ...(runtime.resume === undefined ? {} : { resumedFrom: runtime.resume.checkpoint.traceSeq }),
+    };
+  } finally {
+    await composed.dispose().catch(() => undefined);
+    if (coordinator !== ports.coordinator) await coordinator.close().catch(() => undefined);
+  }
 }
 
 /* ------------------------------------------------------------------ work run */
@@ -609,13 +906,16 @@ export async function runWorkflowReplayComposition(args: {
  * root and the start point for shell and relative paths.
  */
 export type WorkRunConfig = {
+  readonly skill?: LoopRunOptions['skill'];
+  readonly memory?: MemoryRecall;
+  readonly snapshot?: ConfigSnapshot;
+  readonly chat?: LoopRunOptions['chat'];
   readonly dataRoot: string;
   readonly workspaceRoot: string;
   readonly allowedRoots: readonly string[];
   readonly goal: string;
   readonly sessionId: string;
   readonly runId?: string;
-  readonly budget: BudgetPolicy;
   readonly modelProfileId?: string;
   readonly systemPolicy?: string;
   /** Earlier rounds of the same session; derived by the caller from its store. */
@@ -626,14 +926,38 @@ export type WorkRunConfig = {
   readonly onProgress?: (progress: RunProgress) => void;
   /** Rebuild an existing work run from `<dataRoot>/checkpoints/<runId>` (Issue #65). */
   readonly resume?: boolean;
+  /** Executables the target protocol may launch after authorization. */
+  readonly allowedExecutables?: readonly string[];
 };
 
 export type WorkPorts = {
+  readonly desktop?: { resolveVisualAnchor?: LoopDependencies['resolveVisualAnchor'] } & Pick<
+    ComposeRunOptions,
+    | 'deviceFactory'
+    | 'disposeDevice'
+    | 'targets'
+    | 'probeFor'
+    | 'coordinator'
+    | 'recognizer'
+    | 'frames'
+    | 'baseFrames'
+    | 'foregroundOnly'
+    | 'assertActiveBinding'
+    | 'onObservedFrame'
+  >;
+  readonly ledger?: ComposeRunOptions['ledger'];
   readonly host: HostPort;
   readonly model: ModelPort;
   readonly authorization: AuthorizationGate;
   readonly clock: Clock;
   readonly events: EventSink;
+  /** Unified execution plane (0.2.0): window/vision/input are no longer excluded. */
+  readonly device?: DevicePort;
+  readonly observer?: ObservationPort;
+  readonly assertions?: AssertionEvaluator;
+  readonly probe?: RuntimeProbe;
+  readonly recognizer?: Recognizer;
+  readonly attachWindow?: WindowAttachPort;
 };
 
 export type WorkCompositionResult = {
@@ -653,7 +977,7 @@ export class FilesystemWorkspaceProbe implements WorkspaceProbe {
   async run(args: { workspace: WorkspaceContext; signal: AbortSignal }): Promise<void> {
     const { workspace, signal } = args;
     const fail = (message: string): never => {
-      throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, message, {
+      throw new CapyAgentError(ERROR.ENVIRONMENT_UNSUPPORTED, message, {
         detail: 'workspace_unavailable',
       });
     };
@@ -668,7 +992,7 @@ export class FilesystemWorkspaceProbe implements WorkspaceProbe {
       if (real === undefined) return fail(`allowed root cannot be resolved: ${root}`);
       roots.push(real);
       // A temp directory proves writability and is removed immediately.
-      const probeDir = await mkdtemp(join(real, '.lingyi-probe-')).catch(() =>
+      const probeDir = await mkdtemp(join(real, '.capyagent-probe-')).catch(() =>
         fail(`allowed root is not writable: ${root}`),
       );
       await rm(probeDir, { recursive: true, force: true });
@@ -684,61 +1008,179 @@ export class FilesystemWorkspaceProbe implements WorkspaceProbe {
   }
 }
 
-/** A device that is not there: any call is a work-mode wiring bug, not a silent no-op. */
-class NoDevicePort implements DevicePort {
-  private fail(): never {
-    throw new LingyiError(
-      ERROR.ENVIRONMENT_UNSUPPORTED,
-      'work runs have no device port; this call is a wiring bug',
-    );
-  }
-  capabilities(): DeviceCapabilities {
-    return this.fail();
-  }
-  listWindows(): Promise<WindowSummary[]> {
-    return this.fail();
-  }
-  bind(): Promise<WindowBinding> {
-    return this.fail();
-  }
-  screenshot(): Promise<Frame> {
-    return this.fail();
-  }
-  screenshotStable(): Promise<StableFrame> {
-    return this.fail();
-  }
-  click(): Promise<InputDispatchResult> {
-    return this.fail();
-  }
-  drag(): Promise<InputDispatchResult> {
-    return this.fail();
-  }
-  key(): Promise<InputDispatchResult> {
-    return this.fail();
-  }
-  wait(): Promise<void> {
-    return this.fail();
-  }
-  queryWindowState(): Promise<WindowState> {
-    return this.fail();
-  }
-  probeInput(): Promise<InputProbeResult> {
-    return this.fail();
-  }
-  cancel(): void {
-    this.fail();
-  }
-}
-
 /**
  * Run one `work` round: no launch, no bind, no probe, no screenshot. The loop,
  * state machine, guard, Trace and authorization are the same as a window run.
  */
+function windowKeySignature(key: WindowKey): string {
+  return [
+    key.desktopId,
+    key.hwndHex.toLowerCase(),
+    String(key.pid),
+    key.processStartedAt,
+    String(key.generation),
+    key.accountScope,
+  ].join('\u0000');
+}
+
+function createWorkersForRun(args: {
+  readonly composed: ComposedRun;
+  readonly model: ModelPort;
+  readonly clock: Clock;
+  readonly runId: string;
+  readonly scope: Scope;
+  readonly workspaceRoot: string;
+  readonly dataRoot: string;
+  readonly systemPolicy?: string;
+  readonly modelTimeoutMs?: number;
+  readonly parentWindows?: readonly WorkerWindowGrant[];
+  readonly targets?: readonly WorkerResourceTarget[];
+  readonly createDevice?: () => WorkerDeviceSession;
+  readonly gameProfileRef?: GameProfileRef;
+  readonly recognizer?: Recognizer;
+  readonly probeRequest?: (bindingId: string) => RunRequest;
+  readonly chat?: LoopRunOptions['chat'];
+  readonly events?: EventSink;
+  readonly signal: AbortSignal;
+}): { readonly workers?: WorkerToolPort; dispose(): Promise<void> } {
+  if (!existsSync(resolveCliWorkerEntryPath())) {
+    if (args.chat) throw new Error('缺少子代理入口，请检查 Linux 安装包');
+    return { dispose: async () => undefined };
+  }
+  let pool: WorkerPool | undefined;
+  const manager = new WorkerResourceManager({
+    coordinator: args.composed.coordinator,
+    clock: args.clock,
+    ownershipLogPath: join(args.dataRoot, 'ownership.jsonl'),
+    targets: args.targets ?? [],
+  }).activate();
+  setActiveWorkerResourceManager(manager);
+  const targetByWindowId = new Map<string, WorkerResourceTarget>();
+  for (const target of args.targets ?? []) {
+    targetByWindowId.set(target.windowId ?? target.targetId, target);
+    targetByWindowId.set(target.targetId, target);
+  }
+  const innerBroker = createProductionWorkerBroker({
+    ...(args.chat ? { chat: args.chat } : {}),
+    model: args.model,
+    ...(args.composed.host === undefined ? {} : { host: args.composed.host }),
+    authorization: args.composed.authorization,
+    clock: args.clock,
+    runId: args.runId,
+    parentAgentId: 'main',
+    workspaceRoot: args.workspaceRoot,
+    ...(args.chat || args.systemPolicy === undefined ? {} : { systemPolicy: args.systemPolicy }),
+    ...(args.modelTimeoutMs === undefined ? {} : { modelTimeoutMs: args.modelTimeoutMs }),
+    ...(args.createDevice === undefined ? {} : { createDevice: args.createDevice }),
+    ...(args.gameProfileRef === undefined ? {} : { gameProfileRef: args.gameProfileRef }),
+    ...(args.recognizer === undefined ? {} : { recognizer: args.recognizer }),
+    ...(args.probeRequest === undefined ? {} : { probeRequest: args.probeRequest }),
+    ...(args.targets === undefined
+      ? {}
+      : {
+          resolveWindowTarget: (windowId: string) => targetByWindowId.get(windowId)?.windowKey,
+        }),
+    getPool: () => pool,
+  });
+  const emitWorkerNode = (agentId: string): void => {
+    if (args.events === undefined || pool === undefined) return;
+    const node = pool.tree().workers.find((worker) => worker.agentId === agentId);
+    if (node === undefined) return;
+    args.events.emit({
+      type: 'worker.updated',
+      runId: args.runId,
+      stepId: '',
+      state: 'Acting',
+      timestamp: new Date(args.clock.now()).toISOString(),
+      worker: node,
+    });
+  };
+  pool = createCliWorkerPool({
+    runId: args.runId,
+    parentAgentId: 'main',
+    parentScope: args.scope,
+    // Only brokered host capabilities; workers never inherit plugin schemas or a display.
+    parentTools: args.chat
+      ? [
+          'readFile',
+          'listDir',
+          'searchFiles',
+          'writeFile',
+          'applyPatch',
+          'deletePath',
+          'makeDir',
+          'movePath',
+          'shell',
+          'done',
+        ]
+      : [...TOOL_NAMES],
+    parentWindows: args.parentWindows ?? [],
+    ledger: args.composed.ledger,
+    broker: manager.createBroker(innerBroker),
+    workerWorkspaceRoot: args.workspaceRoot,
+    clock: args.clock,
+    resourceHooks: manager.poolHooks(),
+    traceSink: (event) => {
+      if (
+        event.type === 'worker.spawned' ||
+        event.type === 'worker.finished' ||
+        event.type === 'worker.claim.recorded'
+      ) {
+        emitWorkerNode(event.agentId);
+      }
+    },
+    signal: args.signal,
+  });
+  const activePool = pool;
+  const context = args.composed.context;
+  const parentOwner = context.owner;
+  return {
+    workers: {
+      spawnAgent: (input) => activePool.spawnAgent(input),
+      joinAgent: async (agentId) => {
+        const grant = activePool.grantOf(agentId);
+        if (grant !== undefined) {
+          const conflictKeys = new Set<string>();
+          for (const windowGrant of grant.windows) {
+            const target = targetByWindowId.get(windowGrant.windowId);
+            if (target !== undefined) conflictKeys.add(windowKeySignature(target.windowKey));
+          }
+          if (conflictKeys.size > 0) {
+            for (const lease of context.leases.list()) {
+              if (
+                lease.owner.runId !== parentOwner.runId ||
+                lease.owner.agentId !== parentOwner.agentId ||
+                lease.mode !== 'write'
+              ) {
+                continue;
+              }
+              if (conflictKeys.has(windowKeySignature(lease.windowKey))) {
+                context.releaseLease(lease.leaseId, parentOwner);
+              }
+            }
+          }
+        }
+        return activePool.joinAgent(agentId);
+      },
+      cancelAgent: (agentId, reason) => activePool.cancelAgent(agentId, reason),
+    },
+    dispose: async () => {
+      await activePool.revoke('run_finished').catch(() => undefined);
+      await manager.close().catch(() => undefined);
+      setActiveWorkerResourceManager(undefined);
+    },
+  };
+}
+
 export async function runWorkComposition(args: {
   readonly config: WorkRunConfig;
   readonly ports: WorkPorts;
   readonly signal: AbortSignal;
   readonly control?: LoopControlChannel;
+  /** Plan mode gate for this round. */
+  readonly planMode?: PlanModeController;
+  /** MCP/plugin invocation facade from the GUI service. */
+  readonly pluginHost?: PluginToolPort;
 }): Promise<WorkCompositionResult> {
   const { config, ports } = args;
   const workspace = workspaceContextSchema.parse({
@@ -756,19 +1198,24 @@ export async function runWorkComposition(args: {
   let checkpoint: RunCheckpoint | undefined;
   if (config.resume === true) {
     if (config.runId === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         'resuming a work run requires the runId recorded in its checkpoint',
       );
     }
     const loaded = await checkpoints.read(runId);
     if (loaded === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
         `run ${runId} has no checkpoint under ${checkpointRoot}`,
       );
     }
     checkpoint = loaded;
+    if (checkpoint.continuity?.assetVersions.chatBinding && !config.chat)
+      throw new CapyAgentError(
+        ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+        '请通过 chat --resume <会话> --recover <运行> 恢复 Linux 会话',
+      );
     assertCheckpointResumable(checkpoint, { mode: 'work' });
   }
 
@@ -797,37 +1244,111 @@ export async function runWorkComposition(args: {
     goal: { text: config.goal, taskGoalType: 'work' },
     params: {},
     authorizationRefs: [],
-    budget: config.budget,
     ...(config.modelProfileId === undefined ? {} : { modelProfileId: config.modelProfileId }),
   });
 
-  const unavailable = (what: string) => async (): Promise<never> => {
-    throw new LingyiError(
-      ERROR.ENVIRONMENT_UNSUPPORTED,
-      `work runs have no ${what}; this call is a wiring bug`,
-    );
-  };
-
-  // One source for the fence and for what the model may read back (#79).
-  const hostRoots = workspace.allowedRoots;
-  const dependencies: LoopDependencies = {
-    ports: {
-      clock: ports.clock,
-      events: ports.events,
-      frames: new FileFrameStore(join(config.dataRoot, 'frames')),
-      trace,
-      checkpoints,
-      assertions: { evaluate: unavailable('frame assertion evaluator') },
-      probe: { run: unavailable('device probe') },
-      authorization: ports.authorization,
-    },
-    model: ports.model,
-    device: new NoDevicePort(),
-    observer: { read: unavailable('observation port') },
+  // Unified execution plane (0.2.0): composeRun owns the coordinator, RunContext,
+  // lazy device, target discovery and cross-plane tool facade for this run.
+  const baseConfig = config.snapshot ?? (await currentSnapshot(config.dataRoot, ports.clock));
+  const coordinator =
+    ports.desktop?.coordinator ??
+    new DesktopCoordinator({
+      dbPath: join(config.dataRoot, 'leases.sqlite'),
+      clock: () => ports.clock.now(),
+    });
+  const injectedDevice = ports.device;
+  const workScope = defaultScopeForRoots(workspace.allowedRoots, ports.authorization.scopeRev ?? 0);
+  const composed = await composeRun(baseConfig, { runId, agentId: 'main' }, args.signal, {
+    clock: ports.clock,
+    events: ports.events,
+    dataRoot: config.dataRoot,
+    runId,
+    sessionId: config.sessionId,
+    workspaceRoot: workspace.root,
+    allowedRoots: workspace.allowedRoots,
+    scope: workScope,
+    coordinator,
+    authorization: ports.authorization,
     host: ports.host,
-    artifacts: new FileArtifactStore(config.dataRoot, { readableRoots: hostRoots }),
+    ...(injectedDevice === undefined ? {} : { deviceFactory: () => injectedDevice }),
+    ...ports.desktop,
+    ...(ports.ledger ? { ledger: ports.ledger } : {}),
+    ...(ports.recognizer === undefined ? {} : { recognizer: ports.recognizer }),
+    ...(ports.assertions === undefined ? {} : { assertions: ports.assertions }),
+    ...(ports.probe === undefined ? {} : { probe: ports.probe }),
+    trace,
+    checkpoints,
+    ...(config.allowedExecutables === undefined
+      ? {}
+      : { allowedExecutables: config.allowedExecutables }),
+  });
+  const hostRoots = workspace.allowedRoots;
+  const device = injectedDevice ?? lazyDevicePort(() => composed.device());
+  const memory =
+    config.memory ?? recallMemoryForRun(config.dataRoot, workScope, request.goal.text, ports.clock);
+  const artifacts = new FileArtifactStore(config.dataRoot, { readableRoots: hostRoots });
+  const workTools = new WorkToolStore({
+    workspaceRoot: workspace.root,
+    runProcess: (request) => {
+      if (ports.host.runProcess === undefined) {
+        return Promise.reject(
+          new CapyAgentError(
+            ERROR.ENVIRONMENT_UNSUPPORTED,
+            'host does not support structured workspace processes',
+            { detail: 'run_process_unavailable' },
+          ),
+        );
+      }
+      return ports.host.runProcess(config.chat ? { ...request, signal: args.signal } : request);
+    },
+    authorization: ports.authorization,
+    artifacts,
+    clock: ports.clock,
+    runId,
+    agentId: 'main',
+    ...(config.allowedExecutables === undefined
+      ? {}
+      : { allowedExecutables: [...config.allowedExecutables] }),
+  });
+  const workerRuntime = createWorkersForRun({
+    composed,
+    model: ports.model,
+    clock: ports.clock,
+    runId,
+    scope: workScope,
+    workspaceRoot: workspace.root,
+    ...(config.chat ? { chat: config.chat } : {}),
+    dataRoot: config.dataRoot,
+    ...(config.systemPolicy === undefined ? {} : { systemPolicy: config.systemPolicy }),
+    ...(config.modelTimeoutMs === undefined ? {} : { modelTimeoutMs: config.modelTimeoutMs }),
+    events: ports.events,
+    signal: args.signal,
+  });
+  const dependencies: LoopDependencies = {
+    ports: composed,
+    model: ports.model,
+    device,
+    observer: ports.observer ?? {
+      read: async ({ ledger }) => ({ anchors: [], ocr: [], ledger, ledgerDiff: [] }),
+    },
+    host: ports.host,
+    ledger: composed.ledger,
+    artifacts,
     hostPolicy: { allowedRoots: hostRoots, cwd: workspace.cwd },
     workspaceProbe: new FilesystemWorkspaceProbe(),
+    context: composed.context,
+    crossPlane: composed.tools,
+    ...(ports.desktop?.resolveVisualAnchor
+      ? { resolveVisualAnchor: ports.desktop.resolveVisualAnchor }
+      : {}),
+    workTools,
+    ...(workerRuntime.workers === undefined ? {} : { workers: workerRuntime.workers }),
+    memory,
+    ...(args.planMode === undefined ? {} : { planMode: args.planMode }),
+    ...(args.pluginHost === undefined ? {} : { pluginHost: args.pluginHost }),
+    ...(ports.attachWindow === undefined && composed.attachWindow === undefined
+      ? {}
+      : { attachWindow: ports.attachWindow ?? composed.attachWindow }),
   };
 
   const options: LoopRunOptions = {
@@ -837,6 +1358,8 @@ export async function runWorkComposition(args: {
     ...(resume === undefined ? {} : { resume }),
     ...(args.control === undefined ? {} : { control: args.control }),
     ...(config.history === undefined ? {} : { history: config.history }),
+    ...(config.skill ? { skill: config.skill } : {}),
+    ...(config.chat ? { chat: config.chat } : {}),
     ...(config.systemPolicy === undefined ? {} : { systemPolicy: config.systemPolicy }),
     ...(config.modelTimeoutMs === undefined ? {} : { modelTimeoutMs: config.modelTimeoutMs }),
     ...(config.assertionTimeoutMs === undefined
@@ -846,7 +1369,15 @@ export async function runWorkComposition(args: {
     ...(config.onProgress === undefined ? {} : { onProgress: config.onProgress }),
   };
 
-  const result = await runLoop(dependencies, request, options);
+  let result: LoopResult;
+  try {
+    result = await runLoop(dependencies, request, options);
+  } finally {
+    await workerRuntime.dispose().catch(() => undefined);
+    await composed.dispose().catch(() => undefined);
+    if (coordinator !== ports.desktop?.coordinator)
+      await coordinator.close().catch(() => undefined);
+  }
   return {
     result,
     request,
@@ -940,7 +1471,7 @@ export type RecognitionStatusLine = {
 /**
  * 模板根优先级：显式选项 > `<dataRoot>/templates`（目录存在时）> `<cwd>/resources/templates`。
  * 数据根模板让 GUI/打包场景（cwd 不可写）也能加载用户模板；目录不存在时保持旧默认。
- * OCR 模型目录优先 `LINGYI_OCR_MODELS`，否则 `<cwd>/resources/maa/ocr`。
+ * OCR 模型目录优先 `CAPYAGENT_OCR_MODELS`，否则 `<cwd>/resources/maa/ocr`。
  * 两者都按绝对路径交给运行时。
  */
 export function resolveRecognitionDirs(
@@ -958,7 +1489,7 @@ export function resolveRecognitionDirs(
       : dataTemplates !== undefined && existsSync(dataTemplates)
         ? dataTemplates
         : resolve(join(process.cwd(), 'resources', 'templates'));
-  const configured = options.ocrModelDir ?? process.env.LINGYI_OCR_MODELS?.trim();
+  const configured = options.ocrModelDir ?? process.env.CAPYAGENT_OCR_MODELS?.trim();
   const ocrModelDir = resolve(
     configured !== undefined && configured.length > 0
       ? configured
@@ -1020,7 +1551,7 @@ export async function createRecognizer(
 export function assertRecognitionReady(summary: RecognitionSummary): void {
   if (summary.choice === 'none') return;
   if (summary.ocrReady) return;
-  throw new LingyiError(
+  throw new CapyAgentError(
     ERROR.DEVICE_RECOGNITION_MODEL_MISSING,
     summary.ocrUnavailableMessage ??
       `OCR model is not ready in ${summary.ocrModelDir ?? '(unknown directory)'}`,
@@ -1060,9 +1591,9 @@ export type CliModelOptions = {
   readonly baseUrl?: string;
   readonly apiKey?: string;
   readonly apiKeyFile?: string;
-  readonly endpointId?: string;
   readonly modelId?: string;
-  readonly credentialRef?: string;
+  readonly contextWindowTokens?: number;
+  readonly maxOutputTokens?: number;
 };
 
 export type CliPortsOptions = {
@@ -1070,6 +1601,7 @@ export type CliPortsOptions = {
   readonly allowRoots: readonly string[];
   readonly executable: string;
   readonly model: CliModelOptions;
+  readonly snapshot?: ConfigSnapshot;
   readonly events: EventSink;
   readonly clock: Clock;
   readonly unattended: boolean;
@@ -1080,7 +1612,7 @@ export type CliPortsOptions = {
   readonly recognizer?: RecognizerChoice;
   /** 覆盖数据根模板目录与默认 `<cwd>/resources/templates`。 */
   readonly templatesDir?: string;
-  /** 覆盖 `LINGYI_OCR_MODELS` 与默认 `<cwd>/resources/maa/ocr`。 */
+  /** 覆盖 `CAPYAGENT_OCR_MODELS` 与默认 `<cwd>/resources/maa/ocr`。 */
   readonly ocrModelDir?: string;
   /** 测试注入假识别运行时；缺省加载真实 Maa 运行时。 */
   readonly recognitionRuntimeFactory?: RecognizerRuntimeFactory;
@@ -1130,6 +1662,49 @@ function frameBytesReader(dataRoot: string): (ref: FrameRef) => Promise<Uint8Arr
 }
 
 /** record/replay 的模型端口：任何调用都是运行缺陷，必须显式失败。 */
+function exactCliAuthorizationGate(options: {
+  readonly allowRoots: readonly string[];
+  readonly unattended: boolean;
+  readonly confirm?: ((request: AuthorizationRequest) => Promise<boolean>) | undefined;
+}): AuthorizationGate {
+  const confirm = options.confirm;
+  return new EffectAuthorizationGate({
+    mode: 'ask',
+    scope: defaultScopeForRoots(options.allowRoots),
+    unattended: options.unattended,
+    ...(confirm === undefined
+      ? {}
+      : {
+          confirm: async (prompt: AuthorizationPrompt): Promise<EffectDecision> => {
+            const request: AuthorizationRequest = {
+              runId: prompt.requester.runId,
+              stepId: prompt.parent?.stepId ?? prompt.effectId,
+              actionDigest: prompt.effectId,
+              sideEffect: prompt.risk,
+            };
+            return (await confirm(request)) ? 'approve_once' : 'deny';
+          },
+        }),
+  });
+}
+
+/** Lazy device facade: construction happens on the first real capability call. */
+function lazyDevicePort(getDevice: () => DevicePort): DevicePort {
+  let started: DevicePort | undefined;
+  return new Proxy({} as DevicePort, {
+    get(_target, property) {
+      if (property === 'cancel') {
+        return (reason: Parameters<DevicePort['cancel']>[0]): void => {
+          if (started !== undefined) started.cancel(reason);
+        };
+      }
+      if (started === undefined) started = getDevice();
+      const value = Reflect.get(started as object, property, started);
+      return typeof value === 'function' ? value.bind(started) : value;
+    },
+  });
+}
+
 function noModelPort(): ModelPort {
   const profile: ModelProfile = {
     id: 'deterministic',
@@ -1147,7 +1722,7 @@ function noModelPort(): ModelPort {
   };
   const reject = (): Promise<never> =>
     Promise.reject(
-      new LingyiError(ERROR.MODEL_REQUEST_FAILED, 'this run mode must never call a model'),
+      new CapyAgentError(ERROR.MODEL_REQUEST_FAILED, 'this run mode must never call a model'),
     );
   return { profile, act: reject, summarize: reject };
 }
@@ -1182,23 +1757,8 @@ export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts
   let available: readonly ModelChoice[] = [];
   let choice: ModelChoice | undefined;
   try {
-    runtime =
-      options.skipModel === true
-        ? undefined
-        : createModelRuntime({
-            ...(options.model.baseUrl === undefined ? {} : { baseUrl: options.model.baseUrl }),
-            ...(options.model.apiKey === undefined ? {} : { apiKey: options.model.apiKey }),
-            ...(options.model.apiKeyFile === undefined
-              ? {}
-              : { apiKey: readApiKeyFile(options.model.apiKeyFile) }),
-            ...(options.model.endpointId === undefined
-              ? {}
-              : { endpointId: options.model.endpointId }),
-            ...(options.model.credentialRef === undefined
-              ? {}
-              : { credentialRef: options.model.credentialRef }),
-          });
-    available = runtime === undefined ? [] : await runtime.list();
+    runtime = options.skipModel === true ? undefined : await runtimeFor(options);
+    available = runtime === undefined ? [] : await runtime.list({ excludeCredentialEcho: true });
     choice =
       runtime === undefined
         ? undefined
@@ -1240,44 +1800,62 @@ export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts
   const cache = new MemoryProbeCacheStore();
   const displayHandleResolution = options.displayHandleResolution ?? 'matched';
   const contentProtected = options.contentProtected ?? false;
+  const buildProbe = async (
+    sessionQuery: Win32Query,
+    sessionDevice: WindowsDevice,
+    binding: WindowBinding,
+  ): Promise<RuntimeProbe> => {
+    const facts = await sessionQuery.query(binding.hwndHex);
+    const gameIntegrity = facts?.integrity ?? null;
+    if (gameIntegrity === null) {
+      throw new Error(
+        'cannot read the game process integrity level; the probe cache key and the ' +
+          'elevation diagnosis both need it',
+      );
+    }
+    const environment: ProbeEnvironment = {
+      hostIntegrity: options.hostIntegrity,
+      gameIntegrity,
+      displayHandleResolution,
+      contentProtected,
+    };
+    return new DeviceRuntimeProbe({
+      device: sessionDevice,
+      binding,
+      gameProfileRef: options.gameProfileRef,
+      probeTargets: options.probeTargets,
+      cache,
+      clock: options.clock,
+      environment,
+    });
+  };
+  const createDeviceSession = (): WorkerDeviceSession => {
+    const sessionQuery = new Win32Query();
+    const sessionVerifier = new StateChangeVerifier({
+      evaluator: createAssertionEvaluator({ recognizer, clock: options.clock }),
+    });
+    const sessionDevice = new WindowsDevice({ query: sessionQuery, verifier: sessionVerifier });
+    return {
+      device: sessionDevice,
+      createProbe: (binding) => buildProbe(sessionQuery, sessionDevice, binding),
+    };
+  };
 
   const ports: CompositionPorts = {
     device,
     host,
     model,
     recognizer,
-    authorization: new PolicyAuthorizationGate({
+    authorization: exactCliAuthorizationGate({
+      allowRoots: options.allowRoots,
       unattended: options.unattended,
       ...(options.confirm === undefined ? {} : { confirm: options.confirm }),
     }),
     probeCache: cache,
     clock: options.clock,
     events: options.events,
-    createProbe: async (binding) => {
-      const facts = await query.query(binding.hwndHex);
-      const gameIntegrity = facts?.integrity ?? null;
-      if (gameIntegrity === null) {
-        throw new Error(
-          'cannot read the game process integrity level; the probe cache key and the ' +
-            'elevation diagnosis both need it',
-        );
-      }
-      const environment: ProbeEnvironment = {
-        hostIntegrity: options.hostIntegrity,
-        gameIntegrity,
-        displayHandleResolution,
-        contentProtected,
-      };
-      return new DeviceRuntimeProbe({
-        device,
-        binding,
-        gameProfileRef: options.gameProfileRef,
-        probeTargets: options.probeTargets,
-        cache,
-        clock: options.clock,
-        environment,
-      });
-    },
+    createProbe: (binding) => buildProbe(query, device, binding),
+    createDevice: createDeviceSession,
   };
 
   return {
@@ -1310,6 +1888,43 @@ export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts
   };
 }
 
+async function currentSnapshot(dataRoot: string, clock: Clock): Promise<ConfigSnapshot> {
+  const authority = new ConfigAuthority(dataRoot, { clock });
+  return authority.snapshot((await authority.read()).rev);
+}
+
+async function runtimeFor(options: CliPortsOptions | WorkPortsOptions): Promise<ModelRuntime> {
+  if (options.snapshot) return createModelRuntimeFromSnapshot(options.snapshot);
+  const { model, dataRoot, clock } = options;
+  const baseUrl = model.baseUrl === undefined ? undefined : normalizeEndpointUrl(model.baseUrl);
+  if (model.apiKey === undefined && model.apiKeyFile === undefined) {
+    const sessionCredential = sessionCredentialFromEnv(process.env);
+    const { vault } = await createCredentialVault({ dataRoot, backend: 'auto' });
+    const authority = new ConfigAuthority(dataRoot, {
+      clock,
+      vault,
+      actor: 'cli',
+      ...(sessionCredential ? { sessionCredential } : {}),
+    });
+    const view = await authority.read();
+    if (view.rev > 0 && (baseUrl === undefined || baseUrl === view.endpoint.baseUrl)) {
+      return createModelRuntimeFromSnapshot(await authority.snapshot(view.rev));
+    }
+  }
+  const apiKey = model.apiKeyFile === undefined ? model.apiKey : readApiKeyFile(model.apiKeyFile);
+  return createModelRuntime({
+    ...(baseUrl === undefined ? {} : { baseUrl }),
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(model.modelId === undefined
+      ? {}
+      : { modelId: model.modelId, selection: model.modelId === 'auto' ? 'auto' : 'pinned' }),
+    ...(model.contextWindowTokens === undefined
+      ? {}
+      : { contextWindowTokens: model.contextWindowTokens }),
+    ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }),
+  });
+}
+
 function readApiKeyFile(filePath: string): string {
   return readFileSync(filePath, 'utf8').trim();
 }
@@ -1322,6 +1937,7 @@ export type WorkPortsOptions = {
   /** Executables `launchApp` may start; empty means it is refused. */
   readonly allowedExecutables?: readonly string[];
   readonly model: CliModelOptions;
+  readonly snapshot?: ConfigSnapshot;
   readonly events: EventSink;
   readonly clock: Clock;
   readonly unattended: boolean;
@@ -1334,15 +1950,26 @@ export type WorkPortsOptions = {
    * 危险动作仍逐次走同一个门。
    */
   readonly authorization?: AuthorizationGate;
+  /** Unified plane: inject device/observer/assertions/attach port (tests or GUI). */
+  readonly device?: DevicePort;
+  /** Lazy device factory used when `device` is not injected; pure work never calls it. */
+  readonly deviceFactory?: () => DevicePort;
+  readonly observer?: ObservationPort;
+  readonly assertions?: AssertionEvaluator;
+  readonly probe?: RuntimeProbe;
+  readonly attachWindow?: WindowAttachPort;
 };
 
 export type CreatedWorkPorts = {
   readonly ports: WorkPorts;
   readonly model: CliModelSummary;
+  /** Number of times the lazy device factory has been started (0 for pure work). */
+  readonly deviceStarts: number;
 };
 
 /**
- * 真实 work 端口：只有执行层与模型。没有设备、没有识别器——work 不看画面。
+ * 真实 work 端口：host + model 之外，0.2.0 起也装配统一执行平面的设备/观察/
+ * 目标解析端口（可由调用方注入）；未注入时设备动作在护栏显式拒绝。
  */
 export async function createWorkPorts(options: WorkPortsOptions): Promise<CreatedWorkPorts> {
   const policy: HostPolicy = {
@@ -1354,25 +1981,48 @@ export async function createWorkPorts(options: WorkPortsOptions): Promise<Create
     policy,
     ...(options.foreground === true ? { foregroundConsent: () => true } : {}),
   });
-  const runtime = createModelRuntime({
-    ...(options.model.baseUrl === undefined ? {} : { baseUrl: options.model.baseUrl }),
-    ...(options.model.apiKey === undefined ? {} : { apiKey: options.model.apiKey }),
-    ...(options.model.apiKeyFile === undefined
-      ? {}
-      : { apiKey: readApiKeyFile(options.model.apiKeyFile) }),
-    ...(options.model.endpointId === undefined ? {} : { endpointId: options.model.endpointId }),
-    ...(options.model.credentialRef === undefined
-      ? {}
-      : { credentialRef: options.model.credentialRef }),
-  });
-  const available = await runtime.list();
+  // Unified plane (T12): the desktop device is lazy. Pure terminal/file work
+  // never starts it; a target/window/input call starts it exactly once.
+  let startedDevice: DevicePort | undefined = options.device;
+  let deviceStarts = 0;
+  const getDevice = (): DevicePort => {
+    if (startedDevice === undefined) {
+      startedDevice = (options.deviceFactory ?? (() => new WindowsDevice()))();
+      deviceStarts += 1;
+    }
+    return startedDevice;
+  };
+  const device = lazyDevicePort(getDevice);
+  const recognizer = new NoRecognition();
+  const observer =
+    options.observer ??
+    new AppObserver({ recognizer, ledger: new AssertionLedgerWriter(options.clock) });
+  const assertions =
+    options.assertions ?? createAssertionEvaluator({ recognizer, clock: options.clock });
+  const attachWindow =
+    options.attachWindow ??
+    createTargetAttachPort({
+      device,
+      host,
+      gameProfileRef: {
+        id: 'work-target',
+        version: '0.0.0',
+        contentHash: '0'.repeat(64),
+      },
+      ...(options.allowedExecutables === undefined
+        ? {}
+        : { allowedExecutables: options.allowedExecutables }),
+      clock: options.clock,
+    });
+  const runtime = await runtimeFor(options);
+  const available = await runtime.list({ excludeCredentialEcho: true });
   const choice = runtime.select(options.model.modelId ?? 'auto', available);
   let callSeq = 0;
   const model = new PiModelPort({
     runtime,
     choice,
-    // work has no frames; the adapter never asks for one.
-    frameBytes: async () => undefined,
+    // Unified plane: work runs can observe a claimed window and send frames.
+    frameBytes: frameBytesReader(options.dataRoot),
     nextCallId: () => {
       callSeq += 1;
       return `work-call-${callSeq}`;
@@ -1398,12 +2048,19 @@ export async function createWorkPorts(options: WorkPortsOptions): Promise<Create
       model,
       authorization:
         options.authorization ??
-        new PolicyAuthorizationGate({
+        exactCliAuthorizationGate({
+          allowRoots: options.allowRoots,
           unattended: options.unattended,
           ...(options.confirm === undefined ? {} : { confirm: options.confirm }),
         }),
       clock: options.clock,
       events: options.events,
+      device,
+      observer,
+      assertions,
+      recognizer,
+      ...(options.probe === undefined ? {} : { probe: options.probe }),
+      attachWindow,
     },
     model: {
       endpointId: runtime.config.endpointId,
@@ -1411,6 +2068,9 @@ export async function createWorkPorts(options: WorkPortsOptions): Promise<Create
       imageInput: choice.imageInput,
       contextWindowTokens: choice.contextWindow,
       offered: available.map((entry) => entry.id),
+    },
+    get deviceStarts() {
+      return deviceStarts;
     },
   };
 }

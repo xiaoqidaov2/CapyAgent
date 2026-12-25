@@ -2,16 +2,20 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { ERROR, LingyiError } from '../contracts/errors.js';
+import { ConfigAuthority } from '../app/config-authority.js';
+import { type CredentialVault, createCredentialVault } from '../app/credential-vault.js';
+import { resolveDefaultDataRoot } from '../app/migrate-data.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
 import { type Trace, traceSchema } from '../contracts/trace.js';
 import { compile } from '../core/compiler/compile.js';
 import { AssetStore } from '../core/store/asset-store.js';
 import { exportPackage, importPackage } from '../core/store/package-io.js';
-import { SettingsStore } from '../core/store/settings-store.js';
+import type { ConfigPatch, ConfigView } from '../core/store/settings-store.js';
 import { type TemplateRegion, TemplateStore } from '../core/store/template-store.js';
+import { sessionCredentialFromEnv } from '../model/config.js';
 
 /**
- * `lingyi` CLI 入口（PRD §3.1、TRD §8.10 LY-11）。
+ * `capyagent` CLI 入口（PRD §3.1、TRD §8.10 LY-11）。
  *
  * 命令：`run`、`compile`、`list`、`publish`、`rollback`、`review`、`export`、`import`、
  * `template`（模板资产的增删查与裁剪）、`settings`（非敏感设置读写）。
@@ -39,6 +43,7 @@ export type CliDeps = {
   readonly createStore?: (root: string) => AssetStore;
   readonly now?: () => Date;
   readonly run?: RunExecutor;
+  readonly vault?: CredentialVault;
 };
 
 type Flags = Map<string, string>;
@@ -51,38 +56,45 @@ type ParsedArgs = {
   rest: string[];
 };
 
-const USAGE = `lingyi — 本地资产生命周期
+export const CAPYAGENT_VERSION = '0.2.0';
+
+const USAGE = `capyagent — 本地资产生命周期
 
 用法:
-  lingyi run --executable <path> --game-profile <file> --goal <text> [run options]
-  lingyi run --resume <runId> --executable <path> --game-profile <file> --goal <text>
+  capyagent chat [--workspace 目录] [--data-root 数据目录] [--resume 会话] [--image 图片] [--allow-shell] [任务]  （-p 无交互默认拒绝 shell，--allow-shell 显式放行本轮）
+  capyagent -p <任务> | capyagent "一句中文任务" | capyagent chat --resume 会话 --recover 运行
+  capyagent run --executable <path> --game-profile <file> --goal <text> [run options]
+  capyagent run --resume <runId> --executable <path> --game-profile <file> --goal <text>
                             [--goal-assertion <json>]... [--data-root <dir>] [run options]
-                           从该 run 的最新 checkpoint 重建（先重新观察；预算续接）
-  lingyi run --help        列出 run 的全部旗标
-  lingyi work --workspace <dir> --goal <text> [--session <id>] [--data-root <dir>] [options]
+                           从该 run 的最新 checkpoint 重建（先重新观察；用量续记）
+  capyagent run --help        列出 run 的全部旗标
+  capyagent work --workspace <dir> --goal <text> [--session <id>] [--data-root <dir>] [options]
                            无游戏窗口的工作区 run；同一 session 连续多轮共享历史
-  lingyi work --help       列出 work 的全部旗标
-  lingyi record --executable <path> --game-profile <file> [--data-root <dir>] [--out <dir>] [--goal <text>]
+  capyagent work --help       列出 work 的全部旗标
+  capyagent record --executable <path> --game-profile <file> [--data-root <dir>] [--out <dir>] [--goal <text>]
                            人工录制：Ctrl+Alt+F12 停止，产出 trace.jsonl + trace.json
-  lingyi compile --trace <path> --out <id> [--version <semver>] [--name <text>] [--progress-fields a,b]
-  lingyi list [--kind workflow|skill|profile] [--status candidate|published|stale|archived]
-  lingyi publish <id> <version>
-  lingyi rollback <id> <version>
-  lingyi review <candidateId> --approve|--reject [--reviewer <id>] [--reason <text>] [--ack-dangerous <stepId,...>]
-  lingyi export <id> <version> --out <file>
-  lingyi import <file>
-  lingyi template add --id <id> --file <png> [--root <dir>]
-  lingyi template crop --id <id> --frame <png> --region x,y,w,h [--root <dir>]
-  lingyi template list [--root <dir>]
-  lingyi template remove --id <id> [--root <dir>]
-  lingyi settings get [--root <dir>]
-  lingyi settings set [--model-profile <name>]
-                            [--max-steps <n> --max-duration-ms <n> --max-tokens <n>]
-                            [--language zh-CN] [--root <dir>]
-                           非敏感设置；写入追加 settings-audit.jsonl
+  capyagent compile --trace <path> --out <id> [--version <semver>] [--name <text>] [--progress-fields a,b]
+  capyagent list [--kind workflow|skill|profile] [--status candidate|published|stale|archived]
+  capyagent publish <id> <version>
+  capyagent rollback <id> <version>
+  capyagent review <candidateId> --approve|--reject [--reviewer <id>] [--reason <text>] [--ack-dangerous <stepId,...>]
+  capyagent export <id> <version> --out <file>
+  capyagent import <file>
+  capyagent template add --id <id> --file <png> [--root <dir>]
+  capyagent template crop --id <id> --frame <png> --region x,y,w,h [--root <dir>]
+  capyagent template list [--root <dir>]
+  capyagent template remove --id <id> [--root <dir>]
+  capyagent settings get [--root <dir>]
+  capyagent settings set [--expected-rev <n>] [--language zh-CN]
+                            [--base-url <url>] [--model-id <id>]
+                            [--selection auto|pinned] [--permission-mode observe|ask|rules]
+                            [--api-key-env <VAR> | --clear-key]
+                            [--root <dir>]
+                          单一配置入口（settings.json v2）；--api-key-env 从环境变量读取一次并安全保存，绝不经 argv
 
 全局:
-  --root <dir>   数据根，默认 $LINGYI_DATA_ROOT 或当前目录
+  --root <dir>   数据根，默认 $CAPYAGENT_DATA_ROOT 或 %APPDATA%/CapyAgent/data
+  --version      显示版本（0.2.0）
   --help         显示本帮助
 `;
 
@@ -122,6 +134,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     } else positionals.push(arg);
   }
   if (command === undefined) {
+    if (flags.has('version')) return { command: 'version', positionals, flags, rest: [] };
     if (flags.has('help')) return { command: 'help', positionals, flags, rest: [] };
     throw new UsageError('缺少命令');
   }
@@ -146,12 +159,12 @@ function optionalFlag(flags: Flags, name: string): string | undefined {
   return value === undefined || value === 'true' ? undefined : value;
 }
 
-/** 正整数旗标；`settings set` 的三个预算字段与将来同类参数共用。 */
-function positiveIntFlag(flags: Flags, name: string): number | undefined {
+/** 非负整数旗标（`--expected-rev 0` 合法）。 */
+function nonNegativeIntFlag(flags: Flags, name: string): number | undefined {
   const raw = optionalFlag(flags, name);
   if (raw === undefined) return undefined;
-  if (!/^[1-9]\d*$/.test(raw)) {
-    throw new UsageError(`--${name} 必须是正整数，收到 ${raw}`);
+  if (!/^(?:0|[1-9]\d*)$/.test(raw)) {
+    throw new UsageError(`--${name} 必须是非负整数，收到 ${raw}`);
   }
   const value = Number(raw);
   if (!Number.isSafeInteger(value)) {
@@ -161,7 +174,11 @@ function positiveIntFlag(flags: Flags, name: string): number | undefined {
 }
 
 function resolveRoot(flags: Flags, cwd: string): string {
-  return path.resolve(cwd, optionalFlag(flags, 'root') ?? process.env.LINGYI_DATA_ROOT ?? '.');
+  const explicit = optionalFlag(flags, 'root');
+  if (explicit !== undefined) return path.resolve(cwd, explicit);
+  const envRoot = process.env.CAPYAGENT_DATA_ROOT?.trim();
+  if (envRoot !== undefined && envRoot.length > 0) return path.resolve(cwd, envRoot);
+  return resolveDefaultDataRoot({ env: process.env });
 }
 
 function isMissingComposition(error: unknown): boolean {
@@ -245,8 +262,8 @@ async function commandCompile(
   try {
     trace = traceSchema.parse(JSON.parse(await readFile(tracePath, 'utf8')));
   } catch (cause) {
-    if (cause instanceof LingyiError) throw cause;
-    throw new LingyiError(
+    if (cause instanceof CapyAgentError) throw cause;
+    throw new CapyAgentError(
       ERROR.CONTRACT_VALIDATION_FAILED,
       `cannot read or parse trace ${tracePath}: ${cause instanceof Error ? cause.message : String(cause)}`,
       { cause },
@@ -313,7 +330,7 @@ async function commandPublish(
 ): Promise<number> {
   const [id, version] = positionals;
   if (id === undefined || version === undefined) {
-    throw new UsageError('用法: lingyi publish <id> <version>');
+    throw new UsageError('用法: capyagent publish <id> <version>');
   }
   const ref = await store.publish(id, version);
   io.out(JSON.stringify(ref, null, 2));
@@ -327,7 +344,7 @@ async function commandRollback(
 ): Promise<number> {
   const [id, version] = positionals;
   if (id === undefined || version === undefined) {
-    throw new UsageError('用法: lingyi rollback <id> <version>');
+    throw new UsageError('用法: capyagent rollback <id> <version>');
   }
   const ref = await store.rollback(id, version);
   io.out(JSON.stringify(ref, null, 2));
@@ -343,7 +360,7 @@ async function commandReview(
 ): Promise<number> {
   const [candidateId] = positionals;
   if (candidateId === undefined) {
-    throw new UsageError('用法: lingyi review <candidateId> --approve|--reject');
+    throw new UsageError('用法: capyagent review <candidateId> --approve|--reject');
   }
   const approve = flags.get('approve') === 'true';
   const reject = flags.get('reject') === 'true';
@@ -410,7 +427,7 @@ async function commandExport(
 ): Promise<number> {
   const [id, version] = positionals;
   if (id === undefined || version === undefined) {
-    throw new UsageError('用法: lingyi export <id> <version> --out <file>');
+    throw new UsageError('用法: capyagent export <id> <version> --out <file>');
   }
   const out = requireFlag(flags, 'out');
   const files = await store.exportFiles(id, version);
@@ -432,7 +449,7 @@ async function commandExport(
 
 async function commandImport(positionals: string[], store: AssetStore, io: CliIO): Promise<number> {
   const [file] = positionals;
-  if (file === undefined) throw new UsageError('用法: lingyi import <file>');
+  if (file === undefined) throw new UsageError('用法: capyagent import <file>');
   const bytes = new Uint8Array(await readFile(file));
   const imported = importPackage(bytes, { source: path.basename(file) });
   if (!imported.result.ok) {
@@ -492,7 +509,7 @@ function parseTemplateRegion(raw: string): TemplateRegion {
   return { x, y, width, height };
 }
 
-/** `lingyi template …`：模板落在 `<dataRoot>/templates/<id>.png`，即设备层注册的目录。 */
+/** `capyagent template …`：模板落在 `<dataRoot>/templates/<id>.png`，即设备层注册的目录。 */
 async function commandTemplate(
   positionals: string[],
   flags: Flags,
@@ -526,67 +543,104 @@ async function commandTemplate(
       return 0;
     }
     default:
-      throw new UsageError('用法: lingyi template add|crop|list|remove ...');
+      throw new UsageError('用法: capyagent template add|crop|list|remove ...');
   }
 }
 
-/** `lingyi settings …`：与 GUI 共用 `SettingsStore`，审计 who=cli。 */
+/** `capyagent settings …`：与 GUI/向导共用 ConfigAuthority，审计 who=cli。 */
 async function commandSettings(
   positionals: string[],
   flags: Flags,
   root: string,
   io: CliIO,
   now: () => Date,
+  deps: CliDeps,
 ): Promise<number> {
-  const store = new SettingsStore(root, { clock: { now: () => now().getTime() }, actor: 'cli' });
+  const allowed = new Set([
+    'root',
+    'model-profile',
+    'language',
+    'base-url',
+    'model-id',
+    'selection',
+    'permission-mode',
+    'expected-rev',
+    'api-key-env',
+    'clear-key',
+  ]);
+  for (const name of flags.keys()) {
+    if (!allowed.has(name)) throw new UsageError(`未知选项 --${name}`);
+  }
+  const output = (view: ConfigView) =>
+    io.out(JSON.stringify({ ...view, endpoint: { baseUrl: view.endpoint.baseUrl } }, null, 2));
+  const vault =
+    deps.vault ?? (await createCredentialVault({ dataRoot: root, backend: 'auto' })).vault;
+  const sessionCredential = sessionCredentialFromEnv(process.env);
+  const authority = new ConfigAuthority(root, {
+    clock: { now: () => now().getTime() },
+    actor: 'cli',
+    vault,
+    ...(sessionCredential === undefined ? {} : { sessionCredential }),
+  });
+
   const [action] = positionals;
   if (action === 'get') {
-    if (positionals.length > 1) throw new UsageError('用法: lingyi settings get');
-    io.out(JSON.stringify(await store.get(), null, 2));
+    if (positionals.length > 1) throw new UsageError('用法: capyagent settings get');
+    output(await authority.read());
     return 0;
   }
   if (action !== 'set') {
-    throw new UsageError('用法: lingyi settings get | set [--model-profile <name>] ...');
+    throw new UsageError('用法: capyagent settings get | set [--base-url <url>] ...');
   }
 
   const modelProfileName = optionalFlag(flags, 'model-profile');
-  const maxSteps = positiveIntFlag(flags, 'max-steps');
-  const maxDurationMs = positiveIntFlag(flags, 'max-duration-ms');
-  const maxTokens = positiveIntFlag(flags, 'max-tokens');
   const rawLanguage = optionalFlag(flags, 'language');
   if (rawLanguage !== undefined && rawLanguage !== 'zh-CN') {
     throw new UsageError(`--language 只支持 zh-CN，收到 ${rawLanguage}`);
   }
-  if (
-    modelProfileName === undefined &&
-    maxSteps === undefined &&
-    maxDurationMs === undefined &&
-    maxTokens === undefined &&
-    rawLanguage === undefined
-  ) {
-    throw new UsageError(
-      'settings set 至少需要一个字段：--model-profile / --max-steps / --max-duration-ms / --max-tokens / --language',
-    );
+  const baseUrl = optionalFlag(flags, 'base-url');
+  const modelId = optionalFlag(flags, 'model-id');
+  const rawSelection = optionalFlag(flags, 'selection');
+  if (rawSelection !== undefined && rawSelection !== 'auto' && rawSelection !== 'pinned') {
+    throw new UsageError(`--selection 只支持 auto 或 pinned，收到 ${rawSelection}`);
   }
-
-  const current = await store.get();
-  const view = await store.set({
+  const rawPermissionMode = optionalFlag(flags, 'permission-mode');
+  if (
+    rawPermissionMode !== undefined &&
+    rawPermissionMode !== 'observe' &&
+    rawPermissionMode !== 'ask' &&
+    rawPermissionMode !== 'rules'
+  ) {
+    throw new UsageError(`--permission-mode 只支持 observe/ask/rules，收到 ${rawPermissionMode}`);
+  }
+  const expectedRevFlag = nonNegativeIntFlag(flags, 'expected-rev');
+  const apiKeyEnv = optionalFlag(flags, 'api-key-env');
+  const clearKey = flags.get('clear-key') === 'true';
+  if (apiKeyEnv !== undefined && clearKey) {
+    throw new UsageError('--api-key-env 与 --clear-key 不能同时使用');
+  }
+  let apiKey: string | null | undefined;
+  if (clearKey) {
+    apiKey = null;
+  } else if (apiKeyEnv !== undefined) {
+    const rawKey = process.env[apiKeyEnv];
+    if (rawKey === undefined || rawKey.trim().length === 0) {
+      throw new UsageError(`环境变量 ${apiKeyEnv} 未设置或为空`);
+    }
+    apiKey = rawKey.trim();
+  }
+  const patch: ConfigPatch = {
     ...(modelProfileName === undefined ? {} : { modelProfileName }),
-    ...(maxSteps === undefined && maxDurationMs === undefined && maxTokens === undefined
-      ? {}
-      : {
-          defaultBudget: {
-            maxSteps: maxSteps ?? current.defaultBudget.maxSteps,
-            maxDurationMs: maxDurationMs ?? current.defaultBudget.maxDurationMs,
-            maxTokens: maxTokens ?? current.defaultBudget.maxTokens,
-            ...(current.defaultBudget.maxCost === undefined
-              ? {}
-              : { maxCost: current.defaultBudget.maxCost }),
-          },
-        }),
     ...(rawLanguage === undefined ? {} : { language: 'zh-CN' as const }),
-  });
-  io.out(JSON.stringify(view, null, 2));
+    ...(baseUrl === undefined ? {} : { endpoint: { baseUrl } }),
+    ...(modelId === undefined ? {} : { modelId }),
+    ...(rawSelection === undefined ? {} : { selection: rawSelection }),
+    ...(rawPermissionMode === undefined ? {} : { permissionMode: rawPermissionMode }),
+    ...(apiKey === undefined ? {} : { apiKey }),
+  };
+  if (!Object.keys(patch).length) throw new UsageError('settings set 至少需要一个设置项');
+  const expectedRev = expectedRevFlag ?? (await authority.read()).rev;
+  output(await authority.save(expectedRev, patch));
   return 0;
 }
 
@@ -599,6 +653,24 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
   const cwd = process.cwd();
   const now = deps.now ?? (() => new Date());
   const createStore = deps.createStore ?? ((root: string) => new AssetStore(root));
+  const first = argv[0];
+  // An unknown command is never sent to an endpoint as a prompt.
+  if (
+    process.platform === 'linux' &&
+    (first === 'chat' ||
+      first === '-p' ||
+      (first === undefined && process.stdin.isTTY && process.stdout.isTTY) ||
+      (first !== undefined && !first.startsWith('-') && /[\s\p{Script=Han}]/u.test(first)))
+  ) {
+    try {
+      // Keep Linux-only device adapters out of the Windows CLI dependency path.
+      const { runChat } = await import('./chat.js');
+      return await runChat(first === 'chat' ? argv.slice(1) : argv);
+    } catch (error) {
+      io.err(error instanceof Error ? error.message.replaceAll(/\p{Cc}/gu, ' ') : '终端启动失败');
+      return 1;
+    }
+  }
 
   let parsed: ParsedArgs;
   try {
@@ -610,6 +682,14 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
       return 1;
     }
     throw error;
+  }
+
+  if (
+    parsed.command === 'version' ||
+    (parsed.flags.has('version') && parsed.command === undefined)
+  ) {
+    io.out(CAPYAGENT_VERSION);
+    return 0;
   }
 
   // `run` 的用法由 run.ts 自己维护；`--help` 原样委托，避免两份旗标清单漂移。
@@ -659,7 +739,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
       case 'template':
         return await commandTemplate(parsed.positionals, parsed.flags, root, io);
       case 'settings':
-        return await commandSettings(parsed.positionals, parsed.flags, root, io, now);
+        return await commandSettings(parsed.positionals, parsed.flags, root, io, now, deps);
       default:
         io.err(`未知命令: ${parsed.command}`);
         io.err(USAGE);
@@ -670,7 +750,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
       io.err(error.message);
       return 1;
     }
-    if (error instanceof LingyiError) {
+    if (error instanceof CapyAgentError) {
       io.err(
         `${error.code}${error.detail === undefined ? '' : `/${error.detail}`}: ${error.message}`,
       );

@@ -296,7 +296,8 @@ export function parseDsmlToolCall(text: string): Record<string, unknown> | undef
   const invoke = /invoke\s+name="([^"]+)"\s*>([\s\S]*?)(?:<\/[^>]*invoke\s*>|$)/.exec(text);
   if (invoke === null) return undefined;
   const record: Record<string, unknown> = { kind: invoke[1] };
-  const paramRe = /parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?\s*>([\s\S]*?)<\/[^>]*parameter\s*>/g;
+  const paramRe =
+    /parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?\s*>([\s\S]*?)<\/[^>]*parameter\s*>/g;
   for (const match of (invoke[2] ?? '').matchAll(paramRe)) {
     const [, name, isString, raw] = match;
     if (name === undefined || raw === undefined) continue;

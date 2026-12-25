@@ -7,7 +7,7 @@ import type { AssistantMessage, Context, Model } from '@earendil-works/pi-ai';
 import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { type DecisionInput, EMPTY_HISTORY_LAYER } from '../../src/contracts/model.js';
 import { AttemptLedger } from '../../src/core/loop/attempt-ledger.js';
-import { parseDsmlToolCall, PiModelPort, type PiModelPortOptions } from '../../src/model/port.js';
+import { PiModelPort, type PiModelPortOptions, parseDsmlToolCall } from '../../src/model/port.js';
 import { type RetryPolicy, sleepAbortable } from '../../src/model/retry.js';
 import type { ModelChoice, ModelRuntime } from '../../src/model/runtime.js';
 import { TokenCalibration } from '../../src/model/tokens.js';

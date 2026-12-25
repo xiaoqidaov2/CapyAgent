@@ -1,4 +1,4 @@
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import {
   INVOKE_CHANNELS,
   type InvokeChannelName,
@@ -14,12 +14,14 @@ import { validateInvokeRequest, validateInvokeResponse } from './validate.js';
  * `IPC_INTERNAL_ERROR`，详情只进主进程日志。
  */
 
-type Handler = (payload: unknown) => unknown;
+type Handler = (payload: unknown, senderId?: string) => unknown;
 
-export type RegisterChannel = (
-  channel: string,
-  handler: (raw: unknown) => Promise<unknown>,
-) => void;
+/** Trusted invocation metadata supplied by the main process, never by renderer payloads. */
+export type InvokeContext = { readonly senderId?: string };
+export type DispatchContext = InvokeContext | string | undefined;
+export type RouterHandler = (raw: unknown, context: InvokeContext) => Promise<unknown>;
+
+export type RegisterChannel = (channel: string, handler: RouterHandler) => void;
 
 export type RouterOptions = {
   service: GuiService;
@@ -30,8 +32,10 @@ export type RouterOptions = {
 
 export type Router = {
   channels: readonly InvokeChannelName[];
-  /** 直接调用某通道，供集成测试与主进程内部使用。 */
-  dispatch(channel: string, raw: unknown): Promise<unknown>;
+  /** Channels actually passed to the injected `register` callback. */
+  registered: readonly InvokeChannelName[];
+  /** 直接调用某通道，供集成测试与主进程内部使用；sender 只来自受信上下文。 */
+  dispatch(channel: string, raw: unknown, context?: DispatchContext): Promise<unknown>;
 };
 
 function errorEnvelope(requestId: string, code: string, message: string, detail?: string): unknown {
@@ -60,7 +64,11 @@ export function createRouter(options: RouterOptions): Router {
   const { service } = options;
   const log = options.log ?? ((message: string) => console.error(message));
 
-  const dispatch = async (channel: string, raw: unknown): Promise<unknown> => {
+  const dispatch = async (
+    channel: string,
+    raw: unknown,
+    context?: DispatchContext,
+  ): Promise<unknown> => {
     const parsed = validateInvokeRequest(channel, raw);
     if (!parsed.ok) {
       return errorEnvelope(requestIdOf(raw), parsed.code, parsed.message);
@@ -71,17 +79,18 @@ export function createRouter(options: RouterOptions): Router {
     let data: unknown;
     try {
       const call = service[method] as Handler;
-      data = await call.call(service, parsed.payload);
+      const senderId = typeof context === 'string' ? context : context?.senderId;
+      data = await call.call(service, parsed.payload, senderId);
     } catch (error) {
       log(`[ipc] ${name} 失败：${error instanceof Error ? error.message : String(error)}`);
       // 只有显式标记的「未接线」错误把中文说明带回渲染进程；其余错误保留通用文案，
       // 避免把绝对路径、堆栈或提示词带进 IPC（NFR-06）。detail 是契约内的诊断码。
-      const unwired = error instanceof LingyiError && error.detail === 'unwired';
+      const unwired = error instanceof CapyAgentError && error.detail === 'unwired';
       return errorEnvelope(
         parsed.requestId,
         errorCodeOf(error),
         unwired ? error.message : '处理请求时出错，请打开日志',
-        error instanceof LingyiError ? error.detail : undefined,
+        error instanceof CapyAgentError ? error.detail : undefined,
       );
     }
 
@@ -99,20 +108,59 @@ export function createRouter(options: RouterOptions): Router {
   };
 
   // 注册函数由调用方注入：主进程传 `ipcMain.handle`，测试传空实现。
-  const register =
-    options.register ?? ((_channel: string, _handler: (raw: unknown) => Promise<unknown>) => {});
+  const register = options.register ?? ((_channel: string, _handler: RouterHandler) => {});
 
+  const registered: InvokeChannelName[] = [];
   for (const channel of INVOKE_CHANNELS) {
-    register(channel, (raw: unknown) => dispatch(channel, raw));
+    register(channel, (raw: unknown, context: InvokeContext) => dispatch(channel, raw, context));
+    registered.push(channel);
   }
 
-  return { channels: INVOKE_CHANNELS, dispatch };
+  return { channels: INVOKE_CHANNELS, registered, dispatch };
 }
 
-/** 通道清单自检：路由注册的通道必须与契约白名单逐项一致。 */
+function assertExactChannelSet(
+  label: string,
+  actual: readonly string[],
+  expected: readonly string[],
+): void {
+  const expectedSet = new Set(expected);
+  const seen = new Set<string>();
+  for (const channel of actual) {
+    if (seen.has(channel)) {
+      throw new Error(`${label} 存在重复通道：${channel}`);
+    }
+    seen.add(channel);
+    if (!expectedSet.has(channel)) {
+      throw new Error(`${label} 存在未登记通道：${channel}`);
+    }
+  }
+  for (const channel of expected) {
+    if (!seen.has(channel)) {
+      throw new Error(`${label} 缺少通道：${channel}`);
+    }
+  }
+  if (actual.length !== expected.length) {
+    throw new Error(`${label} 通道数量不一致：${actual.length} / ${expected.length}`);
+  }
+}
+
+/** 通道清单自检：路由、注册回调与处理函数表必须逐项对齐契约白名单。 */
 export function assertChannelCoverage(router: Router): void {
   const expected = Object.keys(IPC_INVOKE_CHANNELS);
-  if (router.channels.length !== expected.length) {
-    throw new Error(`通道数量不一致：${router.channels.length} / ${expected.length}`);
+  assertExactChannelSet('路由', router.channels, expected);
+  assertExactChannelSet('注册', router.registered, expected);
+  const mapped = Object.keys(CHANNEL_METHOD);
+  assertExactChannelSet('处理函数表', mapped, expected);
+  const methods = new Set<string>();
+  for (const channel of expected) {
+    const method = CHANNEL_METHOD[channel as InvokeChannelName];
+    if (typeof method !== 'string' || method.length === 0) {
+      throw new Error(`处理函数表缺少方法：${channel}`);
+    }
+    if (methods.has(method)) {
+      throw new Error(`处理函数表重复绑定方法：${method}`);
+    }
+    methods.add(method);
   }
 }

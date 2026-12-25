@@ -1,10 +1,10 @@
 import { type ChildProcess, type SpawnOptions, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { type Dirent, realpathSync, type Stats } from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import process from 'node:process';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import {
   CLIPBOARD_WRITE_LIMIT,
   DESTRUCTIVE_PATTERNS,
@@ -12,6 +12,7 @@ import {
   type DirEntry,
   type FileReadResult,
   type FileStatResult,
+  type HostExecutableIdentity,
   type HostPolicy,
   type HostPort,
   type LaunchResult,
@@ -21,8 +22,11 @@ import {
   type MoveResult,
   PATCH_MAX_BYTES,
   type PatchResult,
+  type ProcessRequest,
+  type ProcessResult,
   READ_FILE_DEFAULT_BYTES,
   READ_FILE_MAX_BYTES,
+  redactSensitiveText,
   SEARCH_DEFAULT_MAX_RESULTS,
   SEARCH_MATCH_MAX_CHARS,
   SEARCH_MAX_FILE_BYTES,
@@ -35,6 +39,7 @@ import {
   SHELL_TIMEOUT_CEILING_MS,
   type ShellResult,
 } from '../../contracts/host.js';
+import { runProcess as runOwnedProcess } from './process-job.js';
 
 /**
  * Windows 通用执行层（TRD §5.13、PRD §5.2）。
@@ -70,6 +75,7 @@ export type WindowsHostOptions = {
 };
 
 const DEVICE_PATH_PREFIX = /^[\\/]{2}[.?][\\/]/;
+const WINDOWS_STYLE = /^[A-Za-z]:[\\/]|^\\\\/;
 const WINDOWS = process.platform === 'win32';
 const POWER_SHELL_TIMEOUT_MS = 15_000;
 
@@ -79,14 +85,25 @@ function isRecordNotFound(error: unknown): boolean {
 }
 
 function foldPath(value: string): string {
-  return WINDOWS ? value.toLowerCase() : value;
+  return WINDOWS || WINDOWS_STYLE.test(value) ? value.toLowerCase() : value;
+}
+
+/** Canonical comparison form: symlinks resolved by caller, trailing sep stripped, Windows folded. */
+function canonicalPath(value: string): string {
+  if (WINDOWS_STYLE.test(value)) {
+    const normalized = win32.normalize(value).toLowerCase();
+    return /^[a-z]:\\$/u.test(normalized) ? normalized : normalized.replace(/\\+$/u, '');
+  }
+  const normalized = posix.normalize(value);
+  return normalized.length > 1 ? normalized.replace(/\/+$/u, '') : normalized;
 }
 
 function isWithinRoot(candidate: string, root: string): boolean {
-  const child = foldPath(candidate);
-  const parent = foldPath(root);
+  const child = canonicalPath(foldPath(candidate));
+  const parent = canonicalPath(foldPath(root));
   if (child === parent) return true;
-  const prefix = parent.endsWith(sep) ? parent : `${parent}${sep}`;
+  const sepChar = WINDOWS_STYLE.test(root) || (WINDOWS && root.includes('\\')) ? '\\' : '/';
+  const prefix = parent.endsWith(sepChar) ? parent : `${parent}${sepChar}`;
   return child.startsWith(prefix);
 }
 
@@ -95,8 +112,8 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(Math.trunc(value), min), max);
 }
 
-function pathEscape(target: string, why: string): LingyiError {
-  return new LingyiError(ERROR.DEVICE_PATH_ESCAPE, `${why}: ${target}`, {
+function pathEscape(target: string, why: string): CapyAgentError {
+  return new CapyAgentError(ERROR.DEVICE_PATH_ESCAPE, `${why}: ${target}`, {
     detail: 'out_of_root',
   });
 }
@@ -104,8 +121,8 @@ function pathEscape(target: string, why: string): LingyiError {
 function patchFailed(
   detail: 'patch_not_found' | 'patch_ambiguous' | 'patch_too_large',
   message: string,
-): LingyiError {
-  return new LingyiError(ERROR.DEVICE_PATCH_FAILED, message, { detail });
+): CapyAgentError {
+  return new CapyAgentError(ERROR.DEVICE_PATCH_FAILED, message, { detail });
 }
 
 function countOccurrences(haystack: string, needle: string): number {
@@ -195,7 +212,7 @@ function quantifierAt(source: string, index: number): Quantifier | undefined {
  */
 export function assertSafeSearchPattern(pattern: string): void {
   const unsafe = (reason: string): never => {
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `unsafe search pattern: ${reason}`, {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `unsafe search pattern: ${reason}`, {
       detail: 'search_pattern',
     });
   };
@@ -261,22 +278,22 @@ function looksBinary(buffer: Buffer): boolean {
   return buffer.subarray(0, 8192).includes(0);
 }
 
-function commandRefused(command: string, why: string): LingyiError {
-  return new LingyiError(ERROR.DEVICE_COMMAND_REFUSED, `${why}: ${command}`, {
+function commandRefused(command: string, why: string): CapyAgentError {
+  return new CapyAgentError(ERROR.DEVICE_COMMAND_REFUSED, `${why}: ${command}`, {
     detail: 'destructive_pattern',
   });
 }
 
-function executableRefused(executable: string): LingyiError {
-  return new LingyiError(
+function executableRefused(executable: string): CapyAgentError {
+  return new CapyAgentError(
     ERROR.DEVICE_COMMAND_REFUSED,
     `executable is not in the allow list: ${executable}`,
     { detail: 'executable_not_allowed' },
   );
 }
 
-function inputUnavailable(message: string, cause?: unknown): LingyiError {
-  return new LingyiError(ERROR.DEVICE_INPUT_UNAVAILABLE, message, { cause });
+function inputUnavailable(message: string, cause?: unknown): CapyAgentError {
+  return new CapyAgentError(ERROR.DEVICE_INPUT_UNAVAILABLE, message, { cause });
 }
 
 /**
@@ -300,27 +317,40 @@ async function resolveThroughExistingPrefix(target: string): Promise<string> {
   }
 }
 
+/** Tail-preserving bounded collector: previews keep the end where errors live. */
 class ByteCollector {
-  private readonly chunks: Buffer[] = [];
+  private chunks: Buffer[] = [];
   private stored = 0;
   private overflowed = false;
 
   constructor(private readonly limit: number) {}
 
   push(chunk: Buffer): void {
-    const room = this.limit - this.stored;
-    if (room <= 0) {
+    if (chunk.length === 0 || this.limit <= 0) return;
+    if (chunk.length >= this.limit) {
       this.overflowed = true;
+      this.chunks = [Buffer.from(chunk.subarray(chunk.length - this.limit))];
+      this.stored = this.limit;
       return;
     }
-    if (chunk.length > room) {
-      this.overflowed = true;
-      this.chunks.push(chunk.subarray(0, room));
-      this.stored += room;
-      return;
-    }
-    this.chunks.push(chunk);
+    this.chunks.push(Buffer.from(chunk));
     this.stored += chunk.length;
+    if (this.stored > this.limit) {
+      this.overflowed = true;
+      let drop = this.stored - this.limit;
+      while (drop > 0 && this.chunks.length > 0) {
+        const head = this.chunks[0]!;
+        if (head.length <= drop) {
+          drop -= head.length;
+          this.stored -= head.length;
+          this.chunks.shift();
+        } else {
+          this.chunks[0] = Buffer.from(head.subarray(drop));
+          this.stored -= drop;
+          drop = 0;
+        }
+      }
+    }
   }
 
   get truncated(): boolean {
@@ -328,7 +358,7 @@ class ByteCollector {
   }
 
   text(): string {
-    return Buffer.concat(this.chunks).toString('utf8');
+    return redactSensitiveText(Buffer.concat(this.chunks).toString('utf8'));
   }
 }
 
@@ -392,7 +422,7 @@ function escapeSendKeysToken(token: string): string {
   if (token.length === 1) {
     return '+^%~(){}[]'.includes(token) ? `{${token}}` : token;
   }
-  throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `unsupported key token: ${token}`);
+  throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `unsupported key token: ${token}`);
 }
 
 function sendKeysSequence(keys: readonly string[]): string {
@@ -416,7 +446,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
-public static class LingyiMouse {
+public static class CapyAgentMouse {
   [StructLayout(LayoutKind.Sequential)]
   public struct MOUSEINPUT {
     public int dx;
@@ -457,7 +487,7 @@ public static class LingyiMouse {
   }
 }
 "@
-[LingyiMouse]::Click(${x}, ${y})
+[CapyAgentMouse]::Click(${x}, ${y})
 `;
 }
 
@@ -554,25 +584,40 @@ export class WindowsHost implements HostPort {
 
   /* ------------------------------------------------------------- launch */
 
-  private executableAllowed(executable: string): boolean {
+  /**
+   * Resolve an allow-listed executable to a trusted absolute real path. A bare
+   * name never searches PATH: it resolves to an explicit absolute allow-list entry
+   * (or against the trusted cwd when the allow-list entry is itself bare).
+   */
+  private async resolveLaunchExecutable(executable: string): Promise<string> {
     const allowed = this.policy.allowedExecutables;
-    if (allowed.length === 0) return false;
-    if (executable.includes('\0')) return false;
+    if (allowed.length === 0 || executable.trim() === '' || executable.includes('\0')) {
+      throw executableRefused(executable);
+    }
     const hasSeparator = executable.includes('/') || executable.includes('\\');
     if (!hasSeparator) {
-      const wanted = foldPath(executable);
-      return allowed.some((entry) => {
-        if (entry.includes('/') || entry.includes('\\')) {
-          return foldPath(basename(entry)) === wanted;
-        }
-        return foldPath(entry) === wanted;
-      });
+      const wanted = foldPath(basename(executable));
+      const absoluteEntry = allowed.find(
+        (entry) =>
+          (entry.includes('/') || entry.includes('\\')) && foldPath(basename(entry)) === wanted,
+      );
+      if (absoluteEntry !== undefined) {
+        return resolveThroughExistingPrefix(this.resolveInput(absoluteEntry));
+      }
+      const bareEntry = allowed.find(
+        (entry) => !entry.includes('/') && !entry.includes('\\') && foldPath(entry) === wanted,
+      );
+      if (bareEntry === undefined) throw executableRefused(executable);
+      return resolveThroughExistingPrefix(this.resolveInput(bareEntry));
     }
-    const absolute = this.resolveInput(executable);
-    return allowed.some((entry) => {
-      if (!entry.includes('/') && !entry.includes('\\')) return false;
-      return foldPath(resolve(entry)) === foldPath(absolute);
-    });
+
+    const requested = await resolveThroughExistingPrefix(this.resolveInput(executable));
+    for (const entry of allowed) {
+      if (!entry.includes('/') && !entry.includes('\\')) continue;
+      const allowedPath = await resolveThroughExistingPrefix(this.resolveInput(entry));
+      if (canonicalPath(allowedPath) === canonicalPath(requested)) return requested;
+    }
+    throw executableRefused(executable);
   }
 
   async launch(args: {
@@ -580,10 +625,7 @@ export class WindowsHost implements HostPort {
     args?: readonly string[];
     cwd?: string;
   }): Promise<LaunchResult> {
-    const executable = this.resolveInput(args.executable);
-    if (!this.executableAllowed(args.executable)) {
-      throw executableRefused(args.executable);
-    }
+    const executable = await this.resolveLaunchExecutable(args.executable);
     const childArgs = args.args === undefined ? [] : [...args.args];
     const launchCwd = args.cwd === undefined ? this.policy.cwd : this.resolveInput(args.cwd);
     const options = {
@@ -612,6 +654,16 @@ export class WindowsHost implements HostPort {
     return { pid: child.pid, executable: args.executable };
   }
 
+  /** Canonical real path + SHA-256 bound into exact command rules. */
+  async executableIdentity(args: { executable: string }): Promise<HostExecutableIdentity> {
+    const realPath = await this.resolveLaunchExecutable(args.executable);
+    const bytes = await fsp.readFile(realPath);
+    return {
+      realPath,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    };
+  }
+
   /* -------------------------------------------------------------- shell */
 
   private assertCommandAllowed(command: string): void {
@@ -626,8 +678,20 @@ export class WindowsHost implements HostPort {
     command: string;
     cwd?: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }): Promise<ShellResult> {
     this.assertCommandAllowed(args.command);
+    if (args.signal?.aborted === true) {
+      return {
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        truncated: false,
+        durationMs: 0,
+        timedOut: false,
+        cancelled: true,
+      };
+    }
     const timeoutMs = clamp(args.timeoutMs ?? this.timeoutCeilingMs, 1, this.timeoutCeilingMs);
     const started = Date.now();
     const stdout = new ByteCollector(this.outputLimitBytes);
@@ -661,6 +725,7 @@ export class WindowsHost implements HostPort {
     child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
 
     let timedOut = false;
+    let cancelled = false;
     let spawnError: Error | undefined;
     const { promise: closed, resolve: onClosed } = Promise.withResolvers<void>();
     let settled = false;
@@ -680,14 +745,34 @@ export class WindowsHost implements HostPort {
       graceTimer = setTimeout(finish, 2_000);
       graceTimer.unref();
     }, timeoutMs);
+    const onAbort = (): void => {
+      cancelled = true;
+      killTree(child);
+      graceTimer = setTimeout(finish, 2_000);
+      graceTimer.unref();
+    };
+    if (args.signal !== undefined) {
+      if (args.signal.aborted) onAbort();
+      else args.signal.addEventListener('abort', onAbort, { once: true });
+    }
     child.on('error', (error) => {
       spawnError = error;
       finish();
     });
     child.on('close', finish);
     await closed;
+    if (args.signal !== undefined) args.signal.removeEventListener('abort', onAbort);
+    const pid = child.pid;
+    if (!WINDOWS && pid !== undefined) {
+      // Reap descendants that survived the shell in this owned process group.
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // Already empty.
+      }
+    }
 
-    if (spawnError !== undefined && !timedOut) {
+    if (spawnError !== undefined && !timedOut && !cancelled) {
       throw inputUnavailable(`failed to run shell: ${args.command}`, spawnError);
     }
     return {
@@ -697,7 +782,25 @@ export class WindowsHost implements HostPort {
       truncated: stdout.truncated || stderr.truncated,
       durationMs: Math.max(0, Date.now() - started),
       timedOut,
+      cancelled,
     };
+  }
+
+  /* ------------------------------------------------------------ process */
+
+  /**
+   * Structured process (no shell): real executable path, separate argv, cleaned
+   * environment and owned process-tree cleanup. The caller already authorized
+   * the exact effect; path/executable fences still run here.
+   */
+  async runProcess(args: ProcessRequest): Promise<ProcessResult> {
+    const executable = await this.resolveLaunchExecutable(args.exe);
+    const cwd = args.cwd === undefined ? this.policy.cwd : await this.fencePath(args.cwd);
+    return runOwnedProcess({
+      ...args,
+      exe: executable,
+      ...(cwd === undefined ? {} : { cwd }),
+    });
   }
 
   /* --------------------------------------------------------------- files */
@@ -712,9 +815,13 @@ export class WindowsHost implements HostPort {
       stats = await fsp.stat(real);
     } catch (error) {
       if (isRecordNotFound(error)) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `path does not exist: ${args.path}`, {
-          cause: error,
-        });
+        throw new CapyAgentError(
+          ERROR.CONTRACT_PARAM_INVALID,
+          `path does not exist: ${args.path}`,
+          {
+            cause: error,
+          },
+        );
       }
       throw error;
     }
@@ -740,16 +847,20 @@ export class WindowsHost implements HostPort {
       handle = await fsp.open(real, 'r');
     } catch (error) {
       if (isRecordNotFound(error)) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `file does not exist: ${args.path}`, {
-          cause: error,
-        });
+        throw new CapyAgentError(
+          ERROR.CONTRACT_PARAM_INVALID,
+          `file does not exist: ${args.path}`,
+          {
+            cause: error,
+          },
+        );
       }
       throw error;
     }
     try {
       const stats = await handle.stat();
       if (stats.isDirectory()) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `not a file: ${args.path}`);
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `not a file: ${args.path}`);
       }
       const buffer = Buffer.alloc(limitBytes + 1);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
@@ -828,14 +939,18 @@ export class WindowsHost implements HostPort {
     const real = await this.fencePath(args.path);
     const stats = await fsp.stat(real).catch((error: unknown) => {
       if (isRecordNotFound(error)) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `file does not exist: ${args.path}`, {
-          cause: error,
-        });
+        throw new CapyAgentError(
+          ERROR.CONTRACT_PARAM_INVALID,
+          `file does not exist: ${args.path}`,
+          {
+            cause: error,
+          },
+        );
       }
       throw error;
     });
     if (!stats.isFile()) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `not a file: ${args.path}`);
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `not a file: ${args.path}`);
     }
     if (stats.size > PATCH_MAX_BYTES) {
       throw patchFailed(
@@ -845,7 +960,7 @@ export class WindowsHost implements HostPort {
     }
     const original = await fsp.readFile(real);
     if (looksBinary(original)) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `refusing to patch binary file: ${args.path}`,
       );
@@ -888,9 +1003,13 @@ export class WindowsHost implements HostPort {
       stats = await fsp.lstat(requested);
     } catch (error) {
       if (isRecordNotFound(error)) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `path does not exist: ${args.path}`, {
-          cause: error,
-        });
+        throw new CapyAgentError(
+          ERROR.CONTRACT_PARAM_INVALID,
+          `path does not exist: ${args.path}`,
+          {
+            cause: error,
+          },
+        );
       }
       throw error;
     }
@@ -904,7 +1023,7 @@ export class WindowsHost implements HostPort {
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'ENOTEMPTY' || code === 'EEXIST') {
-          throw new LingyiError(
+          throw new CapyAgentError(
             ERROR.CONTRACT_PARAM_INVALID,
             `directory is not empty (deletePath never removes a tree): ${args.path}`,
             { cause: error },
@@ -933,15 +1052,22 @@ export class WindowsHost implements HostPort {
       await fsp.stat(from);
     } catch (error) {
       if (isRecordNotFound(error)) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `path does not exist: ${args.from}`, {
-          cause: error,
-        });
+        throw new CapyAgentError(
+          ERROR.CONTRACT_PARAM_INVALID,
+          `path does not exist: ${args.from}`,
+          {
+            cause: error,
+          },
+        );
       }
       throw error;
     }
     try {
       await fsp.lstat(to);
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `destination already exists: ${args.to}`);
+      throw new CapyAgentError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        `destination already exists: ${args.to}`,
+      );
     } catch (error) {
       if (!isRecordNotFound(error)) throw error;
     }
@@ -950,7 +1076,7 @@ export class WindowsHost implements HostPort {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_PARAM_INVALID,
           `destination directory does not exist: ${args.to}`,
           { cause: error },
@@ -971,7 +1097,7 @@ export class WindowsHost implements HostPort {
     try {
       const stats = await fsp.stat(requested);
       if (!stats.isDirectory()) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `not a directory: ${args.path}`);
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `not a directory: ${args.path}`);
       }
       return { path: args.path, created: false };
     } catch (error) {
@@ -990,14 +1116,18 @@ export class WindowsHost implements HostPort {
     const root = await this.fencePath(args.path);
     const rootStats = await fsp.stat(root).catch((error: unknown) => {
       if (isRecordNotFound(error)) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `path does not exist: ${args.path}`, {
-          cause: error,
-        });
+        throw new CapyAgentError(
+          ERROR.CONTRACT_PARAM_INVALID,
+          `path does not exist: ${args.path}`,
+          {
+            cause: error,
+          },
+        );
       }
       throw error;
     });
     if (!rootStats.isDirectory()) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `not a directory: ${args.path}`);
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `not a directory: ${args.path}`);
     }
     const maxResults = clamp(args.maxResults ?? SEARCH_DEFAULT_MAX_RESULTS, 1, SEARCH_MAX_RESULTS);
     const glob = args.glob === undefined ? undefined : globToRegExp(args.glob);
@@ -1007,7 +1137,7 @@ export class WindowsHost implements HostPort {
       try {
         pattern = new RegExp(args.pattern);
       } catch (error) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_PARAM_INVALID,
           `invalid search pattern: ${args.pattern}`,
           { cause: error },
@@ -1113,7 +1243,7 @@ export class WindowsHost implements HostPort {
       dirents = await fsp.readdir(real, { withFileTypes: true });
     } catch (error) {
       if (isRecordNotFound(error)) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_PARAM_INVALID,
           `directory does not exist: ${args.path}`,
           {
@@ -1160,7 +1290,7 @@ export class WindowsHost implements HostPort {
       }
     }
     if (!granted) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_FOREGROUND_NOT_ALLOWED,
         `${action} needs explicit foreground consent`,
       );
@@ -1174,7 +1304,7 @@ export class WindowsHost implements HostPort {
   }): Promise<void> {
     await this.requireForeground('osClick');
     if (!Number.isInteger(args.x) || !Number.isInteger(args.y) || args.x < 0 || args.y < 0) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_COORDINATE_OUT_OF_BOUNDS,
         `bad screen point: ${args.x},${args.y}`,
       );
@@ -1183,7 +1313,7 @@ export class WindowsHost implements HostPort {
       mouseClickScript(args.x, args.y, args.button ?? 'left'),
     );
     if (result.exitCode === 3) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_COORDINATE_OUT_OF_BOUNDS,
         `point is outside every display: ${args.x},${args.y}`,
       );
@@ -1196,7 +1326,7 @@ export class WindowsHost implements HostPort {
   async osKey(args: { keys: readonly string[] }): Promise<void> {
     await this.requireForeground('osKey');
     if (args.keys.length === 0) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'osKey needs at least one key');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'osKey needs at least one key');
     }
     const result = await this.runPowerShellScript(sendKeysScript(args.keys));
     if (result.exitCode !== 0) {
@@ -1214,7 +1344,7 @@ export class WindowsHost implements HostPort {
 
   async clipboardWrite(args: { text: string }): Promise<void> {
     if (args.text.length > CLIPBOARD_WRITE_LIMIT) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `clipboard text exceeds ${CLIPBOARD_WRITE_LIMIT} characters`,
       );

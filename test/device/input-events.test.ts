@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import {
   type HookEvent,
   type HookKey,
@@ -100,20 +100,48 @@ test('按下与抬起不在同一处：记成拖拽，不写成点击', () => {
   mapper.push(focus(true));
   mapper.push(mouse({ down: true, elapsedMs: 100, x: 0.2, y: 0.2 }));
   const actions = mapper.push(mouse({ down: false, elapsedMs: 220, x: 0.7, y: 0.8 }));
-  assert.deepEqual(actions, []);
-  assert.equal(mapper.stats().ignoredDrags, 1);
+  assert.deepEqual(actions, [
+    {
+      kind: 'drag',
+      from: { x: 0.2, y: 0.2 },
+      to: { x: 0.7, y: 0.8 },
+      button: 'left',
+      startedAtMs: 100,
+      endedAtMs: 220,
+    },
+  ]);
+  assert.equal(mapper.stats().ignoredDrags, 0);
+  assert.equal(mapper.stats().drags, 1);
   assert.equal(mapper.stats().taps, 0);
 });
 
-test('右键/中键不录，计入 ignoredPointer', () => {
+test('右键/中键保留按钮并计数', () => {
   const mapper = new InputEventMapper();
   mapper.push(focus(true));
   mapper.push(mouse({ down: true, elapsedMs: 100, button: 'right' }));
-  mapper.push(mouse({ down: false, elapsedMs: 140, button: 'right' }));
+  const right = mapper.push(mouse({ down: false, elapsedMs: 140, button: 'right' }));
   mapper.push(mouse({ down: true, elapsedMs: 200, button: 'middle' }));
-  mapper.push(mouse({ down: false, elapsedMs: 240, button: 'middle' }));
-  assert.equal(mapper.stats().ignoredPointer, 4);
-  assert.equal(mapper.stats().taps, 0);
+  const middle = mapper.push(mouse({ down: false, elapsedMs: 240, button: 'middle' }));
+  assert.deepEqual(right, [
+    {
+      kind: 'tap',
+      point: { x: 0.25, y: 0.5 },
+      button: 'right',
+      startedAtMs: 100,
+      endedAtMs: 140,
+    },
+  ]);
+  assert.deepEqual(middle, [
+    {
+      kind: 'tap',
+      point: { x: 0.25, y: 0.5 },
+      button: 'middle',
+      startedAtMs: 200,
+      endedAtMs: 240,
+    },
+  ]);
+  assert.equal(mapper.stats().ignoredPointer, 0);
+  assert.equal(mapper.stats().taps, 2);
 });
 
 test('按键 down/up 合并成一次 key', () => {
@@ -290,19 +318,19 @@ test('钩子 JSONL 解析：完整行、空行与坏行', () => {
   assert.throws(
     () => parseHookLine('{"t":"mouse"}'),
     (error: unknown) =>
-      error instanceof LingyiError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
+      error instanceof CapyAgentError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
   );
   assert.throws(
     () => parseHookLine('not json'),
     (error: unknown) =>
-      error instanceof LingyiError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
+      error instanceof CapyAgentError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
   );
   assert.throws(
     () =>
       parseHookLine(
         '{"t":"mouse","button":"left","down":true,"x":1.4,"y":0.5,"cx":1,"cy":1,"sx":1,"sy":1,"injected":false,"at":"2026-12-10T00:00:00.000Z","elapsedMs":1}',
       ),
-    (error: unknown) => error instanceof LingyiError,
+    (error: unknown) => error instanceof CapyAgentError,
   );
 });
 

@@ -3,7 +3,12 @@ import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { Win32Query, WindowQueryHostError } from '../../src/device/windows/win32-query.js';
+import {
+  HOST_SCRIPT,
+  parseProcessFacts,
+  Win32Query,
+  WindowQueryHostError,
+} from '../../src/device/windows/win32-query.js';
 
 /**
  * 宿主输出编码（中文标题乱码）回归。
@@ -17,6 +22,38 @@ import { Win32Query, WindowQueryHostError } from '../../src/device/windows/win32
  */
 
 const WINDOWS = process.platform === 'win32';
+
+test('structured process facts parse strictly and reject malformed rows', () => {
+  assert.deepEqual(
+    parseProcessFacts({
+      pid: 4242,
+      parentPid: 100,
+      processName: 'SlayTheSpire2.exe',
+      executablePath: 'C:\\Games\\Slay\\SlayTheSpire2.exe',
+      startedAt: '2026-12-23T00:00:00.000Z',
+    }),
+    {
+      pid: 4242,
+      parentPid: 100,
+      processName: 'SlayTheSpire2.exe',
+      executablePath: 'C:\\Games\\Slay\\SlayTheSpire2.exe',
+      startedAt: '2026-12-23T00:00:00.000Z',
+    },
+  );
+  assert.equal(parseProcessFacts({ pid: 0, processName: 'x' }), null);
+  assert.equal(parseProcessFacts({ pid: 12, processName: '' }), null);
+  assert.equal(parseProcessFacts(null), null);
+  assert.equal(parseProcessFacts('not-a-process'), null);
+});
+
+test('host script exposes read-only desktop identity and structured process query', () => {
+  assert.match(HOST_SCRIPT, /desktopId/);
+  assert.match(HOST_SCRIPT, /GetThreadDesktop/);
+  assert.match(HOST_SCRIPT, /\$req\.op -eq 'processes'/);
+  assert.match(HOST_SCRIPT, /Win32_Process/);
+  // Read-only: the query host must not inject input or move focus.
+  assert.doesNotMatch(HOST_SCRIPT, /SetForegroundWindow|SendInput|PostMessage/);
+});
 
 const RESULT_JSON =
   '{"exists":true,"pid":4242,"title":"中文标题 - Notepad","className":"Notepad"' +
@@ -135,8 +172,8 @@ while ($true) {
  * 这里要证明默认预算覆盖真实冷机应答，而不是把慢应答误判成宿主故障。
  */
 function delayedFirstRespond(result: string, delayMs: number): string {
-  return `  if (-not $Global:__lingyiFirstQueryDone) {
-    $Global:__lingyiFirstQueryDone = $true
+  return `  if (-not $Global:__capyagentFirstQueryDone) {
+    $Global:__capyagentFirstQueryDone = $true
     Start-Sleep -Milliseconds ${delayMs}
   }
   $out.WriteLine('{"id":"' + $req.id + '","result":' + '${result}' + '}')`;
@@ -197,7 +234,7 @@ test('冷启动首个请求应答慢 2 秒：默认查询预算内不误杀宿�
 test('首个请求超时：重启宿主后重试一次，结果照常返回', {
   skip: WINDOWS ? false : '需要 Windows PowerShell 5.1',
 }, async () => {
-  const marker = join(tmpdir(), `lingyi-query-${process.pid}-${Date.now()}.marker`);
+  const marker = join(tmpdir(), `capyagent-query-${process.pid}-${Date.now()}.marker`);
   const diagnostics: string[] = [];
   const query = new Win32Query({
     hostScript: flakyFirstRequestHost(marker, RESULT_JSON),

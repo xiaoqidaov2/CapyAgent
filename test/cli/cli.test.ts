@@ -18,7 +18,7 @@ function capture(): Captured {
 }
 
 async function tempRoot(t: TestContext): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-cli-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-cli-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
   });
@@ -494,7 +494,7 @@ test('run fails with exit 2 when the real implementation gets no game profile', 
 test('help exits 0 and an unknown command exits 1', async () => {
   const help = capture();
   assert.equal(await runCli(['--help'], { io: help.io }), 0);
-  assert.match(help.out.join('\n'), /lingyi run/);
+  assert.match(help.out.join('\n'), /capyagent run/);
 
   const unknown = capture();
   assert.equal(await runCli(['nope'], { io: unknown.io }), 1);

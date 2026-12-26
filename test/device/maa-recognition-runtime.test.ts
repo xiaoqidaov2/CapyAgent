@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { RecognitionImage } from '../../src/contracts/recognition.js';
 import { MAA_JOB_SUCCEEDED } from '../../src/device/windows/maa-recognition-mapping.js';
 import {
@@ -115,7 +115,7 @@ function resetFakes(): void {
 }
 
 async function makeDirs(): Promise<{ root: string; templatesDir: string; ocrDir: string }> {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-recognition-'));
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-recognition-'));
   const templatesDir = join(root, 'templates');
   const ocrDir = join(root, 'ocr');
   await mkdir(templatesDir, { recursive: true });
@@ -184,7 +184,7 @@ test('missing OCR models leave the runtime usable but OCR fails explicitly', asy
         IMAGE,
       ),
       (error: unknown) =>
-        error instanceof LingyiError &&
+        error instanceof CapyAgentError &&
         error.code === ERROR.DEVICE_RECOGNITION_MODEL_MISSING &&
         error.detail === 'ocr_model_missing',
     );
@@ -216,7 +216,7 @@ test('an unknown template at runtime fails explicitly', async () => {
         IMAGE,
       ),
       (error: unknown) =>
-        error instanceof LingyiError &&
+        error instanceof CapyAgentError &&
         error.code === ERROR.DEVICE_RECOGNITION_TEMPLATE_MISSING &&
         error.detail === 'template_not_registered',
     );
@@ -226,13 +226,13 @@ test('an unknown template at runtime fails explicitly', async () => {
   }
 });
 
-test('LINGYI_OCR_MODELS overrides the default OCR model directory', async () => {
+test('CAPYAGENT_OCR_MODELS overrides the default OCR model directory', async () => {
   resetFakes();
   const dirs = await makeDirs();
-  const previous = process.env.LINGYI_OCR_MODELS;
+  const previous = process.env.CAPYAGENT_OCR_MODELS;
   try {
     await writeOcrModels(dirs.ocrDir);
-    process.env.LINGYI_OCR_MODELS = dirs.ocrDir;
+    process.env.CAPYAGENT_OCR_MODELS = dirs.ocrDir;
     const runtime = await createMaaRecognitionRuntime({
       templatesDir: dirs.templatesDir,
       maaModule: moduleWith(FakeResource, FakeTasker),
@@ -242,8 +242,8 @@ test('LINGYI_OCR_MODELS overrides the default OCR model directory', async () => 
     assert.deepEqual(FakeResource.instances[0]?.ocrPaths, [dirs.ocrDir]);
     runtime.dispose();
   } finally {
-    if (previous === undefined) delete process.env.LINGYI_OCR_MODELS;
-    else process.env.LINGYI_OCR_MODELS = previous;
+    if (previous === undefined) delete process.env.CAPYAGENT_OCR_MODELS;
+    else process.env.CAPYAGENT_OCR_MODELS = previous;
     await rm(dirs.root, { recursive: true, force: true });
   }
 });
@@ -270,7 +270,7 @@ test('a failed OCR model load is reported on OCR requests, not as a miss', async
         IMAGE,
       ),
       (error: unknown) =>
-        error instanceof LingyiError &&
+        error instanceof CapyAgentError &&
         error.code === ERROR.DEVICE_RECOGNITION_MODEL_MISSING &&
         error.detail === 'ocr_model_load_failed',
     );
@@ -291,7 +291,7 @@ test('a Tasker construction failure destroys the Resource and reports MAA_LOAD_F
         maaModule: moduleWith(FakeResource, BrokenTasker),
       }),
       (error: unknown) =>
-        error instanceof LingyiError && error.code === ERROR.DEVICE_MAA_LOAD_FAILED,
+        error instanceof CapyAgentError && error.code === ERROR.DEVICE_MAA_LOAD_FAILED,
     );
     assert.equal(FakeResource.instances[0]?.destroyed, true);
   } finally {
@@ -313,7 +313,7 @@ test('a template that cannot be registered aborts the factory with a load error'
         maaModule: moduleWith(BrokenResource, FakeTasker),
       }),
       (error: unknown) =>
-        error instanceof LingyiError &&
+        error instanceof CapyAgentError &&
         error.code === ERROR.DEVICE_RECOGNITION_TEMPLATE_MISSING &&
         error.detail === 'template_load_failed',
     );

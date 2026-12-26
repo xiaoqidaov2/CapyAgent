@@ -10,7 +10,7 @@ import type { AgentAction } from '../../src/contracts/model.js';
 import { readTrace } from '../../src/core/trace/trace-sink.js';
 
 /**
- * `lingyi work` entry smoke (Issue #44): the packaged CLI parses the flags, runs
+ * `capyagent work` entry smoke (Issue #44): the packaged CLI parses the flags, runs
  * one round without a game exe/profile, and persists a reusable session.
  * The endpoint is a local stub; no vendor or real model is involved.
  */
@@ -114,7 +114,7 @@ function runCli(
   }>();
   const child = spawn(process.execPath, [resolve('dist/src/cli/index.js'), ...args], {
     cwd: resolve('.'),
-    env: { ...process.env, LINGYI_DATA_ROOT: '' },
+    env: { ...process.env, CAPYAGENT_DATA_ROOT: '' },
   });
   let stdout = '';
   let stderr = '';
@@ -131,8 +131,8 @@ function runCli(
   return promise;
 }
 
-test('lingyi work runs one round without a game profile and records the session', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-work-cli-'));
+test('capyagent work runs one round without a game profile and records the session', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-work-cli-'));
   const workspace = join(root, 'workspace');
   const stub = await startStub();
   try {
@@ -160,8 +160,6 @@ test('lingyi work runs one round without a game profile and records the session'
       keyFile,
       '--model',
       'auto',
-      '--max-steps',
-      '3',
     ]);
     assert.equal(result.code, 0, result.stderr);
     assert.match(result.stdout, /terminal\s+Done/);
@@ -175,7 +173,7 @@ test('lingyi work runs one round without a game profile and records the session'
   }
 });
 
-test('lingyi work --help prints its own flag list', async () => {
+test('capyagent work --help prints its own flag list', async () => {
   const result = await runCli(['work', '--help']);
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /--workspace <dir>/);
@@ -248,7 +246,7 @@ type RunningCli = { child: ChildProcess; done: Promise<{ code: number; stderr: s
 function startCli(args: readonly string[]): RunningCli {
   const child = spawn(process.execPath, [resolve('dist/src/cli/index.js'), ...args], {
     cwd: resolve('.'),
-    env: { ...process.env, LINGYI_DATA_ROOT: '' },
+    env: { ...process.env, CAPYAGENT_DATA_ROOT: '' },
   });
   let stderr = '';
   child.stderr.setEncoding('utf8');
@@ -290,8 +288,8 @@ async function waitForCheckpoint(
   throw new Error(`no checkpoint reached ${steps} step(s) under ${root}`);
 }
 
-test('lingyi work --resume 从第 2 步 checkpoint 续跑且不重复派发', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-work-resume-cli-'));
+test('capyagent work --resume 从第 2 步 checkpoint 续跑且不重复派发', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-work-resume-cli-'));
   const workspace = join(root, 'workspace');
   const dataRoot = join(root, 'data');
   const script: AgentAction[] = [
@@ -324,8 +322,6 @@ test('lingyi work --resume 从第 2 步 checkpoint 续跑且不重复派发', as
       keyFile,
       '--model',
       'auto',
-      '--max-steps',
-      '4',
     ];
 
     const first = startCli(baseArgs);
@@ -374,7 +370,7 @@ test('lingyi work --resume 从第 2 步 checkpoint 续跑且不重复派发', as
   }
 });
 
-test('lingyi work --resume 缺值给出用法错误', async () => {
+test('capyagent work --resume 缺值给出用法错误', async () => {
   const result = await runCli(['work', '--workspace', '.', '--goal', 'x', '--resume']);
   assert.equal(result.code, 2, result.stdout);
   assert.match(result.stderr, /--resume needs a value/);

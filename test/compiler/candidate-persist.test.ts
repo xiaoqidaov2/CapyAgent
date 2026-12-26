@@ -17,7 +17,7 @@ const CREATED_AT = '2026-12-09T08:00:00.000Z';
 const LATER = '2026-12-09T10:00:00.000Z';
 
 test('a compiled candidate persists unchanged and repeated compiles stay one record', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-compile-persist-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-compile-persist-'));
   try {
     const trace = traceSchema.parse(JSON.parse(await readFile(TRACE, 'utf8')));
     const first = compile(trace, {

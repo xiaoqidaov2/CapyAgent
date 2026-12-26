@@ -53,12 +53,22 @@ export function assertUnattendedWorkflow(workflow: Workflow): void {
 }
 
 export function operationTarget(value: string): string {
-  if (
-    !path.isAbsolute(value) ||
-    value === '/' ||
-    path.resolve(value) !== value ||
-    /[\p{Cc}\p{Cf}]/u.test(value)
-  ) {
+  // The target names the recorded Linux executable (compatibility records
+  // store a canonical POSIX path), so accept that form on any host; a
+  // canonical host absolute path (e.g. C:\\Apps\\game.exe on Windows) is
+  // equally valid. Relative paths, roots, device/UNC paths and
+  // non-normalized forms (`.`, `..`, trailing separators) are refused.
+  const posixTarget =
+    value.length > 1 &&
+    value.startsWith('/') &&
+    !value.startsWith('//') &&
+    path.posix.resolve(value) === value;
+  const hostTarget =
+    path.isAbsolute(value) &&
+    path.parse(value).root !== value &&
+    path.resolve(value) === value &&
+    !/^[\\/]{2}/.test(value);
+  if ((!posixTarget && !hostTarget) || /[\p{Cc}\p{Cf}]/u.test(value)) {
     throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '--target 需要绝对、规范的目标程序路径');
   }
   return value;

@@ -72,7 +72,10 @@ test('headless and Wayland do not execute the X11 helper', async () => {
   }
 });
 
-test('trusted desktop entries preserve Linux path case and literal argv, never launch shell syntax or URI substitutions', async (t) => {
+test('trusted desktop entries preserve Linux path case and literal argv, never launch shell syntax or URI substitutions', {
+  // .desktop entries, /bin/true fixtures and case-sensitive paths are Linux-only.
+  skip: process.platform !== 'linux' && 'requires Linux desktop entries and /bin/true',
+}, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'capy-desktop-entry-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const entries = join(dir, 'applications');

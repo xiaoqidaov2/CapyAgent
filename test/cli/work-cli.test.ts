@@ -169,7 +169,7 @@ test('capyagent work runs one round without a game profile and records the sessi
     assert.match(result.stdout, /checkpoints\s+/);
   } finally {
     await stub.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -187,6 +187,8 @@ test('capyagent work --help prints its own flag list', async () => {
 type ResumeStub = {
   baseUrl: string;
   setPhase(phase: 'crash' | 'resume'): void;
+  /** Resolves once the third decision call is being held unanswered. */
+  heldCall: Promise<void>;
   close(): Promise<void>;
 };
 
@@ -197,6 +199,7 @@ type ResumeStub = {
 function startResumeStub(script: readonly AgentAction[]): Promise<ResumeStub> {
   let served = 0;
   let phase: 'crash' | 'resume' = 'crash';
+  const { promise: heldCall, resolve: onHeldCall } = Promise.withResolvers<void>();
   const server: Server = createServer((req, res) => {
     const url = req.url ?? '';
     if (req.method === 'GET' && url.endsWith('/models')) {
@@ -207,7 +210,10 @@ function startResumeStub(script: readonly AgentAction[]): Promise<ResumeStub> {
     if (req.method === 'POST' && url.endsWith('/chat/completions')) {
       req.resume();
       req.on('end', () => {
-        if (phase === 'crash' && served >= 2) return;
+        if (phase === 'crash' && served >= 2) {
+          onHeldCall();
+          return;
+        }
         const action = script[served];
         if (action === undefined) {
           res.writeHead(500, { 'content-type': 'application/json' });
@@ -230,6 +236,7 @@ function startResumeStub(script: readonly AgentAction[]): Promise<ResumeStub> {
       setPhase: (next) => {
         phase = next;
       },
+      heldCall,
       close: async () => {
         server.closeAllConnections();
         const { promise: closed, resolve: done } = Promise.withResolvers<void>();
@@ -263,7 +270,7 @@ function startCli(args: readonly string[]): RunningCli {
 async function waitForCheckpoint(
   dataRoot: string,
   steps: number,
-  timeoutMs = 20_000,
+  timeoutMs = 60_000,
 ): Promise<{ runId: string }> {
   const root = join(dataRoot, 'checkpoints');
   const deadline = Date.now() + timeoutMs;
@@ -278,10 +285,15 @@ async function waitForCheckpoint(
         .sort((left, right) => Number(left) - Number(right));
       const newest = seqs.at(-1);
       if (newest === undefined) continue;
-      const raw = JSON.parse(await readFile(join(directory, `${newest}.json`), 'utf8')) as {
-        budget?: { stepsUsed?: number };
-      };
-      if ((raw.budget?.stepsUsed ?? 0) >= steps) return { runId };
+      // A checkpoint file can be pruned/renamed under the poll on Windows;
+      // treat a vanished or torn read as "not there yet", not a failure.
+      const raw = await readFile(join(directory, `${newest}.json`), 'utf8')
+        .then((text) => JSON.parse(text) as { budget?: { stepsUsed?: number }; traceSeq?: number })
+        .catch(() => undefined);
+      if (raw === undefined) continue;
+      if ((raw.budget?.stepsUsed ?? 0) >= steps && (raw.traceSeq ?? 0) >= steps) {
+        return { runId };
+      }
     }
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
   }
@@ -326,6 +338,9 @@ test('capyagent work --resume 从第 2 步 checkpoint 续跑且不重复派发',
 
     const first = startCli(baseArgs);
     const { runId } = await waitForCheckpoint(dataRoot, 2);
+    // Kill only once step 2 is committed AND the step-3 decision call is
+    // in flight, so the crash point is deterministic on slow runners too.
+    await stub.heldCall;
     first.child.kill('SIGKILL');
     await first.done;
 
@@ -366,7 +381,7 @@ test('capyagent work --resume 从第 2 步 checkpoint 续跑且不重复派发',
     );
   } finally {
     await stub.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 

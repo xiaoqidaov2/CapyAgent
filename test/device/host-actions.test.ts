@@ -62,8 +62,8 @@ before(async () => {
 });
 
 after(async () => {
-  await rm(root, { recursive: true, force: true });
-  await rm(outside, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  await rm(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 /* ------------------------------------------------------------ path fence */
@@ -121,7 +121,7 @@ test('path fence: a directory link pointing outside the root is rejected', async
     'out_of_root',
   );
   await expectCode(host.listDir({ path: link }), ERROR.DEVICE_PATH_ESCAPE, 'out_of_root');
-  await rm(link, { recursive: true, force: true });
+  await rm(link, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 test('path fence: a device path is rejected before touching the filesystem', async () => {
@@ -157,7 +157,7 @@ test('path fence: write through a link that points outside is rejected and untou
     'out_of_root',
   );
   assert.equal(await readFile(target, 'utf8'), 'before');
-  await rm(link, { recursive: true, force: true });
+  await rm(link, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   await rm(target, { force: true });
 });
 
@@ -252,7 +252,7 @@ test('runProcess passes argv separately, sanitizes env and redacts output', asyn
     argv: [script, 'a b', '"quoted"'],
     cwd: root,
     env: { CAPY_SAFE_TEST: 'ok', API_TOKEN: 'super-secret-token' },
-    timeoutMs: 20_000,
+    timeoutMs: 60_000,
   });
   assert.equal(result.exitCode, 0);
   assert.equal(result.cancelled, false);
@@ -268,7 +268,7 @@ test('runProcess passes argv separately, sanitizes env and redacts output', asyn
     exe: process.execPath,
     argv: ['-e', "process.stdout.write('Authorization: Bearer supersecretoauth')"],
     cwd: root,
-    timeoutMs: 20_000,
+    timeoutMs: 60_000,
   });
   assert.equal(redacted.exitCode, 0);
   assert.ok(!redacted.stdout.includes('supersecretoauth'));
@@ -282,7 +282,7 @@ test('runProcess keeps a 16 KiB tail preview and a bounded full output', async (
     argv: ['-e', "process.stdout.write('x'.repeat(20000)+'PROCESS_TAIL')"],
     cwd: root,
     outputLimitBytes: 64,
-    timeoutMs: 20_000,
+    timeoutMs: 60_000,
   });
   assert.equal(result.exitCode, 0);
   assert.equal(result.truncated, true);
@@ -302,12 +302,13 @@ test('runProcess timeout kills the owned grandchild process and reports timeout'
     'utf8',
   );
   await rm(pidFile, { force: true });
-  // On Windows runProcess first cold-starts powershell.exe and compiles the
-  // JobObject wrapper (Add-Type), which alone can take seconds on a CI
-  // runner; a 250ms budget would kill the wrapper before the spawner ever
-  // writes the pid file. Give Windows a budget that covers cold start while
-  // still proving the timeout reclaims the tree.
-  const timeoutMs = process.platform === 'win32' ? 20_000 : 250;
+  // On Windows runProcess cold-starts powershell.exe; the first invocation
+  // also compiles the JobObject wrapper (later ones load the cached
+  // assembly), which alone can take seconds on a loaded CI runner. A 250ms
+  // budget would kill the wrapper before the spawner ever writes the pid
+  // file, so give Windows a budget that covers cold start while still
+  // proving the timeout reclaims the tree.
+  const timeoutMs = process.platform === 'win32' ? 60_000 : 250;
   const result = await allowed.runProcess({
     exe: process.execPath,
     argv: [spawner, pidFile],
@@ -359,9 +360,9 @@ test('runProcess signal cancellation reclaims the tree and pre-abort spawns noth
     argv: [spawner, pidFile],
     cwd: root,
     signal: controller.signal,
-    timeoutMs: 20_000,
+    timeoutMs: 60_000,
   });
-  await waitForFile(pidFile);
+  await waitForFile(pidFile, 60_000);
   controller.abort();
   const result = await pending;
   assert.equal(result.cancelled, true);
@@ -798,5 +799,5 @@ test('searchFiles never follows a directory link out of the root', async (t) => 
     ERROR.DEVICE_PATH_ESCAPE,
     'out_of_root',
   );
-  await rm(link, { recursive: true, force: true });
+  await rm(link, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });

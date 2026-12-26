@@ -22,7 +22,7 @@ before(async () => {
 });
 
 after(async () => {
-  await rm(workspace, { recursive: true, force: true });
+  await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 class RecordingGate implements AuthorizationGate {
@@ -188,7 +188,9 @@ test('buildFixRunReuse: fail at test tail, repair, verify, exact output, restart
   assert.equal(testEffect?.scopeRev, 7);
   assert.match(testEffect?.normalizedArgsHash ?? '', /^[0-9a-f]{64}$/);
   assert.equal(publishEffect?.kind, 'writeFile');
-  assert.equal(publishEffect?.resource, toolDir);
+  // resource is the canonical (realpath) form; toolDir may carry a Windows
+  // 8.3 short name from tmpdir(), so compare canonical forms.
+  assert.equal(publishEffect?.resource, await realpath(toolDir));
   assert.deepEqual(goodGate.consumed, ['grant-1', 'grant-2']);
 
   for (const name of ['manifest.json', 'tests.tap', 'tree.json', 'restore.json']) {

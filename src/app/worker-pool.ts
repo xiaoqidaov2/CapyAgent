@@ -116,9 +116,16 @@ const WORKER_ENV_ALLOWLIST = [
 /** Minimal environment for a child: no tokens, keys, credentials or host paths. */
 export function sanitizedWorkerEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
+  // Windows environment names are case-insensitive and arrive as e.g. Path,
+  // SystemRoot, ComSpec and windir; match folded and emit the canonical name
+  // so workers keep PATH/SystemRoot instead of losing them on Windows.
+  const byFoldedName = new Map<string, string>();
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value === 'string' && value.length > 0) byFoldedName.set(key.toLowerCase(), value);
+  }
   for (const key of WORKER_ENV_ALLOWLIST) {
-    const value = source[key];
-    if (typeof value === 'string' && value.length > 0) env[key] = value;
+    const value = byFoldedName.get(key.toLowerCase());
+    if (value !== undefined) env[key] = value;
   }
   return env;
 }
@@ -369,6 +376,7 @@ type WorkerRecord = {
   rejectReady: (error: unknown) => void;
   readySettled: boolean;
   child?: WorkerChildTransport;
+  childExited?: Promise<void>;
   readyTimer?: NodeJS.Timeout;
   sealed: boolean;
   finalized: boolean;
@@ -674,10 +682,13 @@ export class WorkerPool {
     const env = sanitizedWorkerEnv(this.options.env ?? process.env);
     const child = factory({ entryPath, cwd, env, argv: [] });
     record.child = child;
+    const { promise: childExited, resolve: onChildExited } = Promise.withResolvers<void>();
+    record.childExited = childExited;
     child.onMessage((message) => {
       void this.handleChildMessage(record, message);
     });
     child.onExit((info) => {
+      onChildExited();
       this.handleChildExit(record, info.code, info.signal);
     });
     const bootstrap: WorkerBootstrap = workerBootstrapSchema.parse({
@@ -761,6 +772,19 @@ export class WorkerPool {
         child.kill();
       } catch {
         // already exited
+      }
+      // Wait for the process to actually exit before publishing the result:
+      // its cwd is the worker directory, which Windows cannot remove while
+      // the process is still dying (EBUSY). Bounded so a transport that
+      // never reports exit cannot hang finalization.
+      if (record.childExited !== undefined) {
+        await Promise.race([
+          record.childExited,
+          new Promise<void>((resolveDelay) => {
+            const timer = setTimeout(resolveDelay, 2_000);
+            timer.unref?.();
+          }),
+        ]);
       }
     }
     await this.settleOpenAttempts(record, endedAt);

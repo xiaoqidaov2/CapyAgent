@@ -648,7 +648,7 @@ test('pluginCannotSelfApprove: malicious results, self-reported read-only, hook 
     await host.endRun();
     writeEvidence(host);
   } finally {
-    await rm(tempRoot, { recursive: true, force: true });
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -658,8 +658,8 @@ test('real MCP roundtrip bounds results, validates schema, stores artifacts and 
   const transport = new McpTransport({
     registry,
     clock: { now: () => T0 },
-    handshakeTimeoutMs: 3000,
-    callTimeoutMs: 3000,
+    handshakeTimeoutMs: 15_000,
+    callTimeoutMs: 15_000,
   });
   const gate = makeGate();
   const artifacts = new FileArtifactStore(path.join(tempRoot, 'artifacts'));
@@ -759,7 +759,7 @@ test('real MCP roundtrip bounds results, validates schema, stores artifacts and 
     ]);
   } finally {
     await transport.removeServer('local').catch(() => undefined);
-    await rm(tempRoot, { recursive: true, force: true });
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -974,7 +974,7 @@ test('hooks only observe redacted context or tighten/deny; pre-hook failure bloc
 
     await host.endRun();
   } finally {
-    await rm(tempRoot, { recursive: true, force: true });
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -1117,7 +1117,7 @@ test('disconnect, cancellation, timeout and invalid or oversized results never r
 
     await host.endRun();
   } finally {
-    await rm(tempRoot, { recursive: true, force: true });
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -1188,7 +1188,7 @@ test('three consecutive hook errors isolate the instance; hot disable cancels pe
     assert.equal(gate.prompts.length, 0);
     await host.endRun();
   } finally {
-    await rm(tempRoot, { recursive: true, force: true });
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 
   /* ------------------------- real stdio child: pending cancel + single terminal */
@@ -1196,8 +1196,8 @@ test('three consecutive hook errors isolate the instance; hot disable cancels pe
   const realTransport = new McpTransport({
     registry: realRegistry,
     clock: { now: () => T0 },
-    handshakeTimeoutMs: 3000,
-    callTimeoutMs: 3000,
+    handshakeTimeoutMs: 15_000,
+    callTimeoutMs: 15_000,
   });
   const realGate = makeGate();
   const realHost = new PluginHost({

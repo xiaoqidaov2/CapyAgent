@@ -148,7 +148,10 @@ function hasPortalCode(code: LinuxPortalError['code']): (error: unknown) => bool
   return (error) => error instanceof LinuxPortalError && error.code === code;
 }
 
-test('session classification never treats a Wayland DISPLAY as an X11 session', () => {
+test('session classification never treats a Wayland DISPLAY as an X11 session', {
+  // detectLinuxDisplay short-circuits to 'none' off Linux by design.
+  skip: process.platform !== 'linux' && 'requires Linux session classification',
+}, () => {
   assert.equal(detectLinuxDisplay({ XDG_SESSION_TYPE: 'wayland', DISPLAY: ':5' }), 'wayland');
   assert.equal(
     detectLinuxDisplay({ XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':5' }),

@@ -433,8 +433,60 @@ public static class CapyProcessJob {
   }
 }
 '@
-Add-Type -TypeDefinition $code
-$job = [CapyProcessJob]::Setup()
+# Compiling the JobObject helper with Add-Type on every invocation is the
+# dominant cost of runProcess on Windows (seconds, worse under parallel CI
+# load, where it can exceed the caller's timeout before the target even
+# starts). Cache the compiled assembly under the per-user TEMP directory,
+# keyed by the source hash, and serialize the first compile across
+# processes with a named mutex so parallel callers wait for one compile
+# instead of stampeding csc.exe. Any cache failure falls back to the
+# original in-memory compile.
+function Test-JobType {
+  try { return $null -ne ([CapyProcessJob] -as [type]) } catch { return $false }
+}
+$sha = [Security.Cryptography.SHA256]::Create()
+$hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($code))).Replace('-', '').Substring(0, 16).ToLower()
+$tempRoot = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
+$cacheDir = Join-Path $tempRoot 'capyagent-process-job'
+$dll = Join-Path $cacheDir "CapyProcessJob-$hash.dll"
+function Load-JobType {
+  if (Test-JobType) { return $true }
+  if (Test-Path -LiteralPath $dll) {
+    try { Add-Type -Path $dll; return $true } catch { return $false }
+  }
+  return $false
+}
+if (-not (Load-JobType)) {
+  $mutex = New-Object System.Threading.Mutex($false, "Local\CapyAgentProcessJob-$hash")
+  $locked = $false
+  try {
+    try { $locked = $mutex.WaitOne(60000) }
+    catch [System.Threading.AbandonedMutexException] { $locked = $true }
+    if (-not (Load-JobType)) {
+      try {
+        New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+        # A dll that failed to load above is corrupt or stale; clear it so
+        # the freshly compiled assembly can take its place.
+        Remove-Item -LiteralPath $dll -Force -ErrorAction SilentlyContinue
+        $tmpDll = Join-Path $cacheDir ("tmp-" + [Guid]::NewGuid().ToString('N') + '.dll')
+        Add-Type -TypeDefinition $code -OutputAssembly $tmpDll -OutputType Library
+        try { Move-Item -LiteralPath $tmpDll -Destination $dll -ErrorAction Stop }
+        catch { Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue }
+        if (-not (Test-JobType)) { Add-Type -Path $dll }
+      } catch {
+        if (-not (Test-JobType)) { Add-Type -TypeDefinition $code }
+      }
+    }
+  } finally {
+    if ($locked) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
+  }
+}
+# The job is cleanup insurance (kill-on-close), not a correctness gate: if
+# this process already sits in a restrictive job and assignment is refused,
+# still run the target; timeout/cancel reclaims the tree via taskkill /T.
+$job = $null
+try { $job = [CapyProcessJob]::Setup() } catch { $job = $null }
 $payloadJson = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CAPY_PROCESS_SPEC))
 $payload = $payloadJson | ConvertFrom-Json
 $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -448,7 +500,7 @@ $psi.CreateNoWindow = $true
 $p = [System.Diagnostics.Process]::Start($psi)
 $p.WaitForExit()
 $exitCode = $p.ExitCode
-[GC]::KeepAlive($job)
+if ($null -ne $job) { [GC]::KeepAlive($job) }
 exit $exitCode
 `;
 

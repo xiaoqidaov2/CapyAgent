@@ -57,7 +57,23 @@ export async function writeFileAtomic(
     } finally {
       await handle.close();
     }
-    await rename(temp, target);
+    // On Windows, replacing an existing file can fail transiently with
+    // EPERM/EACCES/EBUSY while antivirus or the indexer holds it open;
+    // retry briefly instead of failing the commit. POSIX rename does not
+    // produce these for a sibling temp file, so this is inert there.
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await rename(temp, target);
+        break;
+      } catch (error) {
+        const transient =
+          isErrnoCode(error, 'EPERM') ||
+          isErrnoCode(error, 'EACCES') ||
+          isErrnoCode(error, 'EBUSY');
+        if (!transient || attempt >= 20) throw error;
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 25 * (attempt + 1)));
+      }
+    }
     await syncDirectory(directory);
   } catch (cause) {
     await unlink(temp).catch(() => undefined);

@@ -43,7 +43,7 @@ const tap: RecordedAction = {
 
 async function fixture(t: TestContext) {
   const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'capy-cli-ops-'));
-  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  t.after(() => rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const workspaceRoot = path.join(dataRoot, 'workspace');
   await mkdir(workspaceRoot);
   const stop = new AbortController();

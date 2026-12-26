@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { TestContext } from 'node:test';
@@ -18,6 +17,7 @@ import {
   memoryScopeMatches,
 } from '../../src/contracts/memory.js';
 import { MEMORY_DB_FILE, MemoryStore } from '../../src/core/store/memory-store.js';
+import { closeBeforeCleanup, tempRoot as makeTempRoot } from '../support/temp-root.js';
 
 /**
  * T17 scoped factual memory store: local SQLite transactions, optimistic
@@ -28,12 +28,8 @@ import { MEMORY_DB_FILE, MemoryStore } from '../../src/core/store/memory-store.j
 const NOW = Date.parse('2026-12-10T10:00:00.000Z');
 const HASH = 'a'.repeat(64);
 
-async function tempRoot(t: TestContext): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-memory-'));
-  t.after(async () => {
-    await rm(root, { recursive: true, force: true });
-  });
-  return root;
+function tempRoot(t: TestContext): Promise<string> {
+  return makeTempRoot(t, 'capyagent-memory-');
 }
 
 function mutableClock(start = NOW): { now(): number; set(ms: number): void } {
@@ -90,7 +86,7 @@ test('remember/recall round-trips a scoped fact and applies the default 30-day r
   const root = await tempRoot(t);
   const clock = mutableClock();
   const store = new MemoryStore(root, { clock });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   const saved = store.remember(withoutConfirmedAt(factInput()), 0);
   assert.equal(saved.rev, 1);
@@ -121,7 +117,7 @@ test('remember/recall round-trips a scoped fact and applies the default 30-day r
 test('scope filtering is hard: wrong user, workspace, app or account yields zero hits', async (t) => {
   const root = await tempRoot(t);
   const store = new MemoryStore(root, { clock: mutableClock() });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   store.remember(factInput(), 0);
 
@@ -161,7 +157,7 @@ test('scope filtering is hard: wrong user, workspace, app or account yields zero
 test('ranking uses explicit term hits, then confirmation time, then stable id; max three facts', async (t) => {
   const root = await tempRoot(t);
   const store = new MemoryStore(root, { clock: mutableClock() });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   const seed = (id: string, text: string, at: string, rev = 1): void => {
     store.remember(factInput({ id, rev, text, confirmedAt: at }), rev - 1);
@@ -193,7 +189,7 @@ test('ranking uses explicit term hits, then confirmation time, then stable id; m
 test('recall caps facts at 512 tokens and truncates/skips oversized candidates', async (t) => {
   const root = await tempRoot(t);
   const store = new MemoryStore(root, { clock: mutableClock() });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   const longText = (label: string, repeats: number): string =>
     `${label} ${'alpha '.repeat(repeats)}`.trim();
@@ -224,7 +220,7 @@ test('recall caps facts at 512 tokens and truncates/skips oversized candidates',
 test('suggested facts stay unconfirmed and are never recalled until confirmed; paused facts are not recalled', async (t) => {
   const root = await tempRoot(t);
   const store = new MemoryStore(root, { clock: mutableClock() });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   const suggested = store.remember(
     factInput({
@@ -285,7 +281,7 @@ test('expiry is enforced; explicit null expiry means long-term retention until d
   const root = await tempRoot(t);
   const clock = mutableClock();
   const store = new MemoryStore(root, { clock });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   store.remember(factInput({ id: 'fact-default', text: 'Prefer dark theme' }), 0);
   store.remember(
@@ -309,7 +305,7 @@ test('expiry is enforced; explicit null expiry means long-term retention until d
 test('correction updates text and index at the same id and invalidates the recall cache', async (t) => {
   const root = await tempRoot(t);
   const store = new MemoryStore(root, { clock: mutableClock() });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   const first = store.remember(factInput({ id: 'fact-correct', text: 'Prefer dark theme' }), 0);
   assert.equal(store.recall(scope(), 'dark', 3).hits, 1);
@@ -335,7 +331,7 @@ test('correction updates text and index at the same id and invalidates the recal
 test('optimistic revision checks reject stale writes and mismatched revisions', async (t) => {
   const root = await tempRoot(t);
   const store = new MemoryStore(root, { clock: mutableClock() });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   store.remember(factInput(), 0);
   assertContractError(() => store.remember(factInput({ rev: 2 }), 0), 'memory_rev_conflict');
@@ -352,7 +348,7 @@ test('optimistic revision checks reject stale writes and mismatched revisions', 
 test('forget deletes text and index, writes a tombstone and blocks backup reimport', async (t) => {
   const root = await tempRoot(t);
   const store = new MemoryStore(root, { clock: mutableClock() });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   const secretPhrase = 'prefer unique-memory-phrase-xyz';
   store.remember(factInput({ id: 'fact-delete', text: secretPhrase }), 0);
@@ -403,7 +399,7 @@ test('forget deletes text and index, writes a tombstone and blocks backup reimpo
 test('privacy and contract validation refuse credentials, screenshots, private data and model guesses', async (t) => {
   const root = await tempRoot(t);
   const store = new MemoryStore(root, { clock: mutableClock() });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   const forbidden = [
     'my key is sk-abcdefgh12345678',
@@ -469,7 +465,7 @@ test('facts and tombstones persist across store reopen and unsupported schema ve
   first.close();
 
   const second = new MemoryStore(root, { clock });
-  t.after(() => second.close());
+  closeBeforeCleanup(root, () => second.close());
   const recall = second.recall(scope(), 'dark theme', 3);
   assert.equal(recall.hits, 1);
   assert.deepEqual(recall.facts[0], saved);

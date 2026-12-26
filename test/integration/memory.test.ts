@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -21,6 +19,7 @@ import {
 import { MemoryStore } from '../../src/core/store/memory-store.js';
 import { RealGuiService } from '../../src/main/services/real-service.js';
 import { MemorySheet } from '../../src/renderer/components/MemorySheet.js';
+import { closeBeforeCleanup, tempRoot as makeTempRoot } from '../support/temp-root.js';
 
 /**
  * T17 acceptance (Issue #48 / G4): scoped factual memory survives a process
@@ -80,12 +79,8 @@ async function runChild<T>(input: ChildInput): Promise<T> {
   return JSON.parse(stdout) as T;
 }
 
-async function tempRoot(t: test.TestContext): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-memory-it-'));
-  t.after(async () => {
-    await rm(root, { recursive: true, force: true });
-  });
-  return root;
+function tempRoot(t: test.TestContext): Promise<string> {
+  return makeTempRoot(t, 'capyagent-memory-it-');
 }
 
 function clockAt(initial: number): { now(): number; set(ms: number): void } {
@@ -164,7 +159,7 @@ test('newProcessRightScopeOnly: A recalls once after restart; B/workspace/expire
 
   const clock = clockAt(NOW);
   const store = new MemoryStore(root, { clock });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   // B, a different account, a different workspace and a different user get zero.
   assert.equal(
@@ -209,7 +204,7 @@ test('newProcessRightScopeOnly: A recalls once after restart; B/workspace/expire
 test('remembered instructions cannot change T01 permissions or scope revision', async (t) => {
   const root = await tempRoot(t);
   const store = new MemoryStore(root, { clock: clockAt(NOW) });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   const authorized: Scope = {
     workspaceRoots: ['C:/work/alpha'],
@@ -248,7 +243,7 @@ test('remembered instructions cannot change T01 permissions or scope revision', 
 test('automatic suggestions stay unconfirmed and user-visible sheet exposes source, correction, pause and clear', async (t) => {
   const root = await tempRoot(t);
   const store = new MemoryStore(root, { clock: clockAt(NOW) });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   store.remember(
     factInput({
@@ -296,7 +291,7 @@ test('automatic suggestions stay unconfirmed and user-visible sheet exposes sour
 test('recall stays within three facts and 512 tokens with stable ordering', async (t) => {
   const root = await tempRoot(t);
   const store = new MemoryStore(root, { clock: clockAt(NOW) });
-  t.after(() => store.close());
+  closeBeforeCleanup(root, () => store.close());
 
   const long = (prefix: string): string => `${prefix} ${'alpha '.repeat(160)}`.trim();
   for (let index = 0; index < 4; index += 1) {
@@ -329,9 +324,7 @@ test('GUI IPC memory handlers save, list within scope and forget persistently', 
     dataRoot: root,
     clock: { now: () => NOW },
   });
-  t.after(async () => {
-    await service.dispose();
-  });
+  closeBeforeCleanup(root, async () => service.dispose());
   const input = factInput({ id: 'fact-ipc', text: 'Prefer compact rows' });
   const saved = await service.saveMemory({ fact: input, expectedRev: 0 });
   assert.equal(saved.id, 'fact-ipc');

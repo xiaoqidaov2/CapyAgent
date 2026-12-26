@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { type FileHandle, open, realpath } from 'node:fs/promises';
+import { type FileHandle, open, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { TraceStep } from '../contracts/trace.js';
 import { readTrace, traceFilePath } from '../core/trace/trace-sink.js';
@@ -48,20 +48,37 @@ export async function readKnowledgeFile<T>(
   if (!name || name === '..' || name.startsWith(`..${sep}`) || isAbsolute(name)) {
     throw new KnowledgeRefusal('证据文件必须在指定目录内。');
   }
-  if ((await realpath(target)) !== target) {
+  // Windows paths are case-insensitive and realpath returns the on-disk
+  // casing (and expands 8.3 short names), so compare folded there.
+  const samePath = (left: string, right: string): boolean =>
+    process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+  if (!samePath(await realpath(target), target)) {
     throw new KnowledgeRefusal('证据文件路径不能经过符号链接。');
   }
   const handle = await open(
     target,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    // O_NOFOLLOW/O_NONBLOCK do not exist on Windows; the identity check
+    // below is what seals the opened file there.
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
   );
   try {
     // In particular, reject an ancestor replaced between realpath and open.
-    const fdPath = `/proc/self/fd/${handle.fd}`;
-    if ((await realpath(fdPath)) !== target) {
-      throw new KnowledgeRefusal('证据文件路径已变更。');
-    }
+    // Linux can name the opened file through /proc/self/fd; Windows has no
+    // such path, so verify the handle and the path are the same file by
+    // device + file index and hand consumers the sealed target path.
     const before = await handle.stat({ bigint: true });
+    let fdPath = target;
+    if (process.platform === 'linux') {
+      fdPath = `/proc/self/fd/${handle.fd}`;
+      if (!samePath(await realpath(fdPath), target)) {
+        throw new KnowledgeRefusal('证据文件路径已变更。');
+      }
+    } else {
+      const named = await stat(target, { bigint: true });
+      if (named.dev !== before.dev || named.ino !== before.ino) {
+        throw new KnowledgeRefusal('证据文件路径已变更。');
+      }
+    }
     if (!before.isFile() || before.size > maxBytes) {
       throw new KnowledgeRefusal(`证据必须是普通文件，且不超过 ${maxBytes} 字节。`);
     }

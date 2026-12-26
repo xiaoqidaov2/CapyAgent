@@ -471,9 +471,21 @@ export function sanitizeProcessEnv(
   extra: Readonly<Record<string, string | undefined>> = {},
 ): Record<string, string> {
   const out: Record<string, string> = {};
+  // Windows names are case-insensitive (Path, SystemRoot, windir, ...);
+  // match folded so the child keeps PATH/SystemRoot on Windows too.
+  const byFoldedName = new Map<string, string>();
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined) byFoldedName.set(key.toLowerCase(), value);
+  }
+  const emitted = new Set<string>();
   for (const key of Object.keys(PROCESS_SAFE_ENV_KEYS)) {
-    const value = source[key];
-    if (value !== undefined && !isCredentialEnvName(key)) out[key] = value;
+    const folded = key.toLowerCase();
+    if (emitted.has(folded)) continue;
+    const value = byFoldedName.get(folded);
+    if (value !== undefined && !isCredentialEnvName(key)) {
+      out[key] = value;
+      emitted.add(folded);
+    }
   }
   for (const [key, value] of Object.entries(extra)) {
     if (value === undefined || key === '' || key.includes('=') || key.includes('\0')) continue;

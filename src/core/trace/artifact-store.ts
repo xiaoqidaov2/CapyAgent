@@ -68,33 +68,33 @@ function boundedRedacted(
  */
 export class FileArtifactStore implements ArtifactStore {
   readonly root: string;
-  private readonly canonicalRoot: string;
   private readonly maxBytes: number;
   private readonly redact: boolean;
-  private readonly readableRoots: readonly { declared: string; canonical: string }[];
+  private readonly readableRoots: readonly string[];
 
   constructor(root: string, options: FileArtifactStoreOptions = {}) {
     this.root = path.resolve(root);
-    this.canonicalRoot = (() => {
-      try {
-        return realpathSync.native(this.root);
-      } catch {
-        return this.root;
-      }
-    })();
     this.maxBytes = Math.min(
       Math.max(Math.trunc(options.maxBytes ?? ARTIFACT_MAX_BYTES), 1),
       ARTIFACT_MAX_BYTES,
     );
     this.redact = options.redact ?? true;
-    this.readableRoots = (options.readableRoots ?? []).map((readable) => {
-      const declared = path.resolve(readable);
-      try {
-        return { declared, canonical: realpathSync.native(declared) };
-      } catch {
-        return { declared, canonical: declared };
-      }
-    });
+    this.readableRoots = (options.readableRoots ?? []).map((readable) => path.resolve(readable));
+  }
+
+  /**
+   * Canonical form of a path that may not exist yet. Computed on use, never
+   * cached at construction: the root often does not exist then, and on
+   * Windows a declared path can carry an 8.3 short name (RUNNER~1) while
+   * realpath returns the long form, so a cached declared-form root makes
+   * every containment check against realpath targets fail as an escape.
+   */
+  private canonicalOf(target: string): string {
+    try {
+      return realpathSync.native(target);
+    } catch {
+      return target;
+    }
   }
 
   async put(args: {
@@ -177,7 +177,7 @@ export class FileArtifactStore implements ArtifactStore {
       });
       canonical = path.join(parent, path.basename(target));
     }
-    const relative = path.relative(this.canonicalRoot, canonical);
+    const relative = path.relative(this.canonicalOf(this.root), canonical);
     if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       throw new CapyAgentError(ERROR.DEVICE_PATH_ESCAPE, 'artifact path escapes data root', {
         detail: 'out_of_root',
@@ -188,17 +188,21 @@ export class FileArtifactStore implements ArtifactStore {
   /** The absolute path to offer the model, or `undefined` when `readFile` would refuse it. */
   private readablePathOf(target: string): string | undefined {
     if (!this.canonicalRootIsReal(target)) return undefined;
-    for (const root of this.readableRoots) {
+    for (const declared of this.readableRoots) {
       // Executors resolve the target through realpath and check the root's realpath,
       // while the loop's guard checks the declared root lexically: satisfy both.
-      if (!isInsideAllowedRoots(target, [root.declared])) continue;
+      // The declared form may use a Windows 8.3 short name while the real
+      // target uses the long form; each side is checked in its own form.
       let real: string;
       try {
         real = realpathSync.native(target);
       } catch {
         continue;
       }
-      if (isInsideAllowedRoots(real, [root.canonical])) return target;
+      const canonical = this.canonicalOf(declared);
+      if (isInsideAllowedRoots(target, [declared]) && isInsideAllowedRoots(real, [canonical])) {
+        return target;
+      }
     }
     return undefined;
   }
@@ -206,7 +210,7 @@ export class FileArtifactStore implements ArtifactStore {
   private canonicalRootIsReal(target: string): boolean {
     try {
       const real = realpathSync.native(target);
-      const relative = path.relative(this.canonicalRoot, real);
+      const relative = path.relative(this.canonicalOf(this.root), real);
       return !(
         relative === '..' ||
         relative.startsWith(`..${path.sep}`) ||

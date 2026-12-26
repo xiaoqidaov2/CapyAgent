@@ -375,6 +375,26 @@ function normalizeOptionalArgv(
   return normalizeArgv(input, label);
 }
 
+/**
+ * Realpath of the nearest existing ancestor plus the remaining suffix, so a
+ * not-yet-created output file can still be containment-checked in the same
+ * canonical form as a realpath workspace root.
+ */
+async function canonicalizeExistingAncestor(target: string): Promise<string> {
+  let probe = target;
+  for (;;) {
+    try {
+      const real = await realpath(probe);
+      const suffix = path.relative(probe, target);
+      return suffix === '' ? real : path.join(real, suffix);
+    } catch {
+      const parent = path.dirname(probe);
+      if (parent === probe) return target;
+      probe = parent;
+    }
+  }
+}
+
 function relativeInside(base: string, target: string): string | undefined {
   const rel = path.relative(base, target);
   if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
@@ -734,7 +754,9 @@ export async function discoverToolchain(options: {
         argv: ['--version'],
         cwd,
         env,
-        timeoutMs: 15_000,
+        // Generous: on Windows the first structured process may cold-start
+        // powershell.exe and compile the JobObject helper before node runs.
+        timeoutMs: 30_000,
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       });
       if (!result.cancelled && !result.timedOut && result.exitCode === 0) {
@@ -1834,8 +1856,13 @@ export class WorkToolStore {
       } else {
         target = path.resolve(workspace, arg);
       }
-      const insideWorkspace = relativeInside(workspace, target) !== undefined;
-      const insideTool = relativeInside(versionReal, target) !== undefined;
+      // Compare in canonical form on both sides: workspace/versionReal are
+      // realpaths (long form on Windows) while the argument may carry an
+      // 8.3 short name (RUNNER~1) or a symlink/junction. Canonicalizing the
+      // nearest existing ancestor also refuses links that leave the fence.
+      const canonicalTarget = await canonicalizeExistingAncestor(target);
+      const insideWorkspace = relativeInside(workspace, canonicalTarget) !== undefined;
+      const insideTool = relativeInside(versionReal, canonicalTarget) !== undefined;
       if (!insideWorkspace && !insideTool) {
         throw pathEscape(`run argument escapes the workspace: ${arg}`);
       }

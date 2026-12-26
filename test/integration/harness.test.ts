@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import test, { after } from 'node:test';
@@ -78,6 +77,7 @@ import {
   SettingsAfterClickRecognizer,
 } from '../fixtures/cross-plane.js';
 import { fixtureCatalog } from '../fixtures/mcp-server.js';
+import { closeBeforeCleanup, tempRoot as makeTempRoot } from '../support/temp-root.js';
 import { makeCheckpoint, makePendingEffect } from '../trace/fixtures.js';
 
 /**
@@ -143,12 +143,8 @@ function makeClock(initial: number): { now(): number; set(ms: number): void } {
   };
 }
 
-async function tempRoot(t: test.TestContext, prefix: string): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), prefix));
-  t.after(async () => {
-    await rm(root, { recursive: true, force: true });
-  });
-  return root;
+function tempRoot(t: test.TestContext, prefix: string): Promise<string> {
+  return makeTempRoot(t, prefix);
 }
 
 let effectSeq = 0;
@@ -635,7 +631,7 @@ test('planRememberDelegateAndVerify: memory recall, read-only plan, exact effect
   firstSessionMemory.remember(fact, 0);
   firstSessionMemory.close();
   const newSessionMemory = new MemoryStore(path.join(root, 'memory'), { clock });
-  t.after(() => newSessionMemory.close());
+  closeBeforeCleanup(root, () => newSessionMemory.close());
   const recall = newSessionMemory.recall(memoryScope, 'TSV summary totals verify', 3);
   assert.equal(recall.hits, 1);
   assert.equal(recall.facts[0]?.id, 'fact-tsv-verify');
@@ -795,7 +791,7 @@ test('planRememberDelegateAndVerify: memory recall, read-only plan, exact effect
         : null,
     allowedExecutables: [process.execPath],
   });
-  t.after(async () => {
+  closeBeforeCleanup(root, async () => {
     await composed.dispose().catch(() => undefined);
     await coordinator.close().catch(() => undefined);
   });
@@ -979,8 +975,8 @@ test('planRememberDelegateAndVerify: memory recall, read-only plan, exact effect
   const transport = new McpTransport({
     registry: mcpRegistry,
     clock,
-    handshakeTimeoutMs: 4_000,
-    callTimeoutMs: 4_000,
+    handshakeTimeoutMs: 15_000,
+    callTimeoutMs: 15_000,
   });
   const pluginHost = new PluginHost({
     registry: mcpRegistry,
@@ -989,7 +985,7 @@ test('planRememberDelegateAndVerify: memory recall, read-only plan, exact effect
     clock,
     manifests: [fixtureManifest('local')],
   });
-  t.after(async () => {
+  closeBeforeCleanup(root, async () => {
     await pluginHost.disableServer('local', 'test_cleanup').catch(() => undefined);
     await transport.removeServer('local').catch(() => undefined);
   });
@@ -1043,7 +1039,7 @@ test('planRememberDelegateAndVerify: memory recall, read-only plan, exact effect
     ownershipLogPath: path.join(dataRoot, 'ownership.jsonl'),
     targets: [],
   }).activate();
-  t.after(async () => {
+  closeBeforeCleanup(root, async () => {
     await manager.close().catch(() => undefined);
   });
   const capturing = capturingFactory();
@@ -1463,7 +1459,7 @@ test('faultInjection: revoke, cancel, restart, MCP disconnect, focus loss and he
     pollIntervalMs: 5,
     ownershipLogPath: path.join(root, 'focus-ownership.jsonl'),
   }).activate();
-  t.after(async () => {
+  closeBeforeCleanup(root, async () => {
     await focusManager.close().catch(() => undefined);
     await focusCoordinator.close().catch(() => undefined);
   });
@@ -1595,8 +1591,8 @@ test('faultInjection: revoke, cancel, restart, MCP disconnect, focus loss and he
   const faultTransport = new McpTransport({
     registry: faultRegistry,
     clock,
-    handshakeTimeoutMs: 4_000,
-    callTimeoutMs: 4_000,
+    handshakeTimeoutMs: 15_000,
+    callTimeoutMs: 15_000,
   });
   const faultGate = new EffectAuthorizationGate({
     mode: 'ask',
@@ -1611,7 +1607,7 @@ test('faultInjection: revoke, cancel, restart, MCP disconnect, focus loss and he
     clock,
     manifests: [fixtureManifest('local')],
   });
-  t.after(async () => {
+  closeBeforeCleanup(root, async () => {
     await faultHost.disableServer('local', 'test_cleanup').catch(() => undefined);
     await faultTransport.removeServer('local').catch(() => undefined);
   });

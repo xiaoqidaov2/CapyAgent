@@ -23,7 +23,7 @@ import { FileTraceSink, traceFilePath } from '../../src/core/trace/trace-sink.js
 
 async function fixture(t: test.TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'capy-knowledge-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const dataRoot = join(root, 'data');
   const workspaceRoot = join(root, 'workspace');
   await mkdir(dataRoot);

@@ -255,7 +255,7 @@ test('concurrent workers finish after their model and effects complete and accou
   } finally {
     decideGate.resolve();
     await pool.cancelAll();
-    await rm(layout.root, { recursive: true, force: true });
+    await rm(layout.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -310,7 +310,7 @@ test('process death closes an in-flight model attempt with unknown reported usag
     assert.equal(pool.tree().workers[0]?.cost.tokensUsed, 300);
   } finally {
     await pool.cancelAll();
-    await rm(layout.root, { recursive: true, force: true });
+    await rm(layout.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -361,7 +361,7 @@ test('cancelling during ledger reservation prevents sending and settles the rese
   } finally {
     releaseReservation.resolve();
     await pool.cancelAll();
-    await rm(layout.root, { recursive: true, force: true });
+    await rm(layout.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -454,7 +454,7 @@ test('parent revoke cascade-cancels active workers, seals writes and dispatches 
     );
     assert.equal(pool.lateEffects, 0);
   } finally {
-    await rm(layout.root, { recursive: true, force: true });
+    await rm(layout.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -650,7 +650,7 @@ test('read-only windows are shared, writes are exclusive, and grants are interse
     await pool.cancelAll();
     assert.equal(pool.activeWorkers, 0);
   } finally {
-    await rm(layout.root, { recursive: true, force: true });
+    await rm(layout.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -825,7 +825,7 @@ test('parent summary claim cites child evidence, surfaces output conflicts, and 
     );
     assert.equal(parentClaimEvents.length, 1);
   } finally {
-    await rm(layout.root, { recursive: true, force: true });
+    await rm(layout.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -860,6 +860,6 @@ test('cli worker pool forks the shared trusted worker entry and validates its re
     assert.equal(tree.workers[0]?.summary, 'cli worker completed');
     assert.equal(pool.activeWorkers, 0);
   } finally {
-    await rm(layout.root, { recursive: true, force: true });
+    await rm(layout.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

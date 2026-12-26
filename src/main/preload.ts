@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { EventChannelName, InvokeChannelName } from '../contracts/ipc.js';
+import { PRELOAD_EVENT_CHANNELS, PRELOAD_INVOKE_CHANNELS } from '../contracts/ipc-channel-lists.js';
 
 /**
  * 预加载（TRD §7.1、§7.2）：只暴露白名单 invoke 与两个事件订阅。
@@ -13,56 +14,8 @@ import type { EventChannelName, InvokeChannelName } from '../contracts/ipc.js';
  * - 事件监听只允许两个事件通道，返回取消订阅函数。
  */
 
-const INVOKE_CHANNELS = [
-  'lingyi:session:list',
-  'lingyi:session:open',
-  'lingyi:goal:submit',
-  'lingyi:workspace:check',
-  'lingyi:workspace:choose',
-  'lingyi:path:choose',
-  'lingyi:record:start',
-  'lingyi:record:stop',
-  'lingyi:record:status',
-  'lingyi:run:subscribe',
-  'lingyi:run:snapshot',
-  'lingyi:run:evidence',
-  'lingyi:run:correct',
-  'lingyi:run:stop',
-  'lingyi:run:interruptStep',
-  'lingyi:run:pause',
-  'lingyi:run:resume',
-  'lingyi:candidate:get',
-  'lingyi:candidate:edit',
-  'lingyi:candidate:publish',
-  'lingyi:candidate:validate',
-  'lingyi:candidate:validate:cancel',
-  'lingyi:candidate:reject',
-  'lingyi:auth:respond',
-  'lingyi:capability:get',
-  'lingyi:capability:listWindows',
-  'lingyi:capability:bind',
-  'lingyi:capability:reprobe',
-  'lingyi:budget:get',
-  'lingyi:schedule:list',
-  'lingyi:schedule:create',
-  'lingyi:schedule:cancel',
-  'lingyi:activity:today',
-  'lingyi:runtime-config:get',
-  'lingyi:runtime-config:save',
-  'lingyi:runtime-config:open',
-  'lingyi:asset:list',
-  'lingyi:asset:get',
-  'lingyi:asset:versions',
-  'lingyi:settings:get',
-  'lingyi:settings:set',
-  'lingyi:logs:list',
-  'lingyi:logs:read',
-] as const satisfies readonly InvokeChannelName[];
-
-const EVENT_CHANNELS = [
-  'lingyi:run:event',
-  'lingyi:capability:event',
-] as const satisfies readonly EventChannelName[];
+const INVOKE_CHANNELS = PRELOAD_INVOKE_CHANNELS;
+const EVENT_CHANNELS = PRELOAD_EVENT_CHANNELS;
 
 /** 契约新增通道但清单没跟上时，这里编译失败。 */
 type MissingInvoke = Exclude<InvokeChannelName, (typeof INVOKE_CHANNELS)[number]>;
@@ -97,4 +50,4 @@ const bridge = {
   channels: { invoke: INVOKE_CHANNELS, event: EVENT_CHANNELS },
 };
 
-contextBridge.exposeInMainWorld('lingyi', bridge);
+contextBridge.exposeInMainWorld('capyagent', bridge);

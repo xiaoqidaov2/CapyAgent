@@ -57,6 +57,17 @@ export type WindowFacts = {
     bounds: { x: number; y: number; width: number; height: number };
     primary: boolean;
   } | null;
+  /** Interactive desktop id (`session-<id>:<desktopName>`) when read-only query observed it. */
+  desktopId?: string | null;
+};
+
+/** Read-only process facts used for launcher/process-tree correlation (T10). */
+export type ProcessFacts = {
+  pid: number;
+  parentPid: number | null;
+  processName: string;
+  executablePath: string | null;
+  startedAt: string | null;
 };
 
 export interface WindowQueryBackend {
@@ -65,6 +76,8 @@ export interface WindowQueryBackend {
    * 宿主在就绪预算内起不来（含一次重启）时抛 `WindowQueryHostError`。
    */
   query(hwndHex: string): Promise<WindowFacts | null>;
+  /** Structured process list; optional for test backends that only answer window state. */
+  queryProcesses?(): Promise<readonly ProcessFacts[] | null>;
   close(): Promise<void>;
 }
 
@@ -183,6 +196,9 @@ public static class LYQuery
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint threadId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetUserObjectInformationW(IntPtr hObj, int nIndex, StringBuilder info, int length, out int needed);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
@@ -338,6 +354,20 @@ public static class LYQuery
             }
         }
 
+        string desktopId = "session-" + Process.GetCurrentProcess().SessionId;
+        try
+        {
+            IntPtr desk = GetThreadDesktop(GetCurrentThreadId());
+            if (desk != IntPtr.Zero)
+            {
+                var deskName = new StringBuilder(256);
+                int needed = 0;
+                if (GetUserObjectInformationW(desk, 2, deskName, 512, out needed) && deskName.Length > 0)
+                    desktopId = desktopId + ":" + deskName.ToString();
+            }
+        }
+        catch { }
+
         string procName = "null", started = "null", exePath = "null", exeVersion = "null";
         IntPtr proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         if (proc != IntPtr.Zero)
@@ -382,6 +412,7 @@ public static class LYQuery
           .Append(",\"hasCaption\":").Append((style & WS_CAPTION) == WS_CAPTION ? "true" : "false")
           .Append(",\"opacity\":").Append(opacity)
           .Append(",\"foregroundHwndHex\":").Append(Q(Hex(fg)))
+          .Append(",\"desktopId\":").Append(Q(desktopId))
           .Append(",\"prevHwndHex\":").Append(Q(Hex(prev)))
           .Append(",\"nextHwndHex\":").Append(Q(Hex(next)))
           .Append(",\"cursorX\":").Append(pt.X)
@@ -411,6 +442,24 @@ while ($true) {
     $req = $line | ConvertFrom-Json
     if ($req.op -eq 'query') {
       $out.WriteLine('{"id":' + [LYQuery]::Q($req.id) + ',"result":' + [LYQuery]::Describe($req.hwnd) + '}')
+    } elseif ($req.op -eq 'processes') {
+      $procs = @()
+      try {
+        $procs = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,Name,ExecutablePath,CreationDate -ErrorAction Stop | ForEach-Object {
+          [pscustomobject]@{
+            pid = [int]$_.ProcessId
+            parentPid = $(if ($null -ne $_.ParentProcessId) { [int]$_.ParentProcessId } else { $null })
+            processName = $(if ($null -ne $_.Name) { [string]$_.Name } else { '' })
+            executablePath = $(if ($null -ne $_.ExecutablePath) { [string]$_.ExecutablePath } else { $null })
+            startedAt = $(if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ') } else { $null })
+          }
+        })
+      } catch { $procs = @() }
+      if ($procs.Count -eq 0) {
+        $out.WriteLine('{"id":' + [LYQuery]::Q($req.id) + ',"result":[]}')
+      } else {
+        $out.WriteLine('{"id":' + [LYQuery]::Q($req.id) + ',"result":' + (ConvertTo-Json -InputObject @($procs) -Depth 4 -Compress) + '}')
+      }
     } elseif ($req.op -eq 'ping') {
       $out.WriteLine('{"id":' + [LYQuery]::Q($req.id) + ',"result":"pong"}')
     } else {
@@ -515,6 +564,7 @@ function toFacts(raw: Record<string, unknown>): WindowFacts | null {
     }
   }
 
+  const desktopId = str(raw.desktopId);
   return {
     exists: true,
     pid,
@@ -539,6 +589,27 @@ function toFacts(raw: Record<string, unknown>): WindowFacts | null {
     exeVersion: str(raw.exeVersion),
     integrity,
     monitor,
+    ...(desktopId === null ? {} : { desktopId }),
+  };
+}
+
+export function parseProcessFacts(raw: unknown): ProcessFacts | null {
+  if (raw === null || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const pid = record.pid;
+  const processName = record.processName;
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return null;
+  if (typeof processName !== 'string' || processName === '') return null;
+  const parentPid =
+    typeof record.parentPid === 'number' && Number.isInteger(record.parentPid)
+      ? record.parentPid
+      : null;
+  return {
+    pid,
+    parentPid,
+    processName,
+    executablePath: typeof record.executablePath === 'string' ? record.executablePath : null,
+    startedAt: typeof record.startedAt === 'string' ? record.startedAt : null,
   };
 }
 
@@ -620,6 +691,51 @@ export class Win32Query implements WindowQueryBackend {
         }
         this.options.onDiagnostic?.(
           `win32-query: 首个请求超时（${timeoutMs} ms），重启宿主后重试一次`,
+        );
+      }
+    }
+    return null;
+  }
+
+  /** Structured read-only process list for launcher/process-tree correlation. */
+  async queryProcesses(): Promise<readonly ProcessFacts[] | null> {
+    if (this.disposed) return null;
+    if (process.platform !== 'win32') return null;
+
+    const timeoutMs = this.options.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        await this.ensureHost();
+      } catch (error) {
+        if (this.disposed) return null;
+        throw error;
+      }
+
+      const id = `p${++this.seq}`;
+      try {
+        const response = await this.request({ id, op: 'processes' }, timeoutMs);
+        if (response.error !== undefined) return null;
+        const result = response.result;
+        const list = Array.isArray(result) ? result : result === null ? [] : [result];
+        const facts: ProcessFacts[] = [];
+        for (const entry of list) {
+          const parsed = parseProcessFacts(entry);
+          if (parsed !== null) facts.push(parsed);
+        }
+        return facts;
+      } catch (error) {
+        if (this.disposed) return null;
+        if (!(error instanceof HostRequestTimeoutError)) return null;
+        if (attempt === 2) {
+          throw new WindowQueryHostError(
+            `win32-query: process query host did not answer within ${timeoutMs} ms ` +
+              `after ${attempt} attempts (host restarted once)`,
+            attempt,
+            timeoutMs,
+          );
+        }
+        this.options.onDiagnostic?.(
+          `win32-query: 首个进程查询超时（${timeoutMs} ms），重启宿主后重试一次`,
         );
       }
     }

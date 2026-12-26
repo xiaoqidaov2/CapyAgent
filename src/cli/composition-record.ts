@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureBoundWindow } from '../app/bootstrap.js';
 import { buildEnvFingerprint } from '../app/probe.js';
 import type { DisplayHandleResolution, IntegrityLevel } from '../contracts/device.js';
-import { ERROR, LingyiError } from '../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
 import type { EventSink } from '../core/loop/ports.js';
 import { FileFrameStore } from '../core/trace/frame-store.js';
 import { FileTraceSink } from '../core/trace/trace-sink.js';
@@ -16,7 +16,7 @@ import { Win32Query } from '../device/windows/win32-query.js';
 import { createCliPorts, gameProfileRefOf, readGameProfile } from './composition.js';
 
 /**
- * `lingyi record` 的组合根（LY-03）。CLI 里唯一允许接真实设备端口的地方之一。
+ * `capyagent record` 的组合根（LY-03）。CLI 里唯一允许接真实设备端口的地方之一。
  *
  * 流程：读档案 → 绑定/启动窗口 → 被动钩子 → 人工操作 → Ctrl+Alt+F12 → Trace。
  * 本文件只做装配、参数校验与输出；录制语义全在 `device/windows/input-recorder.ts`。
@@ -29,21 +29,21 @@ export type RecordIO = {
 
 export type RecordCommandArgs = {
   readonly flags: ReadonlyMap<string, string>;
-  /** `--root` / `$LINGYI_DATA_ROOT` / cwd 解析出的数据根，`--data-root` 可覆盖。 */
+  /** `--root` / `$CAPYAGENT_DATA_ROOT` / cwd 解析出的数据根，`--data-root` 可覆盖。 */
   readonly root: string;
   readonly io: RecordIO;
   /** 覆盖钩子脚本路径；缺省 `<cwd>/resources/input-hook/hook.ps1`。 */
   readonly hookScript?: string;
 };
 
-const USAGE = `用法: lingyi record --executable <path> --game-profile <file> [options]
+const USAGE = `用法: capyagent record --executable <path> --game-profile <file> [options]
 
 必填:
   --executable <path>      目标程序（窗口没开时用它启动）
   --game-profile <file>    游戏档案 JSON
 
 选项:
-  --data-root <dir>        数据根，默认 --root / $LINGYI_DATA_ROOT / 当前目录
+  --data-root <dir>        数据根，默认 --root / $CAPYAGENT_DATA_ROOT / 当前目录
   --out <dir>              输出目录，默认 <data-root>/recordings/<traceId>
   --goal <text>            Trace 的目标描述，默认 "manual recording"
   --task-goal-type <text>  goal.taskGoalType，默认 reference
@@ -90,7 +90,7 @@ export async function commandRecord(args: RecordCommandArgs): Promise<number> {
   const hostIntegrity = (rawIntegrity ?? 'medium') as IntegrityLevel;
 
   if (process.platform !== 'win32') {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.ENVIRONMENT_UNSUPPORTED,
       `passive recording needs Windows low-level hooks; this host is ${process.platform}`,
       { detail: 'input_hook_unavailable' },
@@ -106,7 +106,7 @@ export async function commandRecord(args: RecordCommandArgs): Promise<number> {
   const hookScript =
     args.hookScript ??
     readFlag(flags, 'hook') ??
-    process.env.LINGYI_INPUT_HOOK ??
+    process.env.CAPYAGENT_INPUT_HOOK ??
     fileURLToPath(new URL('../../../resources/input-hook/hook.ps1', import.meta.url));
   const displayHandleResolution: DisplayHandleResolution = 'matched';
 
@@ -160,7 +160,7 @@ export async function commandRecord(args: RecordCommandArgs): Promise<number> {
     const facts = await query.query(binding.hwndHex);
     const gameIntegrity = facts?.integrity ?? null;
     if (gameIntegrity === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.ENVIRONMENT_UNSUPPORTED,
         'cannot read the game process integrity level; the trace environment would be incomplete',
         { detail: 'integrity_unreadable' },
@@ -247,11 +247,11 @@ export async function commandRecord(args: RecordCommandArgs): Promise<number> {
     io.out('');
     io.out('next');
     io.out(
-      `  compile  lingyi compile --trace "${result.tracePath}" --out recorded --progress-fields screen`,
+      `  compile  capyagent compile --trace "${result.tracePath}" --out recorded --progress-fields screen`,
     );
     if (result.goalAssertion !== undefined) {
       io.out(
-        `  replay   lingyi run --mode replay --trace-in "${result.tracePath}" --executable <path> ` +
+        `  replay   capyagent run --mode replay --trace-in "${result.tracePath}" --executable <path> ` +
           `--game-profile <file> --data-root "${dataRoot}" --goal "${goalText}" ` +
           `--goal-assertion '${JSON.stringify(result.goalAssertion)}' --host-integrity ${hostIntegrity}`,
       );

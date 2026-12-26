@@ -1,4 +1,6 @@
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import type { EffectRule, PolicyMode } from '../../contracts/effect.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
+import { scopeSchema } from '../../contracts/execution.js';
 import type {
   AuthReceipt,
   CandidateView,
@@ -6,18 +8,25 @@ import type {
   GoalAcceptance,
   InvokeRequestOf,
   InvokeResponseOf,
+  PolicyView,
   SequencedRunEvent,
   SessionSummary,
   SessionView,
   StopReceipt,
 } from '../../contracts/ipc.js';
+import {
+  type MemoryFact,
+  type MemoryTombstone,
+  memoryPrivacyViolation,
+  memoryScopeMatches,
+} from '../../contracts/memory.js';
 import type { RunReport } from '../../contracts/run.js';
+import { PlanModeController } from '../../core/loop/plan-mode.js';
 import {
   DEMO_NOW,
   demoActivity,
   demoAssetSummary,
   demoAssetView,
-  demoBudgetPolicy,
   demoBudgetSnapshot,
   demoCandidateView,
   demoCapability,
@@ -50,35 +59,146 @@ export class DemoGuiService implements GuiService {
   private readonly delivered = new Set<string>();
   private readonly sink: EventSink;
   private candidate: CandidateView = demoCandidateView;
-  private demoSchedules: InvokeResponseOf<'lingyi:schedule:list'> = [...demoSchedules];
+  private demoSchedules: InvokeResponseOf<'capyagent:schedule:list'> = [...demoSchedules];
   private demoScheduleSequence = demoSchedules.length;
   private authStatus: 'pending' | 'approved' | 'denied' | 'invalid' = 'pending';
   private authRecordedAt: string | undefined;
+  private policyMode: PolicyMode = 'ask';
+  private policyRules: EffectRule[] = [];
+  private readonly memoryFacts = new Map<string, MemoryFact>();
+  private readonly memoryTombstones = new Map<string, MemoryTombstone>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private cursor = 0;
   private stoppedAt: string | undefined;
+  private readonly planController: PlanModeController;
 
   constructor(sink: EventSink) {
     this.sink = sink;
+    const demoScope = scopeSchema.parse({
+      workspaceRoots: [],
+      appIds: [],
+      accountAliases: [],
+      effects: ['readFile', 'writeFile', 'tap', 'spawnAgent', 'invokePlugin'],
+      networkOrigins: [],
+      rev: 1,
+    });
+    this.planController = new PlanModeController({
+      context: { sessionId: 'ses-01', target: null, scope: demoScope, configRev: 1 },
+      clock: { now: () => Date.parse(DEMO_NOW) },
+      events: { emit: () => undefined },
+      idFactory: () => 'plan-demo',
+      confirmationIdFactory: () => 'plan-confirm-demo',
+    });
+    this.planController.createDraft({
+      goal: '只读调查后确认演示步骤',
+      assumptions: ['演示环境没有真实窗口'],
+      steps: [
+        {
+          id: 'inspect',
+          dependsOn: [],
+          effects: [{ kind: 'readFile', resource: 'demo', sideEffect: 'readOnly' }],
+          verify: '读取演示数据',
+          rollback: '无需回退',
+        },
+      ],
+    });
   }
 
   listSessions(): SessionSummary[] {
     return [...this.sessions];
   }
 
-  openSession(_payload: InvokeRequestOf<'lingyi:session:open'>): SessionView {
+  openSession(_payload: InvokeRequestOf<'capyagent:session:open'>): SessionView {
     return demoSessionsView();
   }
 
-  submitGoal(payload: InvokeRequestOf<'lingyi:goal:submit'>): GoalAcceptance {
-    if (payload.mode === 'explore' && payload.budget === undefined) {
+  /**
+   * 演示会话的恢复视图：只按示例数据回答 ready/terminal/missing，不伪造
+   * checkpoint 或待确认副作用；真实恢复状态只来自 `restoreSession`。
+   */
+  resumeSession(
+    payload: InvokeRequestOf<'capyagent:session:resume'>,
+  ): InvokeResponseOf<'capyagent:session:resume'> {
+    const view = demoSessionsView();
+    const session = demoSessions.find((entry) => entry.sessionId === payload.sessionId);
+    if (session === undefined) {
       return {
-        sessionId: payload.sessionId ?? 'ses-01',
-        messageId: 'msg-rejected',
-        accepted: false,
-        code: ERROR.CONTRACT_PARAM_INVALID,
+        schemaVersion: 1,
+        sessionId: payload.sessionId,
+        runId: payload.runId,
+        status: 'missing',
+        available: false,
+        readOnly: true,
+        blockedReason: 'session_missing',
+        tailRepaired: false,
+        pendingSideEffects: [],
+        pendingActions: [],
+        recoveredNotSent: [],
+        items: [],
+        requiresProbe: true,
+        discarded: { leases: true, handles: true, approvals: true },
+        checkpointPreserved: false,
       };
     }
+    const run = view.runs.find((entry) => entry.runId === payload.runId);
+    if (run === undefined) {
+      return {
+        schemaVersion: 1,
+        sessionId: payload.sessionId,
+        runId: payload.runId,
+        source: 'gui',
+        mode: session.mode,
+        status: 'missing',
+        available: false,
+        readOnly: true,
+        blockedReason: 'run_missing',
+        tailRepaired: false,
+        pendingSideEffects: [],
+        pendingActions: [],
+        recoveredNotSent: [],
+        items: [],
+        requiresProbe: true,
+        discarded: { leases: true, handles: true, approvals: true },
+        checkpointPreserved: false,
+        sessionUpdatedAt: session.updatedAt,
+      };
+    }
+    const base = {
+      schemaVersion: 1 as const,
+      sessionId: payload.sessionId,
+      runId: payload.runId,
+      source: 'gui' as const,
+      mode: run.mode,
+      tailRepaired: false,
+      pendingSideEffects: [],
+      pendingActions: [],
+      recoveredNotSent: [],
+      items: [...view.items],
+      requiresProbe: true,
+      discarded: { leases: true, handles: true, approvals: true } as const,
+      checkpointPreserved: false,
+      sessionUpdatedAt: session.updatedAt,
+    };
+    if (run.terminal !== undefined) {
+      return {
+        ...base,
+        status: 'terminal',
+        available: false,
+        readOnly: true,
+        terminal: run.terminal,
+      };
+    }
+    return {
+      ...base,
+      status: 'ready',
+      available: true,
+      readOnly: false,
+      resumedFrom: 0,
+      traceSeq: 0,
+    };
+  }
+
+  submitGoal(payload: InvokeRequestOf<'capyagent:goal:submit'>): GoalAcceptance {
     return {
       sessionId: payload.sessionId ?? 'ses-01',
       messageId: 'msg-01',
@@ -89,21 +209,21 @@ export class DemoGuiService implements GuiService {
 
   /** 演示模式没有文件夹对话框；工作区校验只按形状回答，不冒充真实磁盘检查。 */
   checkWorkspace(
-    payload: InvokeRequestOf<'lingyi:workspace:check'>,
-  ): InvokeResponseOf<'lingyi:workspace:check'> {
+    payload: InvokeRequestOf<'capyagent:workspace:check'>,
+  ): InvokeResponseOf<'capyagent:workspace:check'> {
     const absolute = payload.path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(payload.path);
     return absolute ? { ok: true, path: payload.path } : { ok: false, reason: 'not_absolute' };
   }
 
   chooseWorkspace(
-    _payload: InvokeRequestOf<'lingyi:workspace:choose'>,
-  ): InvokeResponseOf<'lingyi:workspace:choose'> {
+    _payload: InvokeRequestOf<'capyagent:workspace:choose'>,
+  ): InvokeResponseOf<'capyagent:workspace:choose'> {
     return { path: 'C:/Games/SlayTheSpire2' };
   }
 
   choosePath(
-    payload: InvokeRequestOf<'lingyi:path:choose'>,
-  ): InvokeResponseOf<'lingyi:path:choose'> {
+    payload: InvokeRequestOf<'capyagent:path:choose'>,
+  ): InvokeResponseOf<'capyagent:path:choose'> {
     return {
       path:
         payload.kind === 'file'
@@ -116,27 +236,27 @@ export class DemoGuiService implements GuiService {
    * 演示数据里没有真实钩子：开始录制显式失败，绝不返回一段假 trace。
    * 状态如实回答「没有录制」，界面照常轮询不会炸。
    */
-  startRecording(_payload: InvokeRequestOf<'lingyi:record:start'>): never {
-    throw new LingyiError(
+  startRecording(_payload: InvokeRequestOf<'capyagent:record:start'>): never {
+    throw new CapyAgentError(
       ERROR.ENVIRONMENT_UNSUPPORTED,
       '演示模式不采集真实输入：录制需要真实 Windows 服务',
       { detail: 'input_hook_unavailable' },
     );
   }
 
-  stopRecording(_payload: InvokeRequestOf<'lingyi:record:stop'>): never {
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '演示模式没有可停止的录制');
+  stopRecording(_payload: InvokeRequestOf<'capyagent:record:stop'>): never {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '演示模式没有可停止的录制');
   }
 
   recordingStatus(
-    _payload: InvokeRequestOf<'lingyi:record:status'>,
-  ): InvokeResponseOf<'lingyi:record:status'> {
+    _payload: InvokeRequestOf<'capyagent:record:status'>,
+  ): InvokeResponseOf<'capyagent:record:status'> {
     return { active: false };
   }
 
   subscribeRun(
-    payload: InvokeRequestOf<'lingyi:run:subscribe'>,
-  ): InvokeResponseOf<'lingyi:run:subscribe'> {
+    payload: InvokeRequestOf<'capyagent:run:subscribe'>,
+  ): InvokeResponseOf<'capyagent:run:subscribe'> {
     const lastSeq = this.events.at(-1)?.seq ?? 0;
     this.cursor = Math.max(this.cursor, payload.fromSeq);
     this.schedule();
@@ -144,8 +264,8 @@ export class DemoGuiService implements GuiService {
   }
 
   runSnapshot(
-    _payload: InvokeRequestOf<'lingyi:run:snapshot'>,
-  ): InvokeResponseOf<'lingyi:run:snapshot'> {
+    _payload: InvokeRequestOf<'capyagent:run:snapshot'>,
+  ): InvokeResponseOf<'capyagent:run:snapshot'> {
     return {
       report: this.buildReport(),
       lastSeq: this.events.at(-1)?.seq ?? 0,
@@ -156,8 +276,8 @@ export class DemoGuiService implements GuiService {
 
   /** 演示数据：只展示一条示例工具证据，明确不是真实 Trace。 */
   runEvidence(
-    payload: InvokeRequestOf<'lingyi:run:evidence'>,
-  ): InvokeResponseOf<'lingyi:run:evidence'> {
+    payload: InvokeRequestOf<'capyagent:run:evidence'>,
+  ): InvokeResponseOf<'capyagent:run:evidence'> {
     return {
       runId: payload.runId,
       steps: [
@@ -177,8 +297,8 @@ export class DemoGuiService implements GuiService {
   }
 
   correctRun(
-    payload: InvokeRequestOf<'lingyi:run:correct'>,
-  ): InvokeResponseOf<'lingyi:run:correct'> {
+    payload: InvokeRequestOf<'capyagent:run:correct'>,
+  ): InvokeResponseOf<'capyagent:run:correct'> {
     return {
       accepted: true,
       boundary: this.stoppedAt === undefined ? 'before_input' : 'after_input',
@@ -187,35 +307,43 @@ export class DemoGuiService implements GuiService {
     };
   }
 
-  stopRun(_payload: InvokeRequestOf<'lingyi:run:stop'>): StopReceipt {
+  stopRun(_payload: InvokeRequestOf<'capyagent:run:stop'>): StopReceipt {
     this.stoppedAt = new Date().toISOString();
     this.clearTimer();
     return { stopRequestedAt: this.stoppedAt, boundary: 'before_input' };
   }
 
   interruptStep(
-    _payload: InvokeRequestOf<'lingyi:run:interruptStep'>,
-  ): InvokeResponseOf<'lingyi:run:interruptStep'> {
+    _payload: InvokeRequestOf<'capyagent:run:interruptStep'>,
+  ): InvokeResponseOf<'capyagent:run:interruptStep'> {
     return 'cancelled_before_input';
   }
 
-  pauseRun(_payload: InvokeRequestOf<'lingyi:run:pause'>): null {
+  cancelWorker(
+    _payload: InvokeRequestOf<'capyagent:run:cancelWorker'>,
+  ): InvokeResponseOf<'capyagent:run:cancelWorker'> {
+    return { accepted: false };
+  }
+
+  pauseRun(_payload: InvokeRequestOf<'capyagent:run:pause'>): null {
     return null;
   }
 
-  resumeRun(_payload: InvokeRequestOf<'lingyi:run:resume'>): InvokeResponseOf<'lingyi:run:resume'> {
+  resumeRun(
+    _payload: InvokeRequestOf<'capyagent:run:resume'>,
+  ): InvokeResponseOf<'capyagent:run:resume'> {
     return { resumed: true, pendingSideEffects: [], kind: 'continued' };
   }
 
-  getCandidate(_payload: InvokeRequestOf<'lingyi:candidate:get'>): CandidateView {
+  getCandidate(_payload: InvokeRequestOf<'capyagent:candidate:get'>): CandidateView {
     return this.candidate;
   }
 
-  editCandidate(payload: InvokeRequestOf<'lingyi:candidate:edit'>): { candidateId: string } {
+  editCandidate(payload: InvokeRequestOf<'capyagent:candidate:edit'>): { candidateId: string } {
     // 编辑生成新候选（TRD §7.5.2）：只允许 Workflow 候选；Skill 候选走进化或导入。
     const source = this.candidate.candidate;
     if (source.candidateType !== 'workflow') {
-      throw new LingyiError(ERROR.CANDIDATE_INVALID, 'Skill 候选不能在卡片内直接编辑');
+      throw new CapyAgentError(ERROR.CANDIDATE_INVALID, 'Skill 候选不能在卡片内直接编辑');
     }
     const nextId = `${payload.candidateId}-edit`;
     this.candidate = {
@@ -226,17 +354,17 @@ export class DemoGuiService implements GuiService {
   }
 
   publishCandidate(
-    payload: InvokeRequestOf<'lingyi:candidate:publish'>,
-  ): InvokeResponseOf<'lingyi:candidate:publish'> {
+    payload: InvokeRequestOf<'capyagent:candidate:publish'>,
+  ): InvokeResponseOf<'capyagent:candidate:publish'> {
     const blocker = this.candidate.publishBlockers[0];
     if (blocker !== undefined) {
-      throw new LingyiError(ERROR.CANDIDATE_INVALID, '存在发布阻塞项，不能发布', {
+      throw new CapyAgentError(ERROR.CANDIDATE_INVALID, '存在发布阻塞项，不能发布', {
         detail: blocker.detail ?? blocker.code,
       });
     }
     const source = this.candidate.candidate;
     if (source.candidateType !== 'workflow') {
-      throw new LingyiError(ERROR.CANDIDATE_INVALID, 'Skill 候选不能在卡片内发布');
+      throw new CapyAgentError(ERROR.CANDIDATE_INVALID, 'Skill 候选不能在卡片内发布');
     }
     this.candidate = {
       ...this.candidate,
@@ -250,14 +378,14 @@ export class DemoGuiService implements GuiService {
   }
 
   validateCandidate(
-    payload: InvokeRequestOf<'lingyi:candidate:validate'>,
-  ): InvokeResponseOf<'lingyi:candidate:validate'> {
+    payload: InvokeRequestOf<'capyagent:candidate:validate'>,
+  ): InvokeResponseOf<'capyagent:candidate:validate'> {
     if (this.candidate.candidate.candidateId !== payload.candidateId) {
-      throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, '候选记录不存在');
+      throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, '候选记录不存在');
     }
     const source = this.candidate.candidate;
     if (source.candidateType !== 'workflow' || source.validation === undefined) {
-      throw new LingyiError(ERROR.CANDIDATE_INVALID, '演示候选没有可复跑的验证记录', {
+      throw new CapyAgentError(ERROR.CANDIDATE_INVALID, '演示候选没有可复跑的验证记录', {
         detail: 'validation_no_workflow',
       });
     }
@@ -265,13 +393,13 @@ export class DemoGuiService implements GuiService {
   }
 
   cancelCandidateValidation(
-    _payload: InvokeRequestOf<'lingyi:candidate:validate:cancel'>,
-  ): InvokeResponseOf<'lingyi:candidate:validate:cancel'> {
+    _payload: InvokeRequestOf<'capyagent:candidate:validate:cancel'>,
+  ): InvokeResponseOf<'capyagent:candidate:validate:cancel'> {
     // 演示服务没有真实复跑，取消是幂等空操作。
     return null;
   }
 
-  rejectCandidate(_payload: InvokeRequestOf<'lingyi:candidate:reject'>): null {
+  rejectCandidate(_payload: InvokeRequestOf<'capyagent:candidate:reject'>): null {
     const source = this.candidate.candidate;
     if (source.candidateType === 'workflow') {
       this.candidate = { ...this.candidate, candidate: { ...source, status: 'rejected' } };
@@ -279,20 +407,63 @@ export class DemoGuiService implements GuiService {
     return null;
   }
 
-  respondAuthorization(payload: InvokeRequestOf<'lingyi:auth:respond'>): AuthReceipt {
+  respondAuthorization(payload: InvokeRequestOf<'capyagent:auth:respond'>): AuthReceipt {
     const recordedAt = new Date().toISOString();
-    this.authStatus = payload.decision === 'approve_once' ? 'approved' : 'denied';
+    this.authStatus =
+      payload.decision === 'approve_once' || payload.decision === 'create_rule'
+        ? 'approved'
+        : 'denied';
     this.authRecordedAt = recordedAt;
     return { authId: payload.authId, decision: payload.decision, recordedAt };
   }
 
-  getCapability(_payload: InvokeRequestOf<'lingyi:capability:get'>): CapabilitySnapshot {
+  getPolicy(_payload: InvokeRequestOf<'capyagent:policy:get'>): PolicyView {
+    return {
+      mode: this.policyMode,
+      rules: this.policyRules.map((rule) => ({ ...rule, argv: [...rule.argv] })),
+    };
+  }
+
+  setPolicyMode(payload: InvokeRequestOf<'capyagent:policy:setMode'>): PolicyView {
+    this.policyMode = payload.mode;
+    return this.getPolicy({});
+  }
+
+  togglePolicyRule(payload: InvokeRequestOf<'capyagent:policy:toggleRule'>): PolicyView {
+    const index = this.policyRules.findIndex((rule) => rule.ruleId === payload.ruleId);
+    if (index === -1) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '演示规则不存在', {
+        detail: 'rule_not_found',
+      });
+    }
+    this.policyRules = this.policyRules.map((rule, index_) =>
+      index_ === index ? { ...rule, disabled: payload.disabled } : rule,
+    );
+    return this.getPolicy({});
+  }
+
+  deletePolicyRule(payload: InvokeRequestOf<'capyagent:policy:deleteRule'>): PolicyView {
+    if (!this.policyRules.some((rule) => rule.ruleId === payload.ruleId)) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '演示规则不存在', {
+        detail: 'rule_not_found',
+      });
+    }
+    this.policyRules = this.policyRules.filter((rule) => rule.ruleId !== payload.ruleId);
+    return this.getPolicy({});
+  }
+
+  revokeAllPolicyRules(_payload: InvokeRequestOf<'capyagent:policy:revokeAll'>): PolicyView {
+    this.policyRules = [];
+    return this.getPolicy({});
+  }
+
+  getCapability(_payload: InvokeRequestOf<'capyagent:capability:get'>): CapabilitySnapshot {
     return demoCapability;
   }
 
   listWindows(
-    _payload: InvokeRequestOf<'lingyi:capability:listWindows'>,
-  ): InvokeResponseOf<'lingyi:capability:listWindows'> {
+    _payload: InvokeRequestOf<'capyagent:capability:listWindows'>,
+  ): InvokeResponseOf<'capyagent:capability:listWindows'> {
     return [
       {
         hwndHex: '0x1a2b3c',
@@ -307,27 +478,29 @@ export class DemoGuiService implements GuiService {
     ];
   }
 
-  bindWindow(_payload: InvokeRequestOf<'lingyi:capability:bind'>): { jobId: string } {
+  bindWindow(_payload: InvokeRequestOf<'capyagent:capability:bind'>): { jobId: string } {
     return { jobId: 'job-bind-01' };
   }
 
-  reprobe(_payload: InvokeRequestOf<'lingyi:capability:reprobe'>): { jobId: string } {
+  reprobe(_payload: InvokeRequestOf<'capyagent:capability:reprobe'>): { jobId: string } {
     return { jobId: 'job-reprobe-01' };
   }
 
-  getBudget(_payload: InvokeRequestOf<'lingyi:budget:get'>): InvokeResponseOf<'lingyi:budget:get'> {
-    return { policy: demoBudgetPolicy, snapshot: demoBudgetSnapshot };
+  getBudget(
+    _payload: InvokeRequestOf<'capyagent:budget:get'>,
+  ): InvokeResponseOf<'capyagent:budget:get'> {
+    return { snapshot: demoBudgetSnapshot };
   }
 
   listSchedules(
-    _payload: InvokeRequestOf<'lingyi:schedule:list'>,
-  ): InvokeResponseOf<'lingyi:schedule:list'> {
+    _payload: InvokeRequestOf<'capyagent:schedule:list'>,
+  ): InvokeResponseOf<'capyagent:schedule:list'> {
     return [...this.demoSchedules];
   }
 
   createSchedule(
-    payload: InvokeRequestOf<'lingyi:schedule:create'>,
-  ): InvokeResponseOf<'lingyi:schedule:create'> {
+    payload: InvokeRequestOf<'capyagent:schedule:create'>,
+  ): InvokeResponseOf<'capyagent:schedule:create'> {
     const scheduleId = `sch-demo-${++this.demoScheduleSequence}`;
     const summary = {
       scheduleId,
@@ -340,19 +513,19 @@ export class DemoGuiService implements GuiService {
   }
 
   cancelSchedule(
-    payload: InvokeRequestOf<'lingyi:schedule:cancel'>,
-  ): InvokeResponseOf<'lingyi:schedule:cancel'> {
+    payload: InvokeRequestOf<'capyagent:schedule:cancel'>,
+  ): InvokeResponseOf<'capyagent:schedule:cancel'> {
     const next = this.demoSchedules.filter((entry) => entry.scheduleId !== payload.scheduleId);
     if (next.length === this.demoSchedules.length) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '示例调度任务不存在');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '示例调度任务不存在');
     }
     this.demoSchedules = next;
     return null;
   }
 
   todayActivity(
-    _payload: InvokeRequestOf<'lingyi:activity:today'>,
-  ): InvokeResponseOf<'lingyi:activity:today'> {
+    _payload: InvokeRequestOf<'capyagent:activity:today'>,
+  ): InvokeResponseOf<'capyagent:activity:today'> {
     return demoActivity;
   }
 
@@ -360,7 +533,7 @@ export class DemoGuiService implements GuiService {
    * 演示只给出可评审的预填值，声明 `exists: false`；不会创建或读取任何真实
    * `gui-runtime.json`，保存也明确拒绝，避免把演示当成已经完成首启配置。
    */
-  getRuntimeConfig(): InvokeResponseOf<'lingyi:runtime-config:get'> {
+  getRuntimeConfig(): InvokeResponseOf<'capyagent:runtime-config:get'> {
     return {
       path: 'demo/gui-runtime.json',
       exists: false,
@@ -370,22 +543,99 @@ export class DemoGuiService implements GuiService {
         envDetected: false,
         envNames: [],
         secretsDetected: false,
-        keyFile: 'C:/LingYi/model-key.txt',
+        keyFile: 'C:/CapyAgent/model-key.txt',
       },
     };
   }
 
   async saveRuntimeConfig(
-    _payload: InvokeRequestOf<'lingyi:runtime-config:save'>,
-  ): Promise<InvokeResponseOf<'lingyi:runtime-config:save'>> {
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '演示模式不会写入 gui-runtime.json');
+    _payload: InvokeRequestOf<'capyagent:runtime-config:save'>,
+  ): Promise<InvokeResponseOf<'capyagent:runtime-config:save'>> {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '演示模式不会写入 gui-runtime.json');
   }
 
   openRuntimeConfig(): never {
-    throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, '演示模式没有可打开的配置文件');
+    throw new CapyAgentError(ERROR.ENVIRONMENT_UNSUPPORTED, '演示模式没有可打开的配置文件');
   }
 
-  listAssets(payload: InvokeRequestOf<'lingyi:asset:list'>): InvokeResponseOf<'lingyi:asset:list'> {
+  stageModel(_payload: InvokeRequestOf<'capyagent:model:stage'>, _senderId?: string): never {
+    throw new CapyAgentError(
+      ERROR.ENVIRONMENT_UNSUPPORTED,
+      '演示模式不接收真实模型密钥：请使用真实服务配置端点',
+      { detail: 'demo_stage_unavailable' },
+    );
+  }
+
+  discoverModels(
+    payload: InvokeRequestOf<'capyagent:model:discover'>,
+  ): InvokeResponseOf<'capyagent:model:discover'> {
+    return {
+      revision: payload.revision,
+      status: 'ok',
+      models: [
+        {
+          id: 'demo-model',
+          name: 'Demo Model',
+          contextWindow: { value: 128_000, source: 'configured' },
+          maxOutputTokens: { value: 8_192, source: 'configured' },
+          imageInput: { value: true, source: 'configured' },
+          tools: { value: true, source: 'configured' },
+          pricing: {
+            value: {
+              inputPerMTok: 0,
+              outputPerMTok: 0,
+              cacheReadPerMTok: null,
+              cacheWritePerMTok: null,
+              currency: 'USD',
+            },
+            source: 'configured',
+          },
+          cache: { value: null, source: 'unknown' },
+          status: 'candidate',
+        },
+      ],
+      recommendedId: 'demo-model',
+      requestId: 'demo-discovery',
+      path: '/demo/models',
+      reasons: ['demo_only'],
+      catalogReadable: true,
+      usable: true,
+    };
+  }
+
+  saveModelConfig(
+    payload: InvokeRequestOf<'capyagent:model:save'>,
+  ): InvokeResponseOf<'capyagent:model:save'> {
+    const selection = payload.selection ?? (payload.modelId.trim() === 'auto' ? 'auto' : 'pinned');
+    return {
+      savedAt: DEMO_NOW,
+      revision: payload.revision,
+      settings: {
+        modelId: payload.modelId,
+        selection,
+        ...(payload.baseUrl === undefined ? {} : { baseUrl: payload.baseUrl }),
+        ...(payload.contextWindowTokens === undefined || payload.contextWindowTokens === null
+          ? {}
+          : { contextWindowTokens: payload.contextWindowTokens }),
+        ...(payload.maxOutputTokens === undefined || payload.maxOutputTokens === null
+          ? {}
+          : { maxOutputTokens: payload.maxOutputTokens }),
+      },
+      credential: {
+        envDetected: false,
+        envNames: [],
+        secretsDetected: false,
+      },
+    };
+  }
+
+  releaseModelSender(_senderId: string): void {
+    // Demo mode never stages model credentials.
+  }
+
+  listAssets(
+    payload: InvokeRequestOf<'capyagent:asset:list'>,
+  ): InvokeResponseOf<'capyagent:asset:list'> {
     const assets = [demoAssetSummary, demoWorkflowSummary];
     const query = payload.query?.toLowerCase();
     return assets
@@ -394,12 +644,14 @@ export class DemoGuiService implements GuiService {
       .map((asset) => ({ ...asset, versions: asset.versions.map((entry) => ({ ...entry })) }));
   }
 
-  getAsset(payload: InvokeRequestOf<'lingyi:asset:get'>): InvokeResponseOf<'lingyi:asset:get'> {
+  getAsset(
+    payload: InvokeRequestOf<'capyagent:asset:get'>,
+  ): InvokeResponseOf<'capyagent:asset:get'> {
     const views = [demoAssetView, demoWorkflowView];
     const view = views.find((entry) => entry.assetId === payload.assetId);
     const version = payload.version ?? view?.version;
     if (view === undefined || version !== view.version) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_VERSION_NOT_FOUND,
         `演示资产不存在：${payload.assetId}@${version ?? 'current'}`,
       );
@@ -408,45 +660,46 @@ export class DemoGuiService implements GuiService {
   }
 
   assetVersions(
-    payload: InvokeRequestOf<'lingyi:asset:versions'>,
-  ): InvokeResponseOf<'lingyi:asset:versions'> {
+    payload: InvokeRequestOf<'capyagent:asset:versions'>,
+  ): InvokeResponseOf<'capyagent:asset:versions'> {
     const asset = [demoAssetSummary, demoWorkflowSummary].find(
       (entry) => entry.assetId === payload.assetId,
     );
     if (asset === undefined) {
-      throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, `演示资产不存在：${payload.assetId}`);
+      throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, `演示资产不存在：${payload.assetId}`);
     }
     return asset.versions.map((entry) => ({ ...entry }));
   }
 
   getSettings(
-    _payload: InvokeRequestOf<'lingyi:settings:get'>,
-  ): InvokeResponseOf<'lingyi:settings:get'> {
-    return {
-      ...demoSettings,
-      defaultBudget: { ...demoSettings.defaultBudget },
-    };
+    _payload: InvokeRequestOf<'capyagent:settings:get'>,
+  ): InvokeResponseOf<'capyagent:settings:get'> {
+    return { ...demoSettings };
   }
 
   /** 演示模式不写设置，也不伪造审计；错误带 `unwired` 让路由层保留中文说明。 */
   async setSettings(
-    _payload: InvokeRequestOf<'lingyi:settings:set'>,
-  ): Promise<InvokeResponseOf<'lingyi:settings:set'>> {
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '演示模式不会写入设置', {
+    _payload: InvokeRequestOf<'capyagent:settings:set'>,
+  ): Promise<InvokeResponseOf<'capyagent:settings:set'>> {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '演示模式不会写入设置', {
       detail: 'unwired',
     });
   }
 
-  listLogs(payload: InvokeRequestOf<'lingyi:logs:list'>): InvokeResponseOf<'lingyi:logs:list'> {
+  listLogs(
+    payload: InvokeRequestOf<'capyagent:logs:list'>,
+  ): InvokeResponseOf<'capyagent:logs:list'> {
     return demoLogSources
       .map((source) => source.summary)
       .filter((summary) => payload.area === undefined || summary.area === payload.area);
   }
 
-  readLog(payload: InvokeRequestOf<'lingyi:logs:read'>): InvokeResponseOf<'lingyi:logs:read'> {
+  readLog(
+    payload: InvokeRequestOf<'capyagent:logs:read'>,
+  ): InvokeResponseOf<'capyagent:logs:read'> {
     const source = demoLogSources.find((entry) => entry.summary.fileId === payload.fileId);
     if (source === undefined) {
-      throw new LingyiError(ERROR.LOG_FILE_NOT_FOUND, `演示日志不存在：${payload.fileId}`);
+      throw new CapyAgentError(ERROR.LOG_FILE_NOT_FOUND, `演示日志不存在：${payload.fileId}`);
     }
     const maxLines = Math.min(payload.maxLines ?? 200, 1000);
     const start = Math.max(0, source.lines.length - maxLines);
@@ -460,6 +713,144 @@ export class DemoGuiService implements GuiService {
       bytes: source.summary.bytes,
       modifiedAt: source.summary.modifiedAt,
     };
+  }
+
+  listMemory(
+    payload: InvokeRequestOf<'capyagent:memory:list'>,
+  ): InvokeResponseOf<'capyagent:memory:list'> {
+    const facts = [...this.memoryFacts.values()].map((fact) => structuredClone(fact));
+    return payload.scope === undefined
+      ? facts
+      : facts.filter((fact) => memoryScopeMatches(fact.scope, payload.scope!));
+  }
+
+  saveMemory(
+    payload: InvokeRequestOf<'capyagent:memory:save'>,
+  ): InvokeResponseOf<'capyagent:memory:save'> {
+    const privacy = memoryPrivacyViolation(payload.fact.text);
+    if (privacy !== undefined) {
+      throw new CapyAgentError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        `演示记忆拒绝隐私内容：${privacy.reason}`,
+      );
+    }
+    if (this.memoryTombstones.has(payload.fact.id)) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `记忆 ${payload.fact.id} 已删除`);
+    }
+    const existing = this.memoryFacts.get(payload.fact.id);
+    if (existing === undefined ? payload.expectedRev !== 0 : existing.rev !== payload.expectedRev) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `记忆 ${payload.fact.id} 版本冲突`);
+    }
+    const confirmedAt =
+      payload.fact.confirmedAt ?? (payload.fact.status === 'suggested' ? null : DEMO_NOW);
+    const fact: MemoryFact = {
+      ...payload.fact,
+      confirmedAt,
+      expiresAt: payload.fact.expiresAt ?? null,
+    };
+    this.memoryFacts.set(fact.id, fact);
+    return structuredClone(fact);
+  }
+
+  forgetMemory(
+    payload: InvokeRequestOf<'capyagent:memory:forget'>,
+  ): InvokeResponseOf<'capyagent:memory:forget'> {
+    const existing = this.memoryFacts.get(payload.id);
+    const tombstone = this.memoryTombstones.get(payload.id);
+    if (tombstone !== undefined) {
+      if (tombstone.rev !== payload.expectedRev) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `记忆 ${payload.id} 删除版本冲突`);
+      }
+      return { ...tombstone };
+    }
+    if (existing === undefined || existing.rev !== payload.expectedRev) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `记忆 ${payload.id} 不存在或版本冲突`);
+    }
+    const removed: MemoryTombstone = {
+      id: payload.id,
+      rev: existing.rev,
+      deletedAt: DEMO_NOW,
+    };
+    this.memoryFacts.delete(payload.id);
+    this.memoryTombstones.set(payload.id, removed);
+    return { ...removed };
+  }
+
+  /** 演示模式没有真实插件宿主：列表为空，注册/启停/移除显式失败，不伪造成功。 */
+  registerPlugin(_payload: InvokeRequestOf<'capyagent:plugin:register'>): never {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '演示模式不支持注册插件', {
+      detail: 'unwired',
+    });
+  }
+
+  listPlugins(
+    _payload: InvokeRequestOf<'capyagent:plugin:list'>,
+  ): InvokeResponseOf<'capyagent:plugin:list'> {
+    return [];
+  }
+
+  enablePlugin(_payload: InvokeRequestOf<'capyagent:plugin:enable'>): never {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '演示模式不会启用插件', {
+      detail: 'unwired',
+    });
+  }
+
+  disablePlugin(_payload: InvokeRequestOf<'capyagent:plugin:disable'>): never {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '演示模式没有可停用的插件', {
+      detail: 'unwired',
+    });
+  }
+
+  removePlugin(_payload: InvokeRequestOf<'capyagent:plugin:remove'>): never {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '演示模式没有可移除的插件', {
+      detail: 'unwired',
+    });
+  }
+
+  pluginDisclosure(_payload: InvokeRequestOf<'capyagent:plugin:disclosure'>): never {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '演示模式没有插件清单', {
+      detail: 'unwired',
+    });
+  }
+
+  getPlan(payload: InvokeRequestOf<'capyagent:plan:get'>): InvokeResponseOf<'capyagent:plan:get'> {
+    const plan = this.planController.get(payload.planId);
+    if (plan === undefined) {
+      throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, `计划不存在：${payload.planId}`);
+    }
+    return {
+      plan,
+      events: this.planController.events().filter((event) => event.planId === payload.planId),
+    };
+  }
+
+  revisePlan(
+    payload: InvokeRequestOf<'capyagent:plan:revise'>,
+  ): Promise<InvokeResponseOf<'capyagent:plan:revise'>> {
+    return this.planController.revise(payload.planId, payload.rev, payload.hash, payload.patch);
+  }
+
+  async acceptPlan(
+    payload: InvokeRequestOf<'capyagent:plan:accept'>,
+  ): Promise<InvokeResponseOf<'capyagent:plan:accept'>> {
+    const current = this.planController.get(payload.planId);
+    if (current !== undefined && current.status === 'draft') {
+      const reviewed = await this.planController.transition(
+        payload.planId,
+        payload.rev,
+        payload.hash,
+        'review',
+      );
+      if (reviewed.status !== 'accepted') return reviewed;
+      return this.planController.transition(payload.planId, payload.rev, payload.hash, 'accept');
+    }
+    return this.planController.transition(payload.planId, payload.rev, payload.hash, 'accept');
+  }
+
+  rejectPlan(
+    payload: InvokeRequestOf<'capyagent:plan:reject'>,
+  ): Promise<InvokeResponseOf<'capyagent:plan:reject'>> {
+    return this.planController.transition(payload.planId, payload.rev, payload.hash, 'reject');
   }
 
   /** 授权卡与运行卡的状态由事件流驱动；测试与手工评审用只读快照。 */
@@ -533,7 +924,7 @@ export class DemoGuiService implements GuiService {
 export const demoRuntimeConfig: Record<string, unknown> = {
   executable: 'C:/Games/SlayTheSpire2/SlayTheSpire2.exe',
   executableArgs: [],
-  gameProfilePath: 'C:/LingYi/game-profile.json',
+  gameProfilePath: 'C:/CapyAgent/game-profile.json',
   allowRoots: ['C:/Games/SlayTheSpire2'],
   hostIntegrity: 'medium',
   recognizer: 'maa',
@@ -550,9 +941,8 @@ export const demoRuntimeConfig: Record<string, unknown> = {
   model: {
     baseUrl: 'https://api.deepseek.com',
     modelId: 'auto',
-    apiKeyFile: 'C:/LingYi/model-key.txt',
+    apiKeyFile: 'C:/CapyAgent/model-key.txt',
   },
-  budget: { maxSteps: 12, maxDurationMs: 600_000, maxTokens: 200_000 },
   settleMs: 0,
   foreground: false,
 };

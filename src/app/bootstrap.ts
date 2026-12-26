@@ -1,5 +1,5 @@
 import type { DevicePort, WindowBinding, WindowSummary } from '../contracts/device.js';
-import { ERROR, LingyiError } from '../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
 import type { HostPort } from '../contracts/host.js';
 import type { RunEvent } from '../contracts/run.js';
 import type { EventSink } from '../core/loop/ports.js';
@@ -31,7 +31,7 @@ export type BootstrapOptions = {
   readonly args?: readonly string[];
   /** 工作目录。 */
   readonly cwd?: string;
-  /** 等待窗口出现的最长毫秒数，默认 60 000。 */
+  /** 等待窗口出现的最长毫秒数，默认 30 000。 */
   readonly timeoutMs?: number;
   /** 轮询间隔毫秒，默认 500。 */
   readonly pollIntervalMs?: number;
@@ -77,7 +77,7 @@ function matches(
 }
 
 function isWindowNotFound(error: unknown): boolean {
-  return error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_NOT_FOUND;
+  return error instanceof CapyAgentError && error.code === ERROR.DEVICE_WINDOW_NOT_FOUND;
 }
 
 /**
@@ -109,11 +109,22 @@ export async function ensureBoundWindow(args: {
     });
   const options = args.options;
   const processName = options.processName ?? processNameOf(options.executable);
-  const timeoutMs = options.timeoutMs ?? 60_000;
+  const timeoutMs = options.timeoutMs ?? 30_000;
   const pollIntervalMs = options.pollIntervalMs ?? 500;
   const started = clock.now();
+  const throwIfCancelled = (): void => {
+    if (args.signal?.aborted === true) {
+      throw new CapyAgentError(ERROR.DEVICE_CANCELLED, 'bootstrap cancelled', { retryable: true });
+    }
+  };
 
-  const findWindow = async (preferredPid?: number): Promise<WindowSummary | undefined> => {
+  const baselineWindowIds = new Set<string>();
+  const baselinePids = new Set<number>();
+  const findWindow = async (
+    preferredPid: number | undefined,
+    afterLaunch: boolean,
+  ): Promise<WindowSummary | undefined> => {
+    throwIfCancelled();
     let windows: WindowSummary[];
     try {
       windows = await args.device.listWindows({
@@ -127,6 +138,12 @@ export async function ensureBoundWindow(args: {
       if (isWindowNotFound(error)) return undefined;
       throw error;
     }
+    if (!afterLaunch) {
+      for (const summary of windows) {
+        baselineWindowIds.add(`${summary.hwndHex.toLowerCase()}|${summary.pid}`);
+        baselinePids.add(summary.pid);
+      }
+    }
     const candidates = windows.filter((summary) =>
       matches(summary, {
         processName,
@@ -138,15 +155,44 @@ export async function ensureBoundWindow(args: {
       preferredPid === undefined
         ? undefined
         : candidates.find((summary) => summary.pid === preferredPid);
-    return fromLaunch ?? candidates[0];
+    if (fromLaunch !== undefined) return fromLaunch;
+    if (!afterLaunch) {
+      if (candidates.length === 0) return undefined;
+      if (candidates.length > 1) {
+        throw new CapyAgentError(
+          ERROR.DEVICE_BINDING_MISMATCH,
+          `ambiguous target: ${candidates.length} windows match ${processName}; specify pid, hwndHex, or an exact class`,
+          { detail: 'ambiguous_target' },
+        );
+      }
+      return candidates[0];
+    }
+    // Launcher exit: the launched PID may be gone while its child owns the new
+    // window. Accept only a window that did not exist before this launch; never
+    // fall back to a pre-existing same-name window.
+    const fresh = candidates.filter((summary) => {
+      const id = `${summary.hwndHex.toLowerCase()}|${summary.pid}`;
+      if (baselineWindowIds.has(id)) return false;
+      if (preferredPid !== undefined && summary.pid === preferredPid) return true;
+      return !baselinePids.has(summary.pid);
+    });
+    if (fresh.length > 1) {
+      throw new CapyAgentError(
+        ERROR.DEVICE_BINDING_MISMATCH,
+        `ambiguous launched windows: ${fresh.length} new windows match ${processName}`,
+        { detail: 'ambiguous_target' },
+      );
+    }
+    return fresh[0];
   };
 
   let launched = false;
   let waitedMs = 0;
   let rebound = false;
-  let window = await findWindow();
+  let window = await findWindow(undefined, false);
 
   if (window === undefined) {
+    throwIfCancelled();
     const launchedApp = await args.host.launch({
       executable: options.executable,
       ...(options.args === undefined ? {} : { args: options.args }),
@@ -155,11 +201,12 @@ export async function ensureBoundWindow(args: {
     launched = true;
 
     for (;;) {
+      throwIfCancelled();
       waitedMs = clock.now() - started;
-      window = await findWindow(launchedApp.pid);
+      window = await findWindow(launchedApp.pid, true);
       if (window !== undefined) break;
       if (waitedMs >= timeoutMs) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.DEVICE_WINDOW_NOT_FOUND,
           `no window for ${processName} within ${timeoutMs}ms of launching ${options.executable}`,
         );

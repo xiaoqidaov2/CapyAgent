@@ -1,12 +1,16 @@
 import type { TerminalState } from '../../contracts/common.js';
-import type { HistoryLayer, HistoryTurn, ModelPort } from '../../contracts/model.js';
+import type { ExecutionRef } from '../../contracts/execution.js';
+import type { HistoryLayer, HistoryTurn, ModelPort, SummaryInput } from '../../contracts/model.js';
 import { historyLayerSchema } from '../../contracts/model.js';
+import type { AttemptBudgetSnapshot, AttemptLedger, Ceiling } from '../loop/attempt-ledger.js';
+import type { UsageInputRelation } from '../loop/budget.js';
 import {
   estimateHistoryTokens,
   MAX_HISTORY_SUMMARY_TOKENS,
   MAX_HISTORY_TURNS,
   truncateText,
 } from '../loop/context.js';
+import { withOtelSpan } from '../trace/otel.js';
 import { readTrace } from '../trace/trace-sink.js';
 
 /**
@@ -145,21 +149,43 @@ export function deterministicHistorySummary(turns: readonly HistoryTurn[]): stri
  * summarized (model first, deterministic fallback); if the summary itself fails
  * or overflows, context assembly drops the oldest rounds deterministically.
  */
-export async function deriveHistoryLayer(args: DeriveHistoryLayerArgs): Promise<HistoryLayer> {
+export type HistorySummarySource = 'model' | 'deterministic';
+
+export type DerivedHistoryLayer = {
+  readonly layer: HistoryLayer;
+  /** Where the summary came from; absent when there are no older rounds. */
+  readonly summarySource?: HistorySummarySource;
+};
+
+/**
+ * Same as `deriveHistoryLayer`, plus the provenance of the summary (model or
+ * deterministic fallback). Summaries are ephemeral context, not long-term
+ * memory: callers must not promote them into the memory store.
+ */
+export async function deriveHistoryLayerWithProvenance(
+  args: DeriveHistoryLayerArgs,
+): Promise<DerivedHistoryLayer> {
   const turns = await deriveHistoryTurns(args);
   const recent = turns.slice(-MAX_HISTORY_TURNS);
   const older = turns.slice(0, Math.max(0, turns.length - MAX_HISTORY_TURNS));
   let summary: string | undefined;
+  let summarySource: HistorySummarySource | undefined;
   if (older.length > 0) {
     if (args.summarize !== undefined) {
       try {
         const produced = await args.summarize(older);
-        if (produced !== undefined && produced.trim().length > 0) summary = produced.trim();
+        if (produced !== undefined && produced.trim().length > 0) {
+          summary = produced.trim();
+          summarySource = 'model';
+        }
       } catch {
         summary = undefined;
       }
     }
-    summary ??= deterministicHistorySummary(older);
+    if (summary === undefined) {
+      summary = deterministicHistorySummary(older);
+      summarySource = 'deterministic';
+    }
     summary = truncateText(summary, MAX_HISTORY_SUMMARY_TOKENS);
   }
   const layer: HistoryLayer = {
@@ -169,26 +195,127 @@ export async function deriveHistoryLayer(args: DeriveHistoryLayerArgs): Promise<
     compressed: older.length > 0,
     droppedTurns: 0,
   };
-  return historyLayerSchema.parse(layer);
+  return {
+    layer: historyLayerSchema.parse(layer),
+    ...(summarySource === undefined ? {} : { summarySource }),
+  };
+}
+
+export async function deriveHistoryLayer(args: DeriveHistoryLayerArgs): Promise<HistoryLayer> {
+  return (await deriveHistoryLayerWithProvenance(args)).layer;
+}
+
+/**
+ * Ledger context forwarded to `ModelPort.summarize` through
+ * `CallOptions.accounting`. The port reserves and settles at the provider send
+ * boundary exactly once; the summarizer never reserves a second time itself.
+ */
+export type HistorySummaryAccounting = {
+  ledger: AttemptLedger;
+  ref: ExecutionRef;
+  modelVersion: string;
+  ceiling: Ceiling | ((input: SummaryInput) => Ceiling);
+  /** Verified provider relation for `SummaryOutput.usage`; defaults to the ModelPort contract (fresh input). */
+  usageRelation?: UsageInputRelation;
+  /** Models costs are priced by verified catalog/pricing unless the provider reports them. */
+  costSource?: 'provider' | 'pricing';
+  purpose?: string;
+};
+
+export type ModelTurnSummarizerOptions = {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  accounting?: HistorySummaryAccounting;
+};
+
+/**
+ * Aggregate per-run ledger snapshots into one session usage view without
+ * double-counting or hiding unknown-cost attempts.
+ */
+export function reconcileSessionUsage(snapshots: readonly AttemptBudgetSnapshot[]): {
+  attempts: number;
+  tokensUsed: number;
+  costUsed: number | null;
+  knownSubtotal: number;
+  pendingReconciliation: string[];
+  overdrawn: boolean;
+} {
+  let attempts = 0;
+  let tokensUsed = 0;
+  let costUsed: number | null = snapshots.length === 0 ? null : 0;
+  let knownSubtotal = 0;
+  const pendingReconciliation: string[] = [];
+  let overdrawn = false;
+  for (const snapshot of snapshots) {
+    attempts += snapshot.attempts;
+    tokensUsed += snapshot.tokensUsed;
+    knownSubtotal += snapshot.knownSubtotal;
+    if (snapshot.costUsed === null) costUsed = null;
+    else if (costUsed !== null) costUsed += snapshot.costUsed;
+    pendingReconciliation.push(...snapshot.pendingReconciliation);
+    if (snapshot.overdrawn) overdrawn = true;
+  }
+  return {
+    attempts,
+    tokensUsed,
+    costUsed,
+    knownSubtotal,
+    pendingReconciliation,
+    overdrawn,
+  };
 }
 
 /** Model-backed summarizer for the older rounds; `degraded` falls back deterministically. */
-export function modelTurnSummarizer(model: ModelPort, timeoutMs = 30_000): SummarizeTurns {
+export function modelTurnSummarizer(
+  model: ModelPort,
+  timeoutOrOptions: number | ModelTurnSummarizerOptions = 30_000,
+): SummarizeTurns {
+  const options: ModelTurnSummarizerOptions =
+    typeof timeoutOrOptions === 'number' ? { timeoutMs: timeoutOrOptions } : timeoutOrOptions;
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const accounting = options.accounting;
   return async (turns) => {
-    const controller = new AbortController();
-    const result = await model.summarize(
-      {
-        steps: turns.map((turn, index) => ({
-          stepId: `history-${index + 1}`,
-          seq: index + 1,
-          actionKind: 'done' as const,
-          result: 'success' as const,
-          brief: deterministicHistorySummary([turn]),
-        })),
-        previousSummaries: [],
-        maxTokens: MAX_HISTORY_SUMMARY_TOKENS,
-      },
-      { signal: controller.signal, timeoutMs, parseRetries: 0 },
+    const signal = options.signal ?? new AbortController().signal;
+    signal.throwIfAborted();
+    const input: SummaryInput = {
+      steps: turns.map((turn, index) => ({
+        stepId: `history-${index + 1}`,
+        seq: index + 1,
+        actionKind: 'done' as const,
+        result: 'success' as const,
+        brief: deterministicHistorySummary([turn]),
+      })),
+      previousSummaries: [],
+      maxTokens: MAX_HISTORY_SUMMARY_TOKENS,
+    };
+    const purpose = accounting?.purpose ?? 'history_summary';
+    const accountingOption =
+      accounting === undefined
+        ? undefined
+        : {
+            ledger: accounting.ledger,
+            ref: accounting.ref,
+            purpose,
+            ceiling:
+              typeof accounting.ceiling === 'function'
+                ? accounting.ceiling(input)
+                : accounting.ceiling,
+            modelVersion: accounting.modelVersion,
+            ...(accounting.usageRelation === undefined
+              ? {}
+              : { usageRelation: accounting.usageRelation }),
+            ...(accounting.costSource === undefined ? {} : { costSource: accounting.costSource }),
+          };
+    const result = await withOtelSpan(
+      'summarize',
+      () =>
+        model.summarize(input, {
+          signal,
+          timeoutMs,
+          parseRetries: 0,
+          ...(accountingOption === undefined ? {} : { accounting: accountingOption }),
+        }),
+      (output) => !output.degraded,
     );
     return result.degraded ? undefined : result.text;
   };

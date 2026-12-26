@@ -1,12 +1,14 @@
-import type {
-  DeleteResult,
-  FileReadResult,
-  ListDirResult,
-  MakeDirResult,
-  MoveResult,
-  PatchResult,
-  SearchFilesResult,
-  ShellResult,
+import {
+  type DeleteResult,
+  type FileReadResult,
+  type ListDirResult,
+  type MakeDirResult,
+  type MoveResult,
+  type PatchResult,
+  type ProcessResult,
+  redactSensitiveText,
+  type SearchFilesResult,
+  type ShellResult,
 } from '../../contracts/host.js';
 
 /**
@@ -48,9 +50,21 @@ export function headTailExcerpt(text: string, maxChars: number): Excerpt {
   };
 }
 
-export function formatShellResult(result: ShellResult): Excerpt {
+function formatStreamResult(
+  result: {
+    readonly exitCode: number | null;
+    readonly stdout: string;
+    readonly stderr: string;
+    readonly truncated: boolean;
+    readonly durationMs: number;
+    readonly timedOut: boolean;
+    readonly cancelled?: boolean;
+  },
+  maxStreamChars: number,
+): Excerpt {
   const flags = [
     result.timedOut ? 'timeout' : undefined,
+    result.cancelled === true ? 'cancelled' : undefined,
     result.truncated ? 'output-limit' : undefined,
   ].filter((value): value is string => value !== undefined);
   const parts = [
@@ -60,16 +74,30 @@ export function formatShellResult(result: ShellResult): Excerpt {
   ];
   let truncated = result.truncated;
   if (result.stdout.length > 0) {
-    const stdout = tailExcerpt(result.stdout, SHELL_STREAM_CHARS);
+    const stdout = tailExcerpt(result.stdout, maxStreamChars);
     truncated = truncated || stdout.truncated;
     parts.push(`stdout${stdout.truncated ? ' (tail)' : ''}:\n${stdout.text}`);
   }
   if (result.stderr.length > 0) {
-    const stderr = tailExcerpt(result.stderr, SHELL_STREAM_CHARS);
+    const stderr = tailExcerpt(result.stderr, maxStreamChars);
     truncated = truncated || stderr.truncated;
     parts.push(`stderr${stderr.truncated ? ' (tail)' : ''}:\n${stderr.text}`);
   }
   return { text: parts.join('\n'), truncated };
+}
+
+export function formatShellResult(result: ShellResult): Excerpt {
+  return formatStreamResult(result, SHELL_STREAM_CHARS);
+}
+
+/** Bounded tail-preserving summary for a structured process result. */
+export function formatProcessResult(result: ProcessResult): Excerpt {
+  return formatStreamResult(result, SHELL_STREAM_CHARS);
+}
+
+/** Redact credential-shaped text in a tool summary before it reaches the model. */
+export function safeToolSummary(text: string): string {
+  return redactSensitiveText(text);
 }
 
 export function formatReadResult(path: string, result: FileReadResult): Excerpt {

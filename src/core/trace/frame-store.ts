@@ -3,7 +3,7 @@ import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { type FrameRef, frameRefSchema } from '../../contracts/common.js';
 import { type Frame, frameSchema } from '../../contracts/device.js';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import { cachedFrameDigest } from '../../contracts/frame-hash.js';
 import type { FrameStore } from '../loop/ports.js';
 import { isErrnoCode, writeFileAtomic } from './fs-utils.js';
@@ -26,7 +26,7 @@ export class FileFrameStore implements FrameStore {
   async put(frame: Frame): Promise<FrameRef> {
     const parsed = frameSchema.safeParse(frame);
     if (!parsed.success) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_VALIDATION_FAILED,
         `frame does not match the contract: ${parsed.error.issues
           .map((issue) => `${issue.path.map(String).join('.')}: ${issue.message}`)
@@ -37,7 +37,7 @@ export class FileFrameStore implements FrameStore {
     const digest =
       cachedFrameDigest(value.data) ?? createHash('sha256').update(value.data).digest('hex');
     if (digest !== value.contentHash) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_CHECKSUM_MISMATCH,
         `frame content hashes to ${digest}, not the declared ${value.contentHash}`,
       );
@@ -50,7 +50,7 @@ export class FileFrameStore implements FrameStore {
     try {
       await mkdir(path.dirname(target), { recursive: true });
     } catch (cause) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_ATOMIC_WRITE_FAILED,
         `cannot create frame shard for ${digest}`,
         { cause },
@@ -61,7 +61,7 @@ export class FileFrameStore implements FrameStore {
     if (existingSize === null) {
       await writeFileAtomic(target, value.data);
     } else if (existingSize !== value.data.byteLength) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_CHECKSUM_MISMATCH,
         `stored frame ${digest} has ${existingSize} bytes, expected ${value.data.byteLength}`,
       );

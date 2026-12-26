@@ -1,7 +1,7 @@
 import type { Dirent } from 'node:fs';
 import { mkdir, readdir, readFile, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import { writeFileAtomic } from '../trace/fs-utils.js';
 import { type DecodedPngImage, decodePng, PngDecodeError } from '../verify/png.js';
 import { encodePng } from '../verify/png-encode.js';
@@ -56,8 +56,8 @@ export type AddTemplateCropInput = {
   readonly region: TemplateRegion;
 };
 
-function invalid(message: string, cause?: unknown): LingyiError {
-  return new LingyiError(ERROR.CONTRACT_PARAM_INVALID, message, {
+function invalid(message: string, cause?: unknown): CapyAgentError {
+  return new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, message, {
     detail: 'template_invalid',
     ...(cause === undefined ? {} : { cause }),
   });
@@ -75,7 +75,7 @@ function hasPngSignature(data: Uint8Array): boolean {
   return signature.every((byte, index) => data[index] === byte);
 }
 
-function dimensionsError(width: number, height: number): LingyiError {
+function dimensionsError(width: number, height: number): CapyAgentError {
   return invalid(
     `template image must be ${TEMPLATE_MIN_SIZE}x${TEMPLATE_MIN_SIZE}..` +
       `${TEMPLATE_MAX_SIZE}x${TEMPLATE_MAX_SIZE}, got ${width}x${height}`,
@@ -102,7 +102,7 @@ function decodeTemplatePng(id: string, png: Uint8Array): { width: number; height
     assertTemplateSize(decoded.width, decoded.height);
     return { width: decoded.width, height: decoded.height };
   } catch (error) {
-    if (error instanceof LingyiError) throw error;
+    if (error instanceof CapyAgentError) throw error;
     if (error instanceof PngDecodeError || error instanceof RangeError) {
       const reason = error instanceof Error ? error.message : String(error);
       throw invalid(`template ${id} cannot be decoded: ${reason}`, error);
@@ -187,7 +187,7 @@ export class TemplateStore {
       if (existing.equals(Buffer.from(input.png))) {
         return { id: input.id, file, bytes: existing.length, created: false };
       }
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.SKILL_VERSION_CONFLICT,
         `template ${input.id} already exists with different content (${width}x${height})`,
       );
@@ -252,7 +252,7 @@ export class TemplateStore {
       return new Uint8Array(bytes);
     } catch (error) {
       if (isMissingFile(error)) {
-        throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, `template not found: ${id}`);
+        throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, `template not found: ${id}`);
       }
       throw error;
     }
@@ -266,7 +266,7 @@ export class TemplateStore {
       bytes = (await stat(file)).size;
     } catch (error) {
       if (isMissingFile(error)) {
-        throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, `template not found: ${id}`);
+        throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, `template not found: ${id}`);
       }
       throw error;
     }
@@ -274,7 +274,7 @@ export class TemplateStore {
       await unlink(file);
     } catch (error) {
       if (isMissingFile(error)) {
-        throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, `template not found: ${id}`);
+        throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, `template not found: ${id}`);
       }
       throw error;
     }

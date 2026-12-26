@@ -47,7 +47,10 @@ function failingEntries(text) {
     let detail = '';
     for (let j = i + 1; j < Math.min(i + 16, lines.length); j += 1) {
       const err = lines[j].match(/^\s*error:\s*"?(.+?)"?\s*$/);
-      if (err) { detail = err[1].slice(0, 200); break; }
+      if (err) {
+        detail = err[1].slice(0, 200);
+        break;
+      }
       if (/^(ok|not ok) \d+ - /.test(lines[j])) break;
     }
     entries.push(detail ? `${tap[1].trim()} :: ${detail}` : tap[1].trim());

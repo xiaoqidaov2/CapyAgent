@@ -523,9 +523,39 @@ try {
   if ($null -ne $payload.cwd -and [string]$payload.cwd -ne '') { $psi.WorkingDirectory = [string]$payload.cwd }
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true
+  # Redirect all three streams and forward raw bytes. Without redirection
+  # .NET starts the target with handle inheritance off, so the target only
+  # receives this wrapper's standard-handle values, not duplicates of them.
+  # That works when the wrapper owns a console (the target reattaches to
+  # it) but our stdout/stderr are pipes created by the Node parent: the
+  # values are invalid in the target, everything it writes is lost, and it
+  # still exits with its real code. Redirecting makes .NET create real
+  # pipes for the target; copy both concurrently (a full pipe would
+  # otherwise block the target) as raw bytes so no encoding layer can
+  # mangle or buffer the output.
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
   $p = [System.Diagnostics.Process]::Start($psi)
+  # The Node parent gives the wrapper no stdin; give the target EOF too.
+  try { $p.StandardInput.Close() } catch { }
+  $stdoutSink = [Console]::OpenStandardOutput()
+  $stderrSink = [Console]::OpenStandardError()
+  $stdoutCopy = $p.StandardOutput.BaseStream.CopyToAsync($stdoutSink)
+  $stderrCopy = $p.StandardError.BaseStream.CopyToAsync($stderrSink)
   $p.WaitForExit()
   $exitCode = $p.ExitCode
+  # Bounded: a grandchild that inherited the pipes can hold them open past
+  # the target's exit. Exiting closes the job and reclaims it, so do not
+  # wait forever for EOF that only our own exit will produce.
+  try {
+    [System.Threading.Tasks.Task]::WaitAll(
+      [System.Threading.Tasks.Task[]]@($stdoutCopy, $stderrCopy),
+      5000
+    ) | Out-Null
+  } catch { }
+  try { $stdoutSink.Flush() } catch { }
+  try { $stderrSink.Flush() } catch { }
 } catch {
   # Never exit 0 with empty output when the target never started: say why
   # on stderr (stdout belongs to the target) and fail.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { RunState } from '../../src/contracts/run.js';
 import {
   canTransition,
@@ -43,7 +43,8 @@ function assertInvalid(from: RunState, trigger: RunTrigger, context?: Transition
   );
   assert.throws(
     () => nextState(from, trigger, context),
-    (error: unknown) => error instanceof LingyiError && error.code === ERROR.RUN_TRANSITION_INVALID,
+    (error: unknown) =>
+      error instanceof CapyAgentError && error.code === ERROR.RUN_TRANSITION_INVALID,
     `${from} --${trigger}--> must throw RUN_TRANSITION_INVALID`,
   );
 }
@@ -108,7 +109,6 @@ test('fatal paths end in the matching terminal state', () => {
   assertTransition('Acting', 'dispatch_failed', 'Failed');
   assertTransition('Verifying', 'unrecoverable', 'Failed');
   assertTransition('Verifying', 'no_progress', 'Failed');
-  assertTransition('Verifying', 'budget_exhausted', 'BudgetExhausted');
 });
 
 test('dispatch retry stays in Acting', () => {
@@ -224,7 +224,7 @@ test('unregistered transitions in any live state are rejected without a new stat
         try {
           reached = nextState(state, trigger, context);
         } catch (error) {
-          assert.ok(error instanceof LingyiError);
+          assert.ok(error instanceof CapyAgentError);
           assert.equal(error.code, ERROR.RUN_TRANSITION_INVALID);
         }
         assert.equal(legal, reached !== undefined, `${state} --${trigger}--> matrix mismatch`);
@@ -236,7 +236,7 @@ test('unregistered transitions in any live state are rejected without a new stat
   }
 });
 
-test('every state appears in the table and every rule has a reason', () => {
+test('every current state is reachable, historical exhaustion is not, and every rule has a reason', () => {
   const seen = new Set<RunState>();
   for (const rule of RUN_TRANSITIONS) {
     assert.ok(rule.reason.length > 0, `${rule.from} --${rule.trigger}--> needs a reason`);
@@ -258,7 +258,7 @@ test('every state appears in the table and every rule has a reason', () => {
     }
   }
   for (const state of ALL_STATES) {
-    assert.ok(seen.has(state), `${state} is missing from the transition table`);
+    assert.equal(seen.has(state), state !== 'BudgetExhausted', `unexpected reachability: ${state}`);
   }
   for (const state of TERMINAL) {
     assert.equal(

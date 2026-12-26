@@ -28,7 +28,6 @@ import {
  * 仍走真实实现。
  */
 
-const BUDGET = { maxSteps: 6, maxDurationMs: 60_000, maxTokens: 30_000 };
 const NOW = 1_700_000_000_000;
 
 function sinkOf(batches: RunEventBatch[]): EventSink {
@@ -62,14 +61,13 @@ function workStart(args: GuiRunExecutorArgs): RunEvent {
     timestamp: new Date(NOW).toISOString(),
     type: 'run.started',
     mode: 'work',
-    budgetPolicy: args.budget,
     workspace,
   };
 }
 
 test('GUI work：同一会话两轮，第二轮执行器拿到第一轮历史', async () => {
-  const dataRoot = await mkdtemp(path.join(tmpdir(), 'lingyi-work-data-'));
-  const workspace = await mkdtemp(path.join(tmpdir(), 'lingyi-work-ws-'));
+  const dataRoot = await mkdtemp(path.join(tmpdir(), 'capyagent-work-data-'));
+  const workspace = await mkdtemp(path.join(tmpdir(), 'capyagent-work-ws-'));
   try {
     const batches: RunEventBatch[] = [];
     const calls: GuiRunExecutorArgs[] = [];
@@ -89,7 +87,6 @@ test('GUI work：同一会话两轮，第二轮执行器拿到第一轮历史', 
       text: '第一轮：读 package.json',
       mode: 'work',
       workspaceRoot: workspace,
-      budget: BUDGET,
     });
     assert.equal(first.accepted, true);
     assert.ok(first.runId);
@@ -100,7 +97,6 @@ test('GUI work：同一会话两轮，第二轮执行器拿到第一轮历史', 
       mode: 'work',
       workspaceRoot: workspace,
       sessionId: first.sessionId,
-      budget: BUDGET,
     });
     assert.equal(second.sessionId, first.sessionId);
     await service.waitForIdle();
@@ -137,7 +133,7 @@ test('GUI work：同一会话两轮，第二轮执行器拿到第一轮历史', 
 });
 
 test('GUI work：工作区不存在/不是绝对路径时拒绝，且不写会话', async () => {
-  const dataRoot = await mkdtemp(path.join(tmpdir(), 'lingyi-work-data-'));
+  const dataRoot = await mkdtemp(path.join(tmpdir(), 'capyagent-work-data-'));
   const missing = path.join(dataRoot, 'missing-folder');
   try {
     const executor: GuiRunExecutor = async (args) => ({
@@ -235,7 +231,6 @@ test('work 执行器：只装配 host/model，不创建设备端口，历史原�
     dataRoot: 'C:/data',
     allowRoots: ['C:/ws'],
     hostIntegrity: 'medium',
-    budget: BUDGET,
     model: {},
     modelTimeoutMs: 60_000,
     foreground: false,
@@ -247,7 +242,6 @@ test('work 执行器：只装配 host/model，不创建设备端口，历史原�
     goalText: '修测试',
     taskGoalType: 'work',
     goalAssertions: [],
-    budget: BUDGET,
     config,
     workspace: { root: 'C:/ws', cwd: 'C:/ws', allowedRoots: ['C:/ws'] },
     history: { turns: [], tokens: 0, compressed: false, droppedTurns: 0 },

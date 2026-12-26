@@ -1,6 +1,22 @@
 import type { Context, Message } from '@earendil-works/pi-ai';
 import { estimateTextTokens } from '../contracts/tokens.js';
 
+export {
+  CONSERVATIVE_CONTEXT_WINDOW_TOKENS,
+  CONSERVATIVE_LIMIT_NOTICE,
+  CONSERVATIVE_MAX_OUTPUT_TOKENS,
+  CONTEXT_SAFETY_MARGIN_RATIO,
+  computeUsableContextBudget,
+  type EffectiveModelLimits,
+  type ModelLimitInput,
+  type ModelLimitSource,
+  p95RelativeUsageError,
+  relativeUsageError,
+  resolveEffectiveModelLimits,
+  type UsableContextBudget,
+  type UsableContextBudgetInput,
+} from '../contracts/tokens.js';
+
 /**
  * Request-level token estimate (Issue #47): the assembler estimates the decision
  * package, but the provider bills the whole rendered request — system prompt,
@@ -47,6 +63,10 @@ export class TokenCalibration {
 
   get current(): number {
     return this.factor;
+  }
+
+  get sampleCount(): number {
+    return this.samples;
   }
 
   estimate(raw: number): number {

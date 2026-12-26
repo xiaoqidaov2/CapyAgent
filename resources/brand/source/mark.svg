@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="mark-title mark-desc">
+  <title id="mark-title">CapyAgent 应用图标（小尺寸）</title>
+  <desc id="mark-desc">简化版水豚面向带标题栏的游戏窗口：窗口内是 4×4 黑白棋盘、选中格到落点的路径和光标；两只前爪以相同姿势平放在同一水平线上，均不持棋子。</desc>
+
+  <g id="layer-background" inkscape:groupmode="layer" inkscape:label="Background">
+    <rect width="256" height="256" fill="#FFFFFF"/>
+  </g>
+
+  <g id="layer-game-window" inkscape:groupmode="layer" inkscape:label="Game window">
+    <g id="game-window">
+      <rect x="122" y="28" width="116" height="168" rx="14" fill="#FFFFFF" stroke="#171717" stroke-width="14"/>
+      <path d="M136 28 H224 A14 14 0 0 1 238 42 V60 H122 V42 A14 14 0 0 1 136 28 Z" fill="#F1C99C" stroke="#171717" stroke-width="14" stroke-linejoin="round"/>
+      <circle cx="137" cy="44" r="3.6" fill="#FFFFFF" stroke="#171717" stroke-width="5"/>
+      <circle cx="149" cy="44" r="3.6" fill="#B87949" stroke="#171717" stroke-width="5"/>
+      <circle cx="161" cy="44" r="3.6" fill="#171717"/>
+      <g id="chessboard">
+        <rect x="140" y="78" width="20" height="20" fill="#FFFFFF" stroke="#171717" stroke-width="4"/>
+        <rect x="160" y="78" width="20" height="20" fill="#171717" stroke="#171717" stroke-width="4"/>
+        <rect x="180" y="78" width="20" height="20" fill="#FFFFFF" stroke="#171717" stroke-width="4"/>
+        <rect x="200" y="78" width="20" height="20" fill="#171717" stroke="#171717" stroke-width="4"/>
+        <rect x="140" y="98" width="20" height="20" fill="#171717" stroke="#171717" stroke-width="4"/>
+        <rect x="160" y="98" width="20" height="20" fill="#FFFFFF" stroke="#171717" stroke-width="4"/>
+        <rect x="180" y="98" width="20" height="20" fill="#171717" stroke="#171717" stroke-width="4"/>
+        <rect x="200" y="98" width="20" height="20" fill="#FFFFFF" stroke="#171717" stroke-width="4"/>
+        <rect x="140" y="118" width="20" height="20" fill="#FFFFFF" stroke="#171717" stroke-width="4"/>
+        <rect x="160" y="118" width="20" height="20" fill="#171717" stroke="#171717" stroke-width="4"/>
+        <rect x="180" y="118" width="20" height="20" fill="#FFFFFF" stroke="#171717" stroke-width="4"/>
+        <rect x="200" y="118" width="20" height="20" fill="#171717" stroke="#171717" stroke-width="4"/>
+        <rect x="140" y="138" width="20" height="20" fill="#171717" stroke="#171717" stroke-width="4"/>
+        <rect x="160" y="138" width="20" height="20" fill="#FFFFFF" stroke="#171717" stroke-width="4"/>
+        <rect x="180" y="138" width="20" height="20" fill="#171717" stroke="#171717" stroke-width="4"/>
+        <rect x="200" y="138" width="20" height="20" fill="#FFFFFF" stroke="#171717" stroke-width="4"/>
+        <rect id="selected-square" x="160" y="118" width="20" height="20" fill="#F1C99C" stroke="#B87949" stroke-width="8"/>
+        <rect id="destination-square" x="180" y="98" width="20" height="20" fill="#FFFFFF" stroke="#B87949" stroke-width="8"/>
+        <path id="move-path" d="M170 128 C 175 120, 181 113, 188 109" fill="none" stroke="#B87949" stroke-width="9" stroke-linecap="round"/>
+        <path d="M0 0 L-8 -4 L-8 4 Z" transform="translate(190 108) rotate(-34)" fill="#B87949"/>
+      </g>
+      <g id="cursor" transform="translate(202 106) scale(0.62)">
+        <path d="M0 0 L0 30 L8 23 L13 35 L19 32 L14 20 L24 20 Z" fill="#FFFFFF" stroke="#171717" stroke-width="9" stroke-linejoin="round"/>
+      </g>
+    </g>
+  </g>
+
+  <g id="layer-capybara" inkscape:groupmode="layer" inkscape:label="Capybara">
+    <line x1="24" y1="224" x2="118" y2="224" stroke="#171717" stroke-width="12" stroke-linecap="round"/>
+    <g id="capybara">
+      <path id="capybara-body" d="M28 212 C 20 188, 26 156, 48 140 C 68 126, 96 130, 108 152 C 118 172, 116 200, 108 216 C 104 222, 98 224, 90 224 L 44 224 C 36 224, 32 221, 28 212 Z" fill="#B87949" stroke="#171717" stroke-width="14" stroke-linejoin="round"/>
+      <ellipse cx="78" cy="190" rx="20" ry="24" fill="#F1C99C"/>
+      <path d="M46 86 C 40 74, 48 64, 60 66 C 70 68, 74 78, 72 88 Z" fill="#B87949" stroke="#171717" stroke-width="12" stroke-linejoin="round"/>
+      <path d="M52 82 C 50 76, 56 72, 62 74 C 66 76, 66 82, 64 86 Z" fill="#F1C99C"/>
+      <path id="capybara-head" d="M34 142 C 28 112, 42 88, 68 82 C 88 78, 106 90, 112 110 C 116 126, 112 142, 102 152 C 90 162, 62 164, 44 156 C 38 153, 35 148, 34 142 Z" fill="#B87949" stroke="#171717" stroke-width="14" stroke-linejoin="round"/>
+      <path d="M78 116 C 92 108, 108 114, 112 128 C 116 142, 108 154, 96 156 C 84 158, 74 148, 72 136 C 70 126, 72 120, 78 116 Z" fill="#F1C99C" stroke="#171717" stroke-width="10" stroke-linejoin="round"/>
+      <g id="gaze" data-direction="right-up">
+        <ellipse cx="80" cy="112" rx="7" ry="8" fill="#FFFFFF" stroke="#171717" stroke-width="6"/>
+        <circle cx="84" cy="109" r="3.2" fill="#171717"/>
+      </g>
+      <ellipse cx="110" cy="126" rx="5" ry="4" fill="#171717"/>
+      <path d="M102 144 C 105 147, 109 147, 112 144" fill="none" stroke="#171717" stroke-width="6" stroke-linecap="round"/>
+    </g>
+    <g id="paw-left" class="paw" data-paw="front-left" data-baseline="224" data-pose="flat" transform="translate(46 198)">
+      <path d="M6 0 H26 A6 6 0 0 1 32 6 V20 A6 6 0 0 1 26 26 H6 A6 6 0 0 1 0 20 V6 A6 6 0 0 1 6 0 Z" fill="#F1C99C" stroke="#171717" stroke-width="11" stroke-linejoin="round"/>
+      <path d="M11 7 V18 M21 7 V18" fill="none" stroke="#171717" stroke-width="10" stroke-linecap="round"/>
+    </g>
+    <g id="paw-right" class="paw" data-paw="front-right" data-baseline="224" data-pose="flat" transform="translate(82 198)">
+      <path d="M6 0 H26 A6 6 0 0 1 32 6 V20 A6 6 0 0 1 26 26 H6 A6 6 0 0 1 0 20 V6 A6 6 0 0 1 6 0 Z" fill="#F1C99C" stroke="#171717" stroke-width="11" stroke-linejoin="round"/>
+      <path d="M11 7 V18 M21 7 V18" fill="none" stroke="#171717" stroke-width="10" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>

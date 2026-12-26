@@ -1,18 +1,36 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  protocol,
+  session,
+  shell,
+  type WebContents,
+} from 'electron';
+import { createCredentialVault } from '../app/credential-vault.js';
+import {
+  hostAppDataRoot,
+  legacyDataRootCandidates,
+  legacyProfileRootCandidates,
+  legacyRendererStorageScript,
+  migrateData,
+  migrateLegacyRendererStorage,
+  resolveDefaultDataRoot,
+} from '../app/migrate-data.js';
 import type { MaaFrameworkVersion } from '../contracts/device.js';
-import { ERROR, LingyiError } from '../contracts/errors.js';
-import type { RunEventBatch } from '../contracts/ipc.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
 import { WindowsDevice } from '../device/windows/windows-device.js';
 import { createModelRuntime, loadOpenAICompletions, PI_AI_VERSION } from '../model/runtime.js';
 import { externalUrlHost, isAllowedExternalUrl } from './external-links.js';
 import { serveFrame } from './frame-protocol.js';
-import { createRouter } from './ipc/router.js';
+import { connectRendererIpc, type RendererIpcConnection } from './ipc/renderer-ipc.js';
 import { isAllowedRendererNavigation } from './navigation.js';
 import { createGuiService } from './services/create-service.js';
-import type { EventSink, GuiService } from './services/gui-service.js';
 import { RealGuiService } from './services/real-service.js';
 
 /**
@@ -37,10 +55,27 @@ const repoRoot = path.resolve(here, '..', '..', '..');
 const rendererDir = path.join(repoRoot, 'dist', 'renderer');
 const preloadPath = path.join(repoRoot, 'dist', 'preload', 'main', 'preload.cjs');
 
+/**
+ * Pin Electron's per-user profile before any readiness call so both hosts
+ * agree on `%APPDATA%/CapyAgent/data` (CLI resolves the same path without
+ * importing Electron).
+ */
+function pinElectronUserData(): string {
+  const userData = path.join(hostAppDataRoot(process.env), 'CapyAgent');
+  app.setPath('userData', userData);
+  return userData;
+}
+
+const pinnedUserData = pinElectronUserData();
+const rendererStorageMarker = path.join(pinnedUserData, '.capyagent-legacy-storage.json');
+let pendingRendererStorageMarker: string | undefined = existsSync(rendererStorageMarker)
+  ? rendererStorageMarker
+  : undefined;
+
 // 必须在 app ready 之前登记；CSP 已在 index.html 的 img-src 中放行该协议。
 protocol.registerSchemesAsPrivileged([
   {
-    scheme: 'lingyi-frame',
+    scheme: 'capyagent-frame',
     privileges: {
       standard: true,
       secure: true,
@@ -53,7 +88,7 @@ protocol.registerSchemesAsPrivileged([
 /** 证据帧只从 `<dataRoot>/frames/blobs/sha256` 读取；解析与越界校验在 frame-protocol。 */
 export function registerFrameProtocol(dataRoot: string): void {
   const frameRoot = path.join(dataRoot, 'frames', 'blobs', 'sha256');
-  protocol.handle('lingyi-frame', async (request) => {
+  protocol.handle('capyagent-frame', async (request) => {
     const result = await serveFrame(frameRoot, request.url);
     return new Response(Buffer.from(result.body), {
       status: result.status,
@@ -63,9 +98,10 @@ export function registerFrameProtocol(dataRoot: string): void {
 }
 
 export type MainWindowOptions = {
-  /** 测试注入：跳过 app 生命周期，只构造窗口与服务。 */
   rendererDir?: string;
   preloadPath?: string;
+  attachRenderer?: (contents: WebContents) => void;
+  shutdownSignal?: AbortSignal;
 };
 
 function createWindow(options: MainWindowOptions = {}): BrowserWindow {
@@ -75,8 +111,9 @@ function createWindow(options: MainWindowOptions = {}): BrowserWindow {
     minWidth: 1200,
     minHeight: 760,
     show: false,
-    backgroundColor: '#F6F7F9',
-    title: '灵弈 LingYi',
+    backgroundColor: '#FAFAFA',
+    title: 'CapyAgent',
+    autoHideMenuBar: true,
     webPreferences: {
       preload: options.preloadPath ?? preloadPath,
       contextIsolation: true,
@@ -86,66 +123,152 @@ function createWindow(options: MainWindowOptions = {}): BrowserWindow {
     },
   });
 
+  const contents = win.webContents;
+  const rendererAlive = () => options.shutdownSignal?.aborted !== true && !contents.isDestroyed();
+  options.attachRenderer?.(contents);
+
   win.once('ready-to-show', () => {
+    if (!rendererAlive() || win.isDestroyed()) return;
     win.show();
     console.log('[gui] window ready');
   });
 
   const allowedRoot = path.resolve(options.rendererDir ?? rendererDir);
-  win.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedRendererNavigation(url, allowedRoot)) event.preventDefault();
+  contents.on('will-navigate', (event, url) => {
+    if (!rendererAlive() || !isAllowedRendererNavigation(url, allowedRoot)) event.preventDefault();
   });
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  contents.setWindowOpenHandler(({ url }) => {
+    if (!rendererAlive()) return { action: 'deny' };
     if (isAllowedExternalUrl(url)) void shell.openExternal(url);
     else console.warn(`[gui] blocked external link: ${externalUrlHost(url)}`);
     return { action: 'deny' };
   });
-  win.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  contents.on('will-attach-webview', (event) => event.preventDefault());
+
+  contents.on('did-finish-load', () => {
+    const marker = pendingRendererStorageMarker;
+    if (!rendererAlive() || marker === undefined || !existsSync(marker)) return;
+    void contents
+      .executeJavaScript(legacyRendererStorageScript(), true)
+      .then((converted: unknown) => {
+        if (!rendererAlive() || converted !== true || pendingRendererStorageMarker !== marker)
+          return;
+        pendingRendererStorageMarker = undefined;
+        try {
+          unlinkSync(marker);
+        } catch {
+          // Conversion already happened; a leftover marker is idempotent.
+        }
+      })
+      .catch((error: unknown) => {
+        if (!rendererAlive()) return;
+        console.warn(
+          `[gui] legacy renderer storage conversion failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+  });
 
   const indexFile = path.join(allowedRoot, 'index.html');
-  void win.loadFile(indexFile);
+  void win.loadFile(indexFile).catch((error: unknown) => {
+    if (rendererAlive()) console.error('[gui] loading renderer failed', error);
+  });
   return win;
 }
 
-/** 默认数据根：环境变量优先，否则 Electron 的 userData 目录。 */
+/**
+ * 默认数据根：显式授权的 `CAPYAGENT_DATA_ROOT` 优先；否则 `%APPDATA%/CapyAgent/data`。
+ * GUI 已在启动前固定 Electron userData，CLI 用同一纯函数解析，不导入 Electron。
+ */
 export function defaultDataRoot(): string {
-  const explicit = process.env.LINGYI_DATA_ROOT;
-  if (explicit !== undefined && explicit.trim().length > 0) return path.resolve(explicit.trim());
-  return path.join(app.getPath('userData'), 'data');
+  const explicit = process.env.CAPYAGENT_DATA_ROOT?.trim();
+  if (explicit !== undefined && explicit.length > 0) {
+    return resolveDefaultDataRoot({ explicitRoot: explicit });
+  }
+  return path.join(pinnedUserData, 'data');
 }
 
-function windowSink(win: BrowserWindow): EventSink {
-  return {
-    runEvent(batch: RunEventBatch) {
-      if (!win.isDestroyed()) win.webContents.send('lingyi:run:event', batch);
-    },
-    capabilityEvent(event) {
-      if (!win.isDestroyed()) win.webContents.send('lingyi:capability:event', event);
-    },
-  };
+function isDirectory(target: string): boolean {
+  try {
+    return statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
-function broadcastSink(): EventSink {
-  return {
-    runEvent(batch: RunEventBatch) {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) win.webContents.send('lingyi:run:event', batch);
-      }
-    },
-    capabilityEvent(event) {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) win.webContents.send('lingyi:capability:event', event);
-      }
-    },
-  };
+/** First explicit/verified legacy data root that actually exists; never derived from CapyAgent's name. */
+function legacyDataRootFor(dataRoot: string): string | undefined {
+  for (const candidate of legacyDataRootCandidates(process.env)) {
+    if (path.resolve(candidate) === path.resolve(dataRoot)) continue;
+    if (isDirectory(candidate)) return path.resolve(candidate);
+  }
+  return undefined;
 }
 
-export type AttachRouterOptions = {
-  /** 复用同一份服务（多窗口/测试）；缺省时按 `demo` 新建。 */
-  service?: GuiService;
-  demo?: boolean;
-  dataRoot?: string;
-};
+/**
+ * Move a verified 0.1.x data root into the new root before any service opens it.
+ * The core migration never copies `.secrets/model-key`; only this main-process
+ * confirmation path may import it into the endpoint-bound credential vault.
+ */
+async function migrateLegacyInstallation(dataRoot: string, signal: AbortSignal): Promise<void> {
+  const oldRoot = legacyDataRootFor(dataRoot);
+  if (oldRoot === undefined || signal.aborted) return;
+  try {
+    const vaultSelection = await createCredentialVault({ dataRoot, backend: 'auto' });
+    if (signal.aborted) return;
+    const report = await migrateData(oldRoot, dataRoot, {
+      legacySecret: {
+        mode: 'confirm',
+        vault: vaultSelection.vault,
+        confirm: async (request) => {
+          if (signal.aborted) return 'defer';
+          const result = await dialog.showMessageBox({
+            type: 'question',
+            buttons: ['导入旧密钥', '删除旧密钥', '稍后决定'],
+            defaultId: 0,
+            cancelId: 2,
+            noLink: true,
+            title: 'CapyAgent 迁移',
+            message: '发现 0.1.x 的旧模型密钥',
+            detail:
+              request.endpoint === undefined
+                ? '旧模型配置未提供可匹配端点，不能导入旧密钥。可选择删除旧密钥，稍后在设置中重新连接；不会复制到迁移备份。'
+                : `旧密钥仅可导入已匹配的端点 ${request.endpoint.baseUrl}。导入会写入端点绑定的凭据库并在配置提交后删除旧明文；不会复制到迁移备份。拒绝导入可删除旧密钥，稍后在设置中重新连接。`,
+          });
+          if (signal.aborted) return 'defer';
+          return result.response === 0 ? 'import' : result.response === 1 ? 'delete' : 'defer';
+        },
+      },
+    });
+    if (!signal.aborted && report.state === 'conflict') {
+      const secretReason =
+        report.legacySecret.blocked && report.legacySecret.reason !== undefined
+          ? `旧密钥：${report.legacySecret.reason}。`
+          : '';
+      await dialog.showMessageBox({
+        type: 'warning',
+        buttons: ['继续'],
+        noLink: true,
+        title: 'CapyAgent 迁移需要处理',
+        message: '迁移已保留可恢复数据，但尚未完全成功',
+        detail: `${secretReason}迁移记录：${report.migrationFile}
+恢复入口：${report.recoveryDir}
+旧数据根保持只读备份，新数据未被覆盖。`,
+      });
+    }
+  } catch (error) {
+    if (signal.aborted) return;
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[gui] migration failed: ${message}`);
+    await dialog.showMessageBox({
+      type: 'warning',
+      buttons: ['继续'],
+      noLink: true,
+      title: 'CapyAgent 迁移未完成',
+      message: '旧数据未被修改，新版本将以新数据根启动',
+      detail: `恢复入口与迁移记录位于 ${path.join(dataRoot, 'migration-v2.json')}。请修复磁盘权限或磁盘空间后重新启动以恢复迁移。`,
+    });
+  }
+}
 
 /** Folder picker for work mode; parented to the focused window when one exists. */
 async function chooseWorkspaceFromDialog(): Promise<string | undefined> {
@@ -159,6 +282,7 @@ async function choosePathFromDialog(
   createDirectory = false,
 ): Promise<string | undefined> {
   const focused = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  if (focused?.isDestroyed()) return undefined;
   const options: Electron.OpenDialogOptions = {
     title,
     properties:
@@ -180,27 +304,8 @@ async function choosePathFromDialog(
 async function openRuntimeConfigFile(file: string): Promise<void> {
   const error = await shell.openPath(file);
   if (error.length > 0) {
-    throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, `无法打开配置文件：${error}`);
+    throw new CapyAgentError(ERROR.ENVIRONMENT_UNSUPPORTED, `无法打开配置文件：${error}`);
   }
-}
-
-export function attachRouter(win: BrowserWindow, options: AttachRouterOptions = {}): void {
-  const service =
-    options.service ??
-    createGuiService({
-      demo: options.demo ?? false,
-      sink: windowSink(win),
-      dataRoot: options.dataRoot ?? defaultDataRoot(),
-      chooseWorkspace: chooseWorkspaceFromDialog,
-      choosePath: choosePathFromDialog,
-      openPath: openRuntimeConfigFile,
-    });
-  createRouter({
-    service,
-    register: (channel, handler) => {
-      ipcMain.handle(channel, (_event, raw: unknown) => handler(raw));
-    },
-  });
 }
 
 function installSessionGuards(): void {
@@ -211,48 +316,114 @@ function installSessionGuards(): void {
 }
 
 function main(): void {
+  // 用户实测问题①：启动后不显示 File/Edit/View/Window 菜单栏。
+  Menu.setApplicationMenu(null);
   const lock = app.requestSingleInstanceLock();
   if (!lock) {
     app.quit();
     return;
   }
 
+  const shutdown = new AbortController();
+  let connection: RendererIpcConnection | undefined;
+  let shutdownComplete = false;
+  app.on('before-quit', (event) => {
+    if (shutdownComplete) return;
+    if (shutdown.signal.aborted) {
+      event.preventDefault();
+      return;
+    }
+    shutdown.abort();
+    const current = connection;
+    connection = undefined;
+    current?.dispose();
+    if (!(current?.service instanceof RealGuiService)) {
+      shutdownComplete = true;
+      return;
+    }
+    event.preventDefault();
+    void current.service
+      .dispose()
+      .catch((error: unknown) => {
+        console.error('[gui] service cleanup failed', error);
+      })
+      .finally(() => {
+        shutdownComplete = true;
+        app.quit();
+      });
+  });
+
   app.on('second-instance', () => {
+    if (shutdown.signal.aborted) return;
     const [win] = BrowserWindow.getAllWindows();
-    if (win === undefined) return;
+    if (win === undefined || win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
-    win.focus();
+    if (!win.isDestroyed()) win.focus();
   });
 
   app.on('window-all-closed', () => {
     app.quit();
   });
 
-  void app.whenReady().then(() => {
-    installSessionGuards();
-    const dataRoot = defaultDataRoot();
-    registerFrameProtocol(dataRoot);
-    const service = createGuiService({
-      demo: process.argv.includes('--demo'),
-      sink: broadcastSink(),
-      dataRoot,
-      chooseWorkspace: chooseWorkspaceFromDialog,
-      choosePath: choosePathFromDialog,
-      openPath: openRuntimeConfigFile,
-    });
-    if (service instanceof RealGuiService) {
-      // 调度轮询只在真实服务里跑；`--demo` 没有写入口，也不需要后台定时器。
-      service.startScheduleTicker();
-    }
-    const win = createWindow();
-    attachRouter(win, { service });
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        const next = createWindow();
-        attachRouter(next, { service });
+  const openWindow = () => {
+    if (
+      shutdown.signal.aborted ||
+      connection === undefined ||
+      BrowserWindow.getAllWindows().length !== 0
+    )
+      return;
+    createWindow({ attachRenderer: connection.attach, shutdownSignal: shutdown.signal });
+  };
+  app.on('activate', openWindow);
+
+  void app
+    .whenReady()
+    .then(async () => {
+      if (shutdown.signal.aborted) return;
+      installSessionGuards();
+      const dataRoot = defaultDataRoot();
+      if (!process.argv.includes('--demo')) {
+        for (const oldProfile of legacyProfileRootCandidates(process.env)) {
+          if (path.resolve(oldProfile) === path.resolve(pinnedUserData)) continue;
+          if (!isDirectory(oldProfile)) continue;
+          const storage = await migrateLegacyRendererStorage({
+            oldProfileRoot: oldProfile,
+            newProfileRoot: pinnedUserData,
+          });
+          if (shutdown.signal.aborted) return;
+          if (storage.conflict) {
+            console.warn(
+              `[gui] legacy Local Storage exists at ${storage.newLocalStorage}; left untouched`,
+            );
+          } else if (storage.copied) {
+            pendingRendererStorageMarker = storage.marker;
+          }
+          break;
+        }
+        await migrateLegacyInstallation(dataRoot, shutdown.signal);
       }
+      if (shutdown.signal.aborted) return;
+      registerFrameProtocol(dataRoot);
+      connection = connectRendererIpc(ipcMain, (sink) =>
+        createGuiService({
+          demo: process.argv.includes('--demo'),
+          sink,
+          dataRoot,
+          chooseWorkspace: chooseWorkspaceFromDialog,
+          choosePath: choosePathFromDialog,
+          openPath: openRuntimeConfigFile,
+        }),
+      );
+      if (connection.service instanceof RealGuiService) {
+        connection.service.startScheduleTicker();
+      }
+      openWindow();
+    })
+    .catch((error: unknown) => {
+      if (shutdown.signal.aborted) return;
+      console.error('[gui] startup failed', error);
+      app.quit();
     });
-  });
 }
 
 /* ------------------------------------------------------------------- smoke */
@@ -273,11 +444,11 @@ type SmokeResult = {
 /**
  * 打包冒烟：不打开窗口，只加载原生依赖并打印版本。
  *
- * 结果同时写到 `LINGYI_SMOKE_OUT`（缺省 userData/smoke.json）——Windows 的 GUI
+ * 结果同时写到 `CAPYAGENT_SMOKE_OUT`（缺省 userData/smoke.json）——Windows 的 GUI
  * 子系统进程没有可靠 stdout，文件和退出码才是可验证的证据。
  */
 async function runSmoke(): Promise<void> {
-  const out = process.env.LINGYI_SMOKE_OUT ?? path.join(app.getPath('userData'), 'smoke.json');
+  const out = process.env.CAPYAGENT_SMOKE_OUT ?? path.join(app.getPath('userData'), 'smoke.json');
   let result: SmokeResult;
   try {
     const device = new WindowsDevice();
@@ -287,7 +458,7 @@ async function runSmoke(): Promise<void> {
     const piVersion = PI_AI_VERSION;
     // 无条件加载：G0-6 的证据不能依赖本机是否配了模型密钥。
     await loadOpenAICompletions();
-    const apiKey = process.env.LINGYI_API_KEY;
+    const apiKey = process.env.CAPYAGENT_API_KEY;
     const modelConfigured = apiKey !== undefined && apiKey.length > 0;
     if (modelConfigured) {
       createModelRuntime({ apiKey });
@@ -306,7 +477,7 @@ async function runSmoke(): Promise<void> {
     result = {
       ok: false,
       error: {
-        ...(error instanceof LingyiError ? { code: error.code } : {}),
+        ...(error instanceof CapyAgentError ? { code: error.code } : {}),
         message: error instanceof Error ? error.message : String(error),
       },
     };
@@ -320,19 +491,19 @@ async function runSmoke(): Promise<void> {
   }
   if (result.ok) {
     console.log(
-      `[lingyi-smoke] Maa ${result.maaFrameworkVersion?.major}.${result.maaFrameworkVersion?.minor}.${result.maaFrameworkVersion?.patch} · pi-ai ${result.piVersion ?? '?'} · modelConfigured=${String(result.modelConfigured)}`,
+      `[capyagent-smoke] Maa ${result.maaFrameworkVersion?.major}.${result.maaFrameworkVersion?.minor}.${result.maaFrameworkVersion?.patch} · pi-ai ${result.piVersion ?? '?'} · modelConfigured=${String(result.modelConfigured)}`,
     );
     app.exit(0);
   } else {
     console.error(
-      `[lingyi-smoke] FAILED ${result.error?.code ?? ''}: ${result.error?.message ?? ''}`,
+      `[capyagent-smoke] FAILED ${result.error?.code ?? ''}: ${result.error?.message ?? ''}`,
     );
     app.exit(1);
   }
 }
 
-// 测试通过 `LINGYI_GUI_NO_BOOT=1` 跳过生命周期；`--smoke` 不进 GUI。
-if (process.env.LINGYI_GUI_NO_BOOT !== '1') {
+// 测试通过 `CAPYAGENT_GUI_NO_BOOT=1` 跳过生命周期；`--smoke` 不进 GUI。
+if (process.env.CAPYAGENT_GUI_NO_BOOT !== '1') {
   if (process.argv.includes('--smoke')) {
     void app.whenReady().then(runSmoke);
   } else {

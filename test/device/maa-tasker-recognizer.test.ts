@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { RecognitionImage } from '../../src/contracts/recognition.js';
 import type {
   MaaRecognitionDetail,
@@ -216,7 +216,7 @@ test('a missing task detail reports task_detail_missing instead of a miss', asyn
       IMAGE,
     ),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.DEVICE_RECOGNITION_FAILED &&
       error.detail === 'task_detail_missing',
   );
@@ -264,7 +264,8 @@ test('an invalid color fails before reaching the binding', async () => {
       { kind: 'color', color: 'red', region: { x: 0, y: 0, width: 1, height: 1 } },
       IMAGE,
     ),
-    (error: unknown) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error: unknown) =>
+      error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
   assert.equal(tasker.calls.length, 0);
 });
@@ -284,7 +285,7 @@ test('an unregistered template fails explicitly instead of returning a miss', as
       IMAGE,
     ),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.DEVICE_RECOGNITION_TEMPLATE_MISSING &&
       error.detail === 'template_not_registered' &&
       error.message.includes('tpl-hp'),
@@ -307,7 +308,7 @@ test('an unregistered feature template fails explicitly', async () => {
       IMAGE,
     ),
     (error: unknown) =>
-      error instanceof LingyiError && error.code === ERROR.DEVICE_RECOGNITION_TEMPLATE_MISSING,
+      error instanceof CapyAgentError && error.code === ERROR.DEVICE_RECOGNITION_TEMPLATE_MISSING,
   );
   assert.equal(tasker.calls.length, 0);
 });
@@ -327,7 +328,7 @@ test('OCR without a loaded model fails explicitly instead of returning a miss', 
       IMAGE,
     ),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.DEVICE_RECOGNITION_MODEL_MISSING &&
       error.detail === 'ocr_model_missing' &&
       error.message.includes('C:/models'),
@@ -357,7 +358,7 @@ test('a failed recognition job reports job_failed', async () => {
       IMAGE,
     ),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.DEVICE_RECOGNITION_FAILED &&
       error.detail === 'job_failed',
   );
@@ -377,7 +378,7 @@ test('a native post_recognition throw reports job_failed', async () => {
       IMAGE,
     ),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.DEVICE_RECOGNITION_FAILED &&
       error.detail === 'job_failed' &&
       error.message.includes('native boom'),
@@ -400,7 +401,7 @@ test('a task without nodes reports task_detail_missing', async () => {
       IMAGE,
     ),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.DEVICE_RECOGNITION_FAILED &&
       error.detail === 'task_detail_missing',
   );
@@ -422,7 +423,7 @@ test('a node without RecoDetail reports node_detail_missing', async () => {
       IMAGE,
     ),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.DEVICE_RECOGNITION_FAILED &&
       error.detail === 'node_detail_missing',
   );

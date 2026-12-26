@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import {
   TEMPLATE_MAX_SIZE,
   TEMPLATE_MIN_SIZE,
@@ -14,7 +14,7 @@ import { decodePng } from '../../src/core/verify/png.js';
 import { encodePng, solidRgba } from '../verify/png-fixture.js';
 
 async function tempRoot(t: TestContext): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-templates-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-templates-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
   });
@@ -25,9 +25,9 @@ function pngOf(width: number, height: number, color = { r: 10, g: 20, b: 30 }): 
   return encodePng({ width, height, rgba: solidRgba(width, height, color) });
 }
 
-function isLingyiError(code: string, detail?: string): (error: unknown) => boolean {
+function isCapyAgentError(code: string, detail?: string): (error: unknown) => boolean {
   return (error: unknown) => {
-    assert.ok(error instanceof LingyiError);
+    assert.ok(error instanceof CapyAgentError);
     assert.equal(error.code, code);
     if (detail !== undefined) assert.equal(error.detail, detail);
     return true;
@@ -76,7 +76,7 @@ test('add is idempotent for identical bytes and refuses different bytes without 
   const other = pngOf(9, 9, { r: 1, g: 1, b: 1 });
   await assert.rejects(
     store.add({ id: 'tile', png: other }),
-    isLingyiError(ERROR.SKILL_VERSION_CONFLICT),
+    isCapyAgentError(ERROR.SKILL_VERSION_CONFLICT),
   );
   assert.deepEqual(await store.read('tile'), new Uint8Array(png), 'existing bytes must survive');
 });
@@ -89,19 +89,19 @@ test('add rejects bad signatures, undecodable PNGs, ids and sizes', async (t) =>
   badSignature[1] = 0;
   await assert.rejects(
     store.add({ id: 'bad-signature', png: badSignature }),
-    isLingyiError(ERROR.CONTRACT_PARAM_INVALID, 'template_invalid'),
+    isCapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'template_invalid'),
   );
 
   const valid = pngOf(8, 8);
   await assert.rejects(
     store.add({ id: 'truncated', png: valid.subarray(0, 20) }),
-    isLingyiError(ERROR.CONTRACT_PARAM_INVALID, 'template_invalid'),
+    isCapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'template_invalid'),
   );
 
   for (const id of ['UPPER', '-leading', 'with space', 'x'.repeat(65)]) {
     await assert.rejects(
       store.add({ id, png: valid }),
-      isLingyiError(ERROR.CONTRACT_PARAM_INVALID),
+      isCapyAgentError(ERROR.CONTRACT_PARAM_INVALID),
       `id ${JSON.stringify(id)} must be rejected`,
     );
   }
@@ -200,8 +200,8 @@ test('addCrop rejects regions outside the frame, empty regions and undersized re
 test('remove and read of an unknown template fail with STORE_VERSION_NOT_FOUND', async (t) => {
   const root = await tempRoot(t);
   const store = new TemplateStore(root);
-  await assert.rejects(store.remove('missing'), isLingyiError(ERROR.STORE_VERSION_NOT_FOUND));
-  await assert.rejects(store.read('missing'), isLingyiError(ERROR.STORE_VERSION_NOT_FOUND));
+  await assert.rejects(store.remove('missing'), isCapyAgentError(ERROR.STORE_VERSION_NOT_FOUND));
+  await assert.rejects(store.read('missing'), isCapyAgentError(ERROR.STORE_VERSION_NOT_FOUND));
 });
 
 test('list ignores non-PNG files and invalid ids dropped into the directory', async (t) => {

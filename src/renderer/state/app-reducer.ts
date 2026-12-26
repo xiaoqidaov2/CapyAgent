@@ -1,3 +1,4 @@
+import type { EffectDecision } from '../../contracts/effect.js';
 import type {
   CapabilityEvent,
   RunSnapshot,
@@ -45,7 +46,7 @@ export type AppAction =
       kind: 'auth';
       runId: string;
       authId: string;
-      decision: 'approve_once' | 'deny';
+      decision: EffectDecision;
       at: string;
     }
   | { kind: 'published'; candidateId: string; version: string; at: string }

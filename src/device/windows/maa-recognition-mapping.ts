@@ -1,5 +1,5 @@
 import type { Region } from '../../contracts/common.js';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import {
   COLOR_TOLERANCE,
   type ColorRecognitionResult,
@@ -118,7 +118,7 @@ export function buildMaaParam(request: RecognitionRequest, roi: MaaRect): Record
     case 'color': {
       const rgb = parseColor(request.color);
       if (rgb === null) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_PARAM_INVALID,
           `invalid color ${JSON.stringify(request.color)}: expected #RRGGBB`,
         );

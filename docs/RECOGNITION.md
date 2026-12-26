@@ -48,7 +48,7 @@ set LINGYI_OCR_MODELS=D:\models\ppocr
 
 模板放在 `<dataRoot>/templates/<templateId>.png` 或 `<cwd>/resources/templates/<templateId>.png`。文件名去掉 `.png` 就是 `templateId`，启动时逐个 `Resource.override_image(templateId, pngBytes)` 注册；模板识别与特征识别共用这套名字。
 
-- 用 `lingyi template add|crop|list|remove` 管理数据根模板：`add` 校验 PNG 与尺寸（8×8–512×512），同 id 同内容幂等、不同内容拒绝（`SKILL_VERSION_CONFLICT`）；`crop` 从整帧 PNG 按 `x,y,w,h` 像素裁一块并重编码，只依赖 `node:zlib`。
+- 用 `capyagent template add|crop|list|remove` 管理数据根模板：`add` 校验 PNG 与尺寸（8×8–512×512），同 id 同内容幂等、不同内容拒绝（`SKILL_VERSION_CONFLICT`）；`crop` 从整帧 PNG 按 `x,y,w,h` 像素裁一块并重编码，只依赖 `node:zlib`。
 - 目录不存在 = 没有模板；模板请求带未知 id 会抛 `DEVICE_RECOGNITION_TEMPLATE_MISSING` / `template_not_registered`，错误文本列出已注册的 id。
 - PNG 读取失败或 `override_image` 失败会中止工厂，抛 `DEVICE_RECOGNITION_TEMPLATE_MISSING` / `template_load_failed`。
 - 子目录不递归；只收 `.png`（大小写不敏感）。

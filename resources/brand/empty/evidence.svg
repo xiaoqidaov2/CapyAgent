@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240" role="img" aria-labelledby="evidence-title evidence-desc">
+  <title id="evidence-title">还没有证据</title>
+  <desc id="evidence-desc">一张带山形画面的证据卡片与勾选徽章，提示运行一次即可收集可审查的证据。</desc>
+  <rect width="320" height="240" fill="#FFFFFF"/>
+  <rect x="16" y="16" width="288" height="208" rx="16" fill="#FFFFFF" stroke="#171717" stroke-width="3"/>
+
+  <g id="evidence-art">
+    <rect x="92" y="46" width="136" height="94" rx="12" fill="#F1C99C" stroke="#171717" stroke-width="3"/>
+    <rect x="104" y="58" width="112" height="70" rx="8" fill="#FFFFFF" stroke="#171717" stroke-width="2.5"/>
+    <path d="M108 118 L138 86 L160 108 L176 92 L212 118 Z" fill="#B87949" stroke="#171717" stroke-width="2.5" stroke-linejoin="round"/>
+    <circle cx="184" cy="76" r="8" fill="#F1C99C" stroke="#171717" stroke-width="2.5"/>
+    <path d="M126 50 V36 H158 V50" fill="none" stroke="#171717" stroke-width="4" stroke-linejoin="round"/>
+    <circle cx="222" cy="128" r="22" fill="#B87949" stroke="#171717" stroke-width="3"/>
+    <path d="M212 128 L219 135 L233 119" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <text x="160" y="178" text-anchor="middle" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#171717">还没有证据</text>
+  <text x="160" y="202" text-anchor="middle" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#171717">运行一次，收集可审查的证据</text>
+</svg>

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240" role="img" aria-labelledby="wizard-discover-title wizard-discover-desc">
+  <title id="wizard-discover-title">首次使用向导：发现模型</title>
+  <desc id="wizard-discover-desc">第 2 步的放大镜与候选模型节点，提示选择可用模型与服务地址。</desc>
+  <rect width="320" height="240" fill="#FFFFFF"/>
+  <rect x="16" y="16" width="288" height="208" rx="16" fill="#FFFFFF" stroke="#171717" stroke-width="3"/>
+  <circle cx="86" cy="94" r="46" fill="#F1C99C" stroke="#171717" stroke-width="3"/>
+  <circle cx="78" cy="86" r="24" fill="#FFFFFF" stroke="#171717" stroke-width="3"/>
+  <path d="M96 104 L118 126" fill="none" stroke="#B87949" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="78" cy="86" r="7" fill="#B87949"/>
+  <circle cx="150" cy="72" r="10" fill="#FFFFFF" stroke="#171717" stroke-width="2.5"/>
+  <circle cx="176" cy="104" r="10" fill="#B87949" stroke="#171717" stroke-width="2.5"/>
+  <circle cx="148" cy="126" r="10" fill="#F1C99C" stroke="#171717" stroke-width="2.5"/>
+  <circle cx="222" cy="78" r="22" fill="#B87949" stroke="#171717" stroke-width="3"/>
+  <text x="222" y="86" text-anchor="middle" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="22" font-weight="700" fill="#FFFFFF">2</text>
+  <text x="48" y="168" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#171717">第 2 步 · 发现模型</text>
+  <text x="48" y="198" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#171717">选择可用模型与服务地址</text>
+</svg>

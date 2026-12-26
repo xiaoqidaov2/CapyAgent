@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120" viewBox="0 0 160 120" role="img" aria-labelledby="status-done-title status-done-desc">
+  <title id="status-done-title">状态：完成</title>
+  <desc id="status-done-desc">方圆角底上的勾选图形配文字「完成」，表示本次执行已成功结束。</desc>
+  <rect width="160" height="120" fill="#FFFFFF"/>
+  <rect x="8" y="8" width="144" height="104" rx="16" fill="#FFFFFF" stroke="#171717" stroke-width="3"/>
+  <rect x="56" y="22" width="48" height="48" rx="14" fill="#F1C99C" stroke="#171717" stroke-width="3"/>
+  <path d="M64 46 L76 58 L98 34" fill="none" stroke="#B87949" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="80" y="98" text-anchor="middle" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="15" font-weight="700" fill="#171717">完成</text>
+</svg>

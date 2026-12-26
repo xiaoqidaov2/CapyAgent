@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120" viewBox="0 0 160 120" role="img" aria-labelledby="status-blocked-title status-blocked-desc">
+  <title id="status-blocked-title">状态：已阻止</title>
+  <desc id="status-blocked-desc">八角形停止牌与斜杠配文字「已阻止」，表示动作被护栏拒绝。</desc>
+  <rect width="160" height="120" fill="#FFFFFF"/>
+  <rect x="8" y="8" width="144" height="104" rx="16" fill="#FFFFFF" stroke="#171717" stroke-width="3"/>
+  <path d="M64 22 H96 L108 34 V58 L96 70 H64 L52 58 V34 Z" fill="#F1C99C" stroke="#171717" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M64 34 L96 58 M96 34 L64 58" fill="none" stroke="#B87949" stroke-width="7" stroke-linecap="round"/>
+  <text x="80" y="98" text-anchor="middle" font-family="'DejaVu Sans', 'Noto Sans CJK SC', sans-serif" font-size="15" font-weight="700" fill="#171717">已阻止</text>
+</svg>

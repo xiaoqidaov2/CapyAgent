@@ -30,7 +30,7 @@ import {
   tapAction,
 } from './fixtures.js';
 
-const ROOT = resolve(tmpdir(), 'lingyi-work-unit');
+const ROOT = resolve(tmpdir(), 'capyagent-work-unit');
 
 function workRequest(overrides: Partial<RunRequest> = {}): RunRequest {
   return runRequestSchema.parse({
@@ -40,7 +40,6 @@ function workRequest(overrides: Partial<RunRequest> = {}): RunRequest {
     goal: { text: 'read the project file' },
     params: {},
     authorizationRefs: [],
-    budget: { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 100_000 },
     modelProfileId: 'profile-test',
     ...overrides,
   });
@@ -157,7 +156,7 @@ function historyLayer(): HistoryLayer {
   };
 }
 
-test('work runs without a window: no probe, no screenshot, host tools only', async () => {
+test('work runs without a window: no probe, no screenshot, device tools wait for acquisition', async () => {
   const harness = makeHarness();
   const clock = new FakeClock();
   const device = new FakeDevice(clock);
@@ -249,7 +248,8 @@ test('work runs without a window: no probe, no screenshot, host tools only', asy
   assert.ok(firstInput !== undefined);
   assert.equal(firstInput.mode, 'work');
   assert.deepEqual(firstInput.tools, [...WORK_TOOL_NAMES]);
-  assert.ok(!firstInput.tools.includes('tap' as ToolName));
+  assert.ok(firstInput.tools.includes('tap' as ToolName));
+  assert.ok(firstInput.tools.includes('acquireWindow' as ToolName));
   assert.equal(firstInput.package.observation.frame, null);
   assert.deepEqual(firstInput.package.history.turns, []);
   assert.match(
@@ -280,9 +280,10 @@ test('work runs without a window: no probe, no screenshot, host tools only', asy
   }
   assert.ok(
     eventsOfType(events, 'guard.rejected').some(
-      (event) => event.check === 'tool_whitelist' && event.detail === 'unknown_tool',
+      (event) => event.check === 'window_state' && event.detail === 'window_not_acquired',
     ),
   );
+  assert.equal(device.clicks.length, 0);
 });
 
 test('work decision packages carry the trimmed session history and its 10% layer', async () => {
@@ -382,7 +383,8 @@ test('the work system policy names roots and approval floors', () => {
   assert.match(policy, /writeFile, applyPatch, deletePath, movePath and shell always need/);
 });
 
-test('the window whitelist remains the full tool set', () => {
+test('the window and work whitelists share the unified tool set', () => {
   assert.equal(TOOL_NAMES.includes('tap'), true);
-  assert.equal(WORK_TOOL_NAMES.includes('tap' as ToolName), false);
+  assert.equal(WORK_TOOL_NAMES.includes('tap' as ToolName), true);
+  assert.equal(WORK_TOOL_NAMES.includes('acquireWindow' as ToolName), true);
 });

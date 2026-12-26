@@ -1,5 +1,11 @@
 import type { EvidenceRef, FrameRef } from '../../contracts/common.js';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
+import {
+  MEMORY_MAX_RECALL,
+  MEMORY_MAX_RECALL_TOKENS,
+  type MemoryRecall,
+  memoryContextLines,
+} from '../../contracts/memory.js';
 import type {
   AnchorHit,
   ConstraintsLayer,
@@ -14,24 +20,41 @@ import type {
 } from '../../contracts/model.js';
 import { EMPTY_HISTORY_LAYER } from '../../contracts/model.js';
 import type { LayerTokens, LedgerDiff, StateLedger } from '../../contracts/run.js';
-import { estimateImageTokens, estimateTextTokens } from '../../contracts/tokens.js';
+import {
+  computeUsableContextBudget,
+  estimateImageTokens,
+  estimateTextTokens,
+  type ModelLimitSource,
+  type UsableContextBudget,
+} from '../../contracts/tokens.js';
 import type { AssertionResult } from '../../contracts/workflow.js';
 
-export { estimateTextTokens } from '../../contracts/tokens.js';
+export {
+  CONSERVATIVE_CONTEXT_WINDOW_TOKENS,
+  CONSERVATIVE_LIMIT_NOTICE,
+  CONSERVATIVE_MAX_OUTPUT_TOKENS,
+  CONTEXT_SAFETY_MARGIN_RATIO,
+  computeUsableContextBudget,
+  estimateTextTokens,
+  type ModelLimitSource,
+  type UsableContextBudget,
+} from '../../contracts/tokens.js';
 
 /**
- * Decision-package assembly (TRD §4.9, LY-19/LY-20).
+ * Decision-package assembly (TRD §4.9, LY-19/LY-20; T09).
  *
- * Six layers with fixed shares of the model's usable window. Constraints and
- * goal are never compressed; the other layers are trimmed deterministically in
- * this order: trajectory, skill, observation lists, ledger. If the minimal
- * package still does not fit, assembly fails loudly — it never truncates the
- * constraints or goal and never pretends the package fits.
+ * Budget: resolve effective limits under the local conservative policy (unknown
+ * limits trial-fit against 8192 context / 1024 output with an explicit "not a
+ * service commitment" notice), deduct the real system/tools cost, the output
+ * reserve and a 10% safety margin, then split the usable window into fixed
+ * shares. Constraints and goal are never compressed; the remaining layers are
+ * deduped, archived and trimmed in a deterministic order. If the minimal
+ * package still does not fit, assembly fails loudly and explains the shortfall.
  *
  * Token counts are conservative estimates (ASCII ≈ 4 chars/token, non-ASCII ≈
- * 1 token/char, image tokens by frame-size table). They are deterministic so
- * tests and budgets are reproducible; calibration against a real endpoint
- * belongs to the model adapter, not to this pure assembler.
+ * 1 token/char, image tokens by frame-size table) and may be calibrated by a
+ * model-scoped provider usage factor. The fixed prefix (constraints, goal,
+ * skill) precedes changing layers so prompt caches stay useful.
  */
 
 const MAX_TRAJECTORY_SUMMARIES = 2;
@@ -52,10 +75,35 @@ export const MAX_HISTORY_EVIDENCE = 6;
 export const MAX_HISTORY_EVIDENCE_CHARS = 200;
 
 export type ContextBudget = {
-  contextWindowTokens: number;
-  maxOutputTokens: number;
-  /** Tool schemas, system prompt and safety margin; defaults to 5% (max 1024). */
+  /** Explicit endpoint/configured limits; absent/null means unknown. */
+  contextWindowTokens?: number | null;
+  maxOutputTokens?: number | null;
+  contextWindowSource?: ModelLimitSource;
+  maxOutputSource?: ModelLimitSource;
+  /** Actual system prompt and tool schema cost, deducted before layer shares. */
+  systemPromptTokens?: number;
+  toolSchemaTokens?: number;
+  /** Fixed cost of explicit attachments, separate from the latest observation frame. */
+  explicitImageTokens?: number;
+  /** Explicit safety margin override; defaults to 10% of the effective window. */
   reserveTokens?: number;
+  safetyMarginRatio?: number;
+};
+
+/** Scoped factual memory input; advisory only, never an authorization grant. */
+export type ContextMemoryInput = {
+  recall?: MemoryRecall;
+  lines?: readonly string[];
+  considered?: number;
+  capTokens?: number;
+};
+
+export type ContextCalibrationInput = {
+  factor?: number;
+  previous?: {
+    estimatedTokens: number;
+    actualInputTokens: number | null;
+  };
 };
 
 /** One observation retained for history; only `frame` survives into the package. */
@@ -80,6 +128,81 @@ export type ContextInput = {
   sessionHistory?: HistoryLayer;
   trajectory: TrajectoryLayer;
   maxHistoryFrames?: number;
+  /** Recalled facts counted against the ledger layer with the 512-token cap. */
+  memory?: ContextMemoryInput;
+  /** Provenance labels for trajectory summaries (e.g. `model.summary@step-003`). */
+  summarySources?: readonly string[];
+  /** Provider-usage calibration from earlier calls for the same model. */
+  calibration?: ContextCalibrationInput;
+  /** Internal: one bounded recompression after a provider overflow error. */
+  overflowRetry?: boolean;
+};
+
+export type ContextLayerName =
+  | 'constraints'
+  | 'goal'
+  | 'skill'
+  | 'ledger'
+  | 'observation'
+  | 'trajectory'
+  | 'history';
+
+export type ContextCompressionAction =
+  | 'dedupe'
+  | 'evict'
+  | 'truncate'
+  | 'drop'
+  | 'summarize'
+  | 'archive'
+  | 'sanitize'
+  | 'retry';
+
+export type ContextDropReason =
+  | 'duplicate_frame'
+  | 'duplicate_tool_output'
+  | 'stale_observation'
+  | 'evidence_archived'
+  | 'history_over_budget'
+  | 'trajectory_over_budget'
+  | 'skill_over_budget'
+  | 'observation_over_budget'
+  | 'ledger_stale'
+  | 'ledger_over_budget'
+  | 'memory_over_cap'
+  | 'summary_sanitized'
+  | 'overflow_retry';
+
+export type ContextCompressionEvent = {
+  layer: ContextLayerName | 'memory' | 'package';
+  action: ContextCompressionAction;
+  reason: ContextDropReason;
+  beforeTokens: number;
+  afterTokens: number;
+  dropped?: number;
+  detail?: string;
+};
+
+export type ContextDropReasonSummary = {
+  reason: ContextDropReason;
+  count: number;
+  tokensFreed: number;
+};
+
+export type ContextLayerSource = {
+  layer: ContextLayerName | 'memory';
+  origin: string;
+  tokens: number;
+  /** Summary provenance labels for `trajectory`/`history` summaries. */
+  summarySources?: readonly string[];
+  dropped?: number;
+  archivedEvidence?: number;
+};
+
+export type ContextSummaryProvenance = {
+  layer: 'trajectory' | 'history';
+  index: number;
+  source: string;
+  tokens: number;
 };
 
 export type ContextReport = {
@@ -87,7 +210,64 @@ export type ContextReport = {
   layerTokens: LayerTokens;
   compressed: boolean;
   degraded: boolean;
+  /** Effective (possibly conservative) limits used for this package. */
+  contextWindowTokens: number;
+  maxOutputTokens: number;
+  limitSource: {
+    contextWindow: UsableContextBudget['contextWindowSource'];
+    maxOutputTokens: UsableContextBudget['maxOutputSource'];
+    conservative: boolean;
+    notice?: string;
+  };
+  budget: {
+    systemPromptTokens: number;
+    toolSchemaTokens: number;
+    explicitImageTokens?: number;
+    outputReserveTokens: number;
+    safetyMarginTokens: number;
+    availableTokens: number;
+    remainingTokens: number;
+  };
+  /** Estimated raw input tokens before calibration and calibrated total. */
+  calibration: {
+    factor: number;
+    rawTotalTokens: number;
+    calibratedTotalTokens: number;
+    previousActualInputTokens?: number | null;
+    previousErrorRatio?: number;
+  };
+  /** Fixed prefix (constraints/goal/skill) stays first for prompt caching. */
+  cachedPrefix: {
+    layers: readonly ContextLayerName[];
+    tokens: number;
+  };
+  dynamicTokens: number;
+  sources: ContextLayerSource[];
+  compressionEvents: ContextCompressionEvent[];
+  dropReasons: ContextDropReasonSummary[];
+  archivedEvidence: EvidenceRef[];
+  summaries: ContextSummaryProvenance[];
+  memory: {
+    lines: string[];
+    tokens: number;
+    capTokens: number;
+    truncated: boolean;
+    considered?: number;
+  };
+  overflowRetry: boolean;
 };
+
+export const CONTEXT_LAYER_ORDER: readonly ContextLayerName[] = [
+  'constraints',
+  'goal',
+  'skill',
+  'ledger',
+  'observation',
+  'trajectory',
+  'history',
+];
+
+export const CACHED_PREFIX_LAYERS: readonly ContextLayerName[] = ['constraints', 'goal', 'skill'];
 
 export type ContextResult = {
   package: DecisionPackage;
@@ -371,55 +551,413 @@ function historyEvidence(
   return evidence;
 }
 
+const SUMMARY_REDACTIONS: readonly RegExp[] = [
+  /\b(?:sk|pk|rk|ghp|gho|ghs|ghu|xox[baprs])[-_][A-Za-z0-9_-]{8,}\b/gi,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/gi,
+  /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|credential)\b\s*[:=]\s*[^\s,;]+/gi,
+  /\bauth_(?:id|ref|token)?[A-Za-z0-9_-]*\b/gi,
+  /\bauth-[A-Za-z0-9_-]{4,}\b/gi,
+  /\bauthorizationRef\s*[:=]\s*[^\s,;]+/gi,
+  /\b(?:temporary|temp|one[- ]time)\s+authori[sz]ation\b[^\n]*/gi,
+  /[\w.+-]+@[\w-]+\.[A-Za-z]{2,}/g,
+  /\b\d{3}[- ]\d{2}[- ]\d{4}\b/g,
+  /\b(?:\d[ -]*?){13,19}\b/g,
+];
+
+/**
+ * Summaries are model-authored text, but they must still never persist
+ * credentials, temporary authorization references or personal identifiers.
+ * Redacted content is replaced rather than silently trusted.
+ */
+export function sanitizeSummaryText(text: string): { text: string; redacted: boolean } {
+  let redacted = false;
+  let next = text;
+  for (const pattern of SUMMARY_REDACTIONS) {
+    next = next.replace(pattern, () => {
+      redacted = true;
+      return '[redacted]';
+    });
+  }
+  return { text: next.trim(), redacted };
+}
+
+function normalizeMemory(input: ContextMemoryInput | undefined): ContextReport['memory'] {
+  const capTokens = Math.max(
+    0,
+    Math.min(
+      MEMORY_MAX_RECALL_TOKENS,
+      typeof input?.capTokens === 'number' && Number.isFinite(input.capTokens)
+        ? Math.floor(input.capTokens)
+        : MEMORY_MAX_RECALL_TOKENS,
+    ),
+  );
+  const rawLines =
+    input?.lines !== undefined
+      ? [...input.lines]
+      : input?.recall !== undefined
+        ? memoryContextLines(input.recall)
+        : [];
+  const lines = rawLines
+    .slice(0, MEMORY_MAX_RECALL)
+    .map((line) => sanitizeSummaryText(line).text)
+    .filter((line) => line.length > 0);
+  let truncated = rawLines.length > lines.length;
+  const kept: string[] = [];
+  let tokens = 0;
+  for (const line of lines) {
+    const lineTokens = estimateTextTokens(line);
+    if (tokens + lineTokens <= capTokens) {
+      kept.push(line);
+      tokens += lineTokens;
+      continue;
+    }
+    const remaining = capTokens - tokens;
+    if (remaining > 0) {
+      const cut = truncateText(line, remaining);
+      kept.push(cut);
+      tokens += estimateTextTokens(cut);
+    }
+    truncated = true;
+    break;
+  }
+  return {
+    lines: kept,
+    tokens,
+    capTokens,
+    truncated,
+    ...(input?.considered === undefined ? {} : { considered: input.considered }),
+  };
+}
+
+function trimMemoryToTokens(
+  memory: ContextReport['memory'],
+  maxTokens: number,
+): { memory: ContextReport['memory']; dropped: number } {
+  const kept: string[] = [];
+  let tokens = 0;
+  let dropped = 0;
+  for (const line of memory.lines) {
+    const lineTokens = estimateTextTokens(line);
+    if (tokens + lineTokens <= maxTokens) {
+      kept.push(line);
+      tokens += lineTokens;
+      continue;
+    }
+    dropped += 1;
+  }
+  const truncated = memory.truncated || dropped > 0 || kept.length < memory.lines.length;
+  return {
+    memory: { ...memory, lines: kept, tokens, truncated },
+    dropped,
+  };
+}
+
+function dedupeTrajectoryLayer(layer: TrajectoryLayer): {
+  layer: TrajectoryLayer;
+  droppedSteps: number;
+  droppedSummaries: number;
+  droppedToolResult: boolean;
+} {
+  const steps: TrajectoryStep[] = [];
+  let droppedSteps = 0;
+  for (const step of layer.steps) {
+    const previous = steps.at(-1);
+    if (
+      previous !== undefined &&
+      previous.actionKind === step.actionKind &&
+      previous.result === step.result &&
+      previous.brief === step.brief
+    ) {
+      const repeatCount = (previous.repeatCount ?? 1) + (step.repeatCount ?? 1);
+      const evidence = [
+        ...new Map(
+          [...(previous.evidence ?? []), ...(step.evidence ?? [])].map((item) => [
+            `${item.stepId}:${item.frameSha256}`,
+            item,
+          ]),
+        ).values(),
+      ];
+      steps[steps.length - 1] = {
+        ...step,
+        repeatCount,
+        ...(evidence.length === 0 ? {} : { evidence }),
+      };
+      droppedSteps += 1;
+      continue;
+    }
+    steps.push(step);
+  }
+  let summaries: string[] = [];
+  let droppedSummaries = 0;
+  for (const summary of layer.summaries) {
+    if (summaries.at(-1) === summary) {
+      droppedSummaries += 1;
+      continue;
+    }
+    summaries.push(summary);
+  }
+  if (summaries.length > MAX_TRAJECTORY_SUMMARIES) {
+    droppedSummaries += summaries.length - MAX_TRAJECTORY_SUMMARIES;
+    summaries = summaries.slice(-MAX_TRAJECTORY_SUMMARIES);
+  }
+  const droppedToolResult = layer.toolResult?.cached === true;
+  return {
+    layer: {
+      steps,
+      summaries,
+      ...(layer.toolResult === undefined || droppedToolResult
+        ? {}
+        : { toolResult: layer.toolResult }),
+    },
+    droppedSteps,
+    droppedSummaries,
+    droppedToolResult,
+  };
+}
+
+function calibratedTokens(rawTokens: number, factor: number): number {
+  return Math.max(0, Math.round(rawTokens * factor));
+}
+
+function resolveCalibrationFactor(input: ContextCalibrationInput | undefined): number {
+  const factor = input?.factor;
+  if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) return 1;
+  return Math.min(4, Math.max(0.25, factor));
+}
+
+function summaryProvenance(
+  layer: 'trajectory' | 'history',
+  items: readonly string[],
+  sources: readonly (string | undefined)[] | undefined,
+): ContextSummaryProvenance[] {
+  return items.map((text, index) => ({
+    layer,
+    index,
+    source:
+      sources?.[index]?.trim() ||
+      (layer === 'history' ? 'session_summary' : `stage_summary#${index + 1}`),
+    tokens: estimateTextTokens(text),
+  }));
+}
+
+function pushArchive(archive: Map<string, EvidenceRef>, stepId: string, frame: FrameRef): void {
+  const key = `${stepId}:${frame.sha256}`;
+  if (archive.has(key)) return;
+  archive.set(key, { stepId, frameSha256: frame.sha256 });
+}
+
 export function assembleDecisionPackage(input: ContextInput): ContextResult {
   const { budget } = input;
-  const reserve =
-    budget.reserveTokens ??
-    Math.min(1024, Math.max(128, Math.floor(budget.contextWindowTokens * 0.05)));
-  const available = budget.contextWindowTokens - budget.maxOutputTokens - reserve;
+  const factor = resolveCalibrationFactor(input.calibration);
+  const overflowRetry = input.overflowRetry === true;
+  const systemPromptTokens =
+    budget.systemPromptTokens ?? estimateTextTokens(input.constraints.systemPolicy);
+  const toolSchemaTokens = budget.toolSchemaTokens ?? estimateJsonTokens(input.constraints.tools);
+  const budgetPolicy = computeUsableContextBudget({
+    contextWindowTokens: budget.contextWindowTokens,
+    maxOutputTokens: budget.maxOutputTokens,
+    contextWindowSource: budget.contextWindowSource,
+    maxOutputSource: budget.maxOutputSource,
+    systemPromptTokens,
+    toolSchemaTokens,
+    ...(budget.reserveTokens === undefined ? {} : { reserveTokens: budget.reserveTokens }),
+    ...(budget.safetyMarginRatio === undefined
+      ? {}
+      : { safetyMarginRatio: budget.safetyMarginRatio }),
+  });
+  const explicitImageTokens = budget.explicitImageTokens ?? 0;
+  const available = budgetPolicy.availableTokens - explicitImageTokens;
   if (available <= 0) {
-    throw new LingyiError(
+    const images = explicitImageTokens === 0 ? '' : `, explicit images (${explicitImageTokens})`;
+    throw new CapyAgentError(
       ERROR.MODEL_CAPABILITY_UNSUPPORTED,
-      `context window ${budget.contextWindowTokens} leaves no room after output and reserves`,
+      `context window ${budgetPolicy.contextWindowTokens} leaves no room after system/tools (${systemPromptTokens}+${toolSchemaTokens})${images}, output (${budgetPolicy.maxOutputTokens}) and ${budgetPolicy.safetyMarginTokens}-token safety margin`,
       { detail: 'context_window_exceeded' },
     );
   }
 
   // TRD §4.9: constraints+goal 15%, skill 20%, ledger 15%, observation 30%,
   // trajectory 20% (hard cap). With session history the trajectory share is split
-  // 10% history + 10% trajectory; the total stays 20%.
-  const sessionHistory = normalizeHistoryLayer(input.sessionHistory ?? EMPTY_HISTORY_LAYER);
-  const hasHistory = sessionHistory.turns.length > 0 || sessionHistory.summary !== undefined;
+  // 10% history + 10% trajectory; the total stays 20%.  A single post-overflow
+  // recompression tightens the dynamic shares while leaving constraints/goal intact.
+  const capBase = overflowRetry ? Math.floor(available * 0.85) : available;
+  const hasHistoryInput =
+    input.sessionHistory !== undefined &&
+    (input.sessionHistory.turns.length > 0 || input.sessionHistory.summary !== undefined);
   const caps = {
-    constraintsGoal: Math.floor(available * 0.15),
-    skill: Math.floor(available * 0.2),
-    ledger: Math.floor(available * 0.15),
-    observation: Math.floor(available * 0.3),
-    trajectory: Math.floor(available * (hasHistory ? 0.1 : 0.2)),
-    history: Math.floor(available * (hasHistory ? 0.1 : 0)),
+    constraintsGoal: Math.floor(capBase * 0.15),
+    skill: Math.floor(capBase * 0.2),
+    ledger: Math.floor(capBase * 0.15),
+    observation: Math.floor(capBase * 0.3),
+    trajectory: Math.floor(capBase * (hasHistoryInput ? 0.1 : 0.2)),
+    history: Math.floor(capBase * (hasHistoryInput ? 0.1 : 0)),
   };
+  const rawCap = (cap: number): number => Math.max(1, Math.floor(cap / factor));
 
+  const events: ContextCompressionEvent[] = [];
   let compressed = false;
   let degraded = false;
-
-  let history = sessionHistory;
-  if (hasHistory && (history.turns.length > MAX_HISTORY_TURNS || history.tokens > caps.history)) {
-    history = trimHistory(history, caps.history);
+  const recordEvent = (
+    layer: ContextCompressionEvent['layer'],
+    action: ContextCompressionAction,
+    reason: ContextDropReason,
+    beforeTokens: number,
+    afterTokens: number,
+    options: { dropped?: number; detail?: string; degraded?: boolean } = {},
+  ): void => {
+    events.push({
+      layer,
+      action,
+      reason,
+      beforeTokens,
+      afterTokens,
+      ...(options.dropped === undefined ? {} : { dropped: options.dropped }),
+      ...(options.detail === undefined ? {} : { detail: options.detail }),
+    });
     compressed = true;
-    degraded = true;
+    if (options.degraded === true) degraded = true;
+  };
+
+  if (overflowRetry) {
+    recordEvent('package', 'retry', 'overflow_retry', available, capBase, {
+      detail: 'bounded single recompression after provider overflow',
+    });
   }
 
+  // Normalize and sanitize summaries before any trimming.  Sensitive or
+  // temporary-authorization text is redacted, never summarized onward.
+  let sessionHistory = normalizeHistoryLayer(input.sessionHistory ?? EMPTY_HISTORY_LAYER);
+  if (sessionHistory.summary !== undefined) {
+    const sanitized = sanitizeSummaryText(sessionHistory.summary);
+    if (sanitized.redacted) {
+      const before = estimateTextTokens(sessionHistory.summary);
+      const next: Omit<HistoryLayer, 'tokens'> = {
+        turns: sessionHistory.turns,
+        ...(sanitized.text.length === 0 ? {} : { summary: sanitized.text }),
+        compressed: sessionHistory.compressed,
+        droppedTurns: sessionHistory.droppedTurns,
+      };
+      sessionHistory = {
+        ...next,
+        tokens: estimateHistoryTokens(next),
+      };
+      recordEvent(
+        'history',
+        'sanitize',
+        'summary_sanitized',
+        before,
+        estimateTextTokens(sanitized.text),
+        {
+          detail: 'sensitive or temporary authorization text redacted',
+        },
+      );
+    }
+  }
+  const hasHistory = sessionHistory.turns.length > 0 || sessionHistory.summary !== undefined;
+
   let trajectory = input.trajectory;
-  if (estimateTrajectoryTokens(trajectory) > caps.trajectory) {
-    trajectory = trimTrajectory(trajectory, caps.trajectory);
-    compressed = true;
-    degraded = true;
+  const rawTrajectoryBefore = estimateTrajectoryTokens(trajectory);
+  const sanitizedSummaries: string[] = [];
+  let summarySanitized = false;
+  for (const summary of trajectory.summaries) {
+    const sanitized = sanitizeSummaryText(summary);
+    if (sanitized.redacted) summarySanitized = true;
+    if (sanitized.text.length > 0) sanitizedSummaries.push(sanitized.text);
+  }
+  if (summarySanitized) {
+    trajectory = { ...trajectory, summaries: sanitizedSummaries };
+    recordEvent(
+      'trajectory',
+      'sanitize',
+      'summary_sanitized',
+      rawTrajectoryBefore,
+      estimateTrajectoryTokens(trajectory),
+      { detail: 'sensitive or temporary authorization text redacted' },
+    );
+  }
+
+  let memory = normalizeMemory(input.memory);
+  if (memory.truncated) {
+    recordEvent('memory', 'truncate', 'memory_over_cap', memory.capTokens, memory.tokens, {
+      dropped: Math.max(
+        0,
+        (input.memory?.lines?.length ?? input.memory?.recall?.facts.length ?? 0) -
+          memory.lines.length,
+      ),
+      detail: 'memory recall capped at 3 facts / 512 tokens',
+    });
   }
 
   const evidenceByStep = historyEvidence(
     input.history ?? [],
     input.maxHistoryFrames ?? MAX_HISTORY_FRAMES,
   );
+  const archive = new Map<string, EvidenceRef>();
+
+  const historyRecords = input.history ?? [];
+  const dedupedHistory = dedupeObservationRecords(historyRecords);
+  const keptHistoryIds = new Set(dedupedHistory.map((record) => record.stepId));
+  const duplicates = historyRecords.filter((record) => !keptHistoryIds.has(record.stepId));
+  const maxHistoryFrames = input.maxHistoryFrames ?? MAX_HISTORY_FRAMES;
+  const olderHistory = dedupedHistory.slice(
+    0,
+    Math.max(0, dedupedHistory.length - maxHistoryFrames),
+  );
+  for (const record of [...duplicates, ...olderHistory]) {
+    pushArchive(archive, record.stepId, record.frame);
+  }
+
+  // Initial over-budget pass: dedupe stale frames/tool outputs and archive
+  // evidence references before any semantic compression.
+  const initialRawTotal =
+    estimateJsonTokens(input.constraints) +
+    estimateJsonTokens(input.goal) +
+    estimateSkillTokens(input.skill) +
+    estimateJsonTokens(input.ledger) +
+    estimateObservationTokens(input.latest) +
+    rawTrajectoryBefore +
+    sessionHistory.tokens +
+    memory.tokens;
+  const overInitial = overflowRetry || initialRawTotal > available;
+  if (overInitial && duplicates.length > 0) {
+    recordEvent(
+      'history',
+      'dedupe',
+      'duplicate_frame',
+      estimateJsonTokens(duplicates),
+      estimateJsonTokens(dedupedHistory),
+      { dropped: duplicates.length, detail: 'repeated frame signatures collapse to change points' },
+    );
+  }
+  if (overInitial && olderHistory.length > 0) {
+    recordEvent('history', 'archive', 'stale_observation', estimateJsonTokens(olderHistory), 0, {
+      dropped: olderHistory.length,
+      detail: 'older observations kept as evidence references only',
+    });
+  }
+  if (overInitial || rawTrajectoryBefore > rawCap(caps.trajectory)) {
+    const deduped = dedupeTrajectoryLayer(trajectory);
+    if (deduped.droppedSteps > 0 || deduped.droppedSummaries > 0 || deduped.droppedToolResult) {
+      trajectory = deduped.layer;
+      recordEvent(
+        'trajectory',
+        'dedupe',
+        deduped.droppedToolResult ? 'duplicate_tool_output' : 'duplicate_frame',
+        rawTrajectoryBefore,
+        estimateTrajectoryTokens(trajectory),
+        {
+          dropped:
+            deduped.droppedSteps + deduped.droppedSummaries + (deduped.droppedToolResult ? 1 : 0),
+          degraded: true,
+          detail: deduped.droppedToolResult
+            ? 'cached tool output replaced by artifact reference'
+            : 'repeated trajectory steps/summaries folded',
+        },
+      );
+    }
+  }
+
   if (evidenceByStep.size > 0) {
     trajectory = {
       ...trajectory,
@@ -431,65 +969,394 @@ export function assembleDecisionPackage(input: ContextInput): ContextResult {
     };
   }
 
-  let skill = input.skill;
-  if (estimateSkillTokens(skill) > caps.skill) {
-    skill = trimSkill(skill, caps.skill);
-    compressed = true;
-    degraded = true;
+  // 1) History: keep at most the latest three rounds plus a sourced summary.
+  let history = sessionHistory;
+  const historyCapRaw = rawCap(caps.history);
+  if (hasHistory && (history.turns.length > MAX_HISTORY_TURNS || history.tokens > historyCapRaw)) {
+    const beforeTurns = history.turns.length;
+    const beforeTokens = history.tokens;
+    history = trimHistory(history, historyCapRaw);
+    recordEvent(
+      'history',
+      beforeTurns > history.turns.length ? 'drop' : 'truncate',
+      'history_over_budget',
+      beforeTokens,
+      history.tokens,
+      {
+        dropped: Math.max(0, beforeTurns - history.turns.length),
+        degraded: true,
+        detail: 'only the recent three rounds and a sourced summary survive',
+      },
+    );
   }
 
+  // 2) Trajectory (including latest tool output) and duplicate tool output.
+  const trajectoryCapRaw = rawCap(caps.trajectory);
+  if (estimateTrajectoryTokens(trajectory) > trajectoryCapRaw) {
+    const before = estimateTrajectoryTokens(trajectory);
+    const beforeSteps = trajectory.steps.length;
+    trajectory = trimTrajectory(trajectory, trajectoryCapRaw);
+    recordEvent(
+      'trajectory',
+      'truncate',
+      'trajectory_over_budget',
+      before,
+      estimateTrajectoryTokens(trajectory),
+      {
+        dropped: Math.max(0, beforeSteps - trajectory.steps.length),
+        degraded: true,
+      },
+    );
+  }
+
+  // 3) Skill guidance: keep the most relevant prefix, truncate the tail.
+  let skill = input.skill;
+  const skillCapRaw = rawCap(caps.skill);
+  if (estimateSkillTokens(skill) > skillCapRaw) {
+    const before = estimateSkillTokens(skill);
+    const beforeCount = skill.sections.length;
+    skill = trimSkill(skill, skillCapRaw);
+    recordEvent('skill', 'truncate', 'skill_over_budget', before, estimateSkillTokens(skill), {
+      dropped: Math.max(0, beforeCount - skill.sections.length),
+      degraded: true,
+      detail: 'irrelevant skill sections dropped before core context',
+    });
+  }
+
+  // 4) Observation: cap OCR/anchors/assertions, then trim old observations.
   let observation = input.latest;
+  const beforeObsCaps = estimateObservationTokens(observation);
+  let droppedObsItems = 0;
   if (observation.ocr.length > MAX_OCR_HITS) {
+    droppedObsItems += observation.ocr.length - MAX_OCR_HITS;
     observation = { ...observation, ocr: observation.ocr.slice(0, MAX_OCR_HITS) };
-    compressed = true;
   }
   if (observation.anchors.length > MAX_ANCHOR_HITS) {
+    droppedObsItems += observation.anchors.length - MAX_ANCHOR_HITS;
     observation = { ...observation, anchors: observation.anchors.slice(0, MAX_ANCHOR_HITS) };
-    compressed = true;
   }
   if (observation.assertions.length > MAX_ASSERTIONS) {
-    observation = { ...observation, assertions: observation.assertions.slice(0, MAX_ASSERTIONS) };
-    compressed = true;
+    droppedObsItems += observation.assertions.length - MAX_ASSERTIONS;
+    observation = {
+      ...observation,
+      assertions: observation.assertions.slice(0, MAX_ASSERTIONS),
+    };
   }
-  if (estimateObservationTokens(observation) > caps.observation) {
-    observation = trimObservation(observation, caps.observation);
-    compressed = true;
+  if (droppedObsItems > 0) {
+    recordEvent(
+      'observation',
+      'evict',
+      'stale_observation',
+      beforeObsCaps,
+      estimateObservationTokens(observation),
+      {
+        dropped: droppedObsItems,
+        detail: 'OCR/anchors/assertion lists capped so the frame is never crowded out',
+      },
+    );
+  }
+  const observationCapRaw = rawCap(caps.observation);
+  if (estimateObservationTokens(observation) > observationCapRaw) {
+    const before = estimateObservationTokens(observation);
+    const beforeOcr = observation.ocr.length;
+    const beforeAnchors = observation.anchors.length;
+    const beforeAssertions = observation.assertions.length;
+    observation = trimObservation(observation, observationCapRaw);
+    recordEvent(
+      'observation',
+      'truncate',
+      'observation_over_budget',
+      before,
+      estimateObservationTokens(observation),
+      {
+        dropped:
+          Math.max(0, beforeOcr - observation.ocr.length) +
+          Math.max(0, beforeAnchors - observation.anchors.length) +
+          Math.max(0, beforeAssertions - observation.assertions.length),
+        detail: 'old OCR/anchor/assertion detail dropped before the latest frame',
+      },
+    );
   }
 
-  const protectedFields = new Set<string>();
-  for (const assertion of input.goal.goalAssertions) {
-    const field = 'ledgerField' in assertion ? assertion.ledgerField : undefined;
-    if (field !== undefined) protectedFields.add(field);
-  }
+  // 5) Ledger (plus memory tokens counted against the 15% ledger share).
   let ledger = input.ledger;
-  if (estimateJsonTokens(ledger) > caps.ledger) {
-    ledger = trimLedger(ledger, caps.ledger, protectedFields);
-    compressed = true;
+  const ledgerShareRaw = rawCap(caps.ledger);
+  const memoryShareRaw = Math.max(
+    0,
+    ledgerShareRaw - Math.min(ledgerShareRaw, estimateJsonTokens(ledger)),
+  );
+  if (memory.tokens > memoryShareRaw && memory.lines.length > 0) {
+    const beforeMemory = memory.tokens;
+    const trimmed = trimMemoryToTokens(memory, memoryShareRaw);
+    memory = trimmed.memory;
+    if (trimmed.dropped > 0 || beforeMemory !== memory.tokens) {
+      recordEvent('memory', 'drop', 'memory_over_cap', beforeMemory, memory.tokens, {
+        dropped: trimmed.dropped,
+        detail: 'memory lines reduced to keep ledger within its share',
+      });
+    }
+  }
+  const ledgerCapRaw = Math.max(1, ledgerShareRaw - memory.tokens);
+  if (estimateJsonTokens(ledger) > ledgerCapRaw) {
+    const before = estimateJsonTokens(ledger);
+    const beforeCount = Object.keys(ledger.entries).length;
+    const protectedFields = new Set<string>();
+    for (const assertion of input.goal.goalAssertions) {
+      const field = 'ledgerField' in assertion ? assertion.ledgerField : undefined;
+      if (field !== undefined) protectedFields.add(field);
+    }
+    const hadStale = Object.values(ledger.entries).some((entry) => entry.stale);
+    ledger = trimLedger(ledger, ledgerCapRaw, protectedFields);
+    const afterCount = Object.keys(ledger.entries).length;
+    recordEvent(
+      'ledger',
+      'evict',
+      hadStale ? 'ledger_stale' : 'ledger_over_budget',
+      before,
+      estimateJsonTokens(ledger),
+      {
+        dropped: Math.max(0, beforeCount - afterCount),
+        detail: 'stale/low-confidence ledger entries dropped; goal-linked fields preserved',
+      },
+    );
   }
 
   const constraints = input.constraints;
   const goal = input.goal;
-  const layerTokens: LayerTokens = {
+  const rawLedgerOnly = estimateJsonTokens(ledger);
+  const rawLayerTokens: LayerTokens = {
     constraints: estimateJsonTokens(constraints),
     goal: estimateJsonTokens(goal),
     skill: estimateSkillTokens(skill),
-    ledger: estimateJsonTokens(ledger),
+    ledger: rawLedgerOnly + memory.tokens,
     observation: estimateObservationTokens(observation),
     trajectory: estimateTrajectoryTokens(trajectory),
     history: history.tokens,
   };
+  const calibratedLedgerOnly = calibratedTokens(rawLedgerOnly, factor);
+  const calibratedMemory = calibratedTokens(memory.tokens, factor);
+  const layerTokens: LayerTokens = {
+    constraints: calibratedTokens(rawLayerTokens.constraints, factor),
+    goal: calibratedTokens(rawLayerTokens.goal, factor),
+    skill: calibratedTokens(rawLayerTokens.skill, factor),
+    ledger: calibratedLedgerOnly + calibratedMemory,
+    observation: calibratedTokens(rawLayerTokens.observation, factor),
+    trajectory: calibratedTokens(rawLayerTokens.trajectory, factor),
+    history: calibratedTokens(rawLayerTokens.history, factor),
+  };
   const totalTokens = Object.values(layerTokens).reduce((sum, value) => sum + value, 0);
+  const rawTotalTokens = Object.values(rawLayerTokens).reduce((sum, value) => sum + value, 0);
 
   if (totalTokens > available) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.MODEL_CAPABILITY_UNSUPPORTED,
-      `decision package needs ${totalTokens} tokens but only ${available} are available`,
+      `minimal decision package needs ${totalTokens} tokens (constraints ${layerTokens.constraints}, goal ${layerTokens.goal}, fixed system/tools ${systemPromptTokens + toolSchemaTokens}, output ${budgetPolicy.maxOutputTokens}, safety ${budgetPolicy.safetyMarginTokens}) but only ${available} are available; cannot drop the goal, constraints or latest pending effect`,
       { detail: 'context_window_exceeded' },
     );
   }
 
+  const archivedEvidence = [...archive.values()];
+  const dropAggregate = new Map<ContextDropReason, { count: number; tokensFreed: number }>();
+  for (const event of events) {
+    const previous = dropAggregate.get(event.reason) ?? { count: 0, tokensFreed: 0 };
+    previous.count += event.dropped ?? 1;
+    previous.tokensFreed += Math.max(0, event.beforeTokens - event.afterTokens);
+    dropAggregate.set(event.reason, previous);
+  }
+
+  const summaries = [
+    ...(history.summary === undefined
+      ? []
+      : summaryProvenance('history', [history.summary], ['session_summary'])),
+    ...summaryProvenance(
+      'trajectory',
+      trajectory.summaries,
+      input.summarySources?.slice(-trajectory.summaries.length),
+    ),
+  ];
+
+  const layerSources: ContextLayerSource[] = [
+    {
+      layer: 'constraints',
+      origin: 'input.constraints: system policy, dangerous elements and tools (verbatim)',
+      tokens: layerTokens.constraints,
+    },
+    {
+      layer: 'goal',
+      origin: 'input.goal: goal text, assertions and authorizations (verbatim)',
+      tokens: layerTokens.goal,
+    },
+    {
+      layer: 'skill',
+      origin: 'input.skill: relevant guidance prefix',
+      tokens: layerTokens.skill,
+      ...(skill.sections.length < input.skill.sections.length
+        ? { dropped: input.skill.sections.length - skill.sections.length }
+        : {}),
+    },
+    {
+      layer: 'ledger',
+      origin: 'input.ledger: state entries and pending effects',
+      tokens: calibratedLedgerOnly,
+      ...(estimateJsonTokens(input.ledger) > rawLedgerOnly
+        ? { dropped: Object.keys(input.ledger.entries).length - Object.keys(ledger.entries).length }
+        : {}),
+    },
+    ...(memory.lines.length === 0
+      ? []
+      : [
+          {
+            layer: 'memory' as const,
+            origin: 'memory recall: advisory facts, never authorization',
+            tokens: calibratedMemory,
+            ...(memory.truncated ? { dropped: 1 } : {}),
+          },
+        ]),
+    {
+      layer: 'observation',
+      origin: 'input.latest: latest frame, OCR, anchors, assertions',
+      tokens: layerTokens.observation,
+    },
+    {
+      layer: 'trajectory',
+      origin: 'input.trajectory: recent steps, sourced summaries, latest tool output',
+      tokens: layerTokens.trajectory,
+      ...(summaries.some((item) => item.layer === 'trajectory')
+        ? {
+            summarySources: input.summarySources?.slice(-trajectory.summaries.length) ?? [
+              ...trajectory.summaries.map((_, index) => `stage_summary#${index + 1}`),
+            ],
+          }
+        : {}),
+    },
+    {
+      layer: 'history',
+      origin: 'input.sessionHistory: latest three rounds and sourced summary',
+      tokens: layerTokens.history,
+      ...(history.droppedTurns > 0 ? { dropped: history.droppedTurns } : {}),
+      ...(history.summary === undefined ? {} : { summarySources: ['session_summary'] }),
+    },
+  ];
+
+  const cachedPrefixTokens = layerTokens.constraints + layerTokens.goal + layerTokens.skill;
+  const previous = input.calibration?.previous;
+  const previousErrorRatio =
+    previous === undefined
+      ? undefined
+      : previous.actualInputTokens === null || previous.actualInputTokens <= 0
+        ? undefined
+        : Math.abs(previous.estimatedTokens - previous.actualInputTokens) /
+          previous.actualInputTokens;
+
   return {
     package: { constraints, goal, skill, ledger, observation, trajectory, history },
-    report: { totalTokens, layerTokens, compressed, degraded },
+    report: {
+      totalTokens,
+      layerTokens,
+      compressed,
+      degraded,
+      contextWindowTokens: budgetPolicy.contextWindowTokens,
+      maxOutputTokens: budgetPolicy.maxOutputTokens,
+      limitSource: {
+        contextWindow: budgetPolicy.contextWindowSource,
+        maxOutputTokens: budgetPolicy.maxOutputSource,
+        conservative: budgetPolicy.conservative,
+        ...(budgetPolicy.notice === undefined ? {} : { notice: budgetPolicy.notice }),
+      },
+      budget: {
+        systemPromptTokens,
+        toolSchemaTokens,
+        ...(explicitImageTokens === 0 ? {} : { explicitImageTokens }),
+        outputReserveTokens: budgetPolicy.outputReserveTokens,
+        safetyMarginTokens: budgetPolicy.safetyMarginTokens,
+        availableTokens: available,
+        remainingTokens: Math.max(0, available - totalTokens),
+      },
+      calibration: {
+        factor,
+        rawTotalTokens,
+        calibratedTotalTokens: totalTokens,
+        ...(previous === undefined
+          ? {}
+          : { previousActualInputTokens: previous.actualInputTokens }),
+        ...(previousErrorRatio === undefined ? {} : { previousErrorRatio }),
+      },
+      cachedPrefix: {
+        layers: CACHED_PREFIX_LAYERS,
+        tokens: cachedPrefixTokens,
+      },
+      dynamicTokens: totalTokens - cachedPrefixTokens,
+      sources: layerSources,
+      compressionEvents: events,
+      dropReasons: [...dropAggregate.entries()].map(([reason, value]) => ({
+        reason,
+        count: value.count,
+        tokensFreed: value.tokensFreed,
+      })),
+      archivedEvidence,
+      summaries,
+      memory,
+      overflowRetry,
+    },
   };
+}
+
+/**
+ * Provider context-overflow recovery (T09): only when no external effect may
+ * have happened and only once.  A second overflow or any possible effect keeps
+ * the original error instead of silently looping or mutating state.
+ */
+export function recompressAfterContextOverflow(
+  input: ContextInput,
+  options: { hasExternalEffects: boolean; previousAttempts?: number; error?: unknown },
+): ContextResult {
+  if (options.hasExternalEffects) {
+    if (options.error instanceof CapyAgentError) throw options.error;
+    throw new CapyAgentError(
+      ERROR.MODEL_CAPABILITY_UNSUPPORTED,
+      'context overflow recovery is blocked because external effects may have occurred',
+      { detail: 'overflow_recovery_blocked_external_effects' },
+    );
+  }
+  if ((options.previousAttempts ?? 0) >= 1) {
+    if (options.error instanceof CapyAgentError) throw options.error;
+    throw new CapyAgentError(
+      ERROR.MODEL_CAPABILITY_UNSUPPORTED,
+      'context overflow recovery already attempted once for this step',
+      { detail: 'overflow_recovery_limit' },
+    );
+  }
+  return assembleDecisionPackage({ ...input, overflowRetry: true });
+}
+
+/** Record shape for a `context.jsonl` ledger line. */
+export function contextLedgerRecord(report: ContextReport): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    totalTokens: report.totalTokens,
+    layerTokens: report.layerTokens,
+    contextWindowTokens: report.contextWindowTokens,
+    maxOutputTokens: report.maxOutputTokens,
+    limitSource: report.limitSource,
+    budget: report.budget,
+    calibration: report.calibration,
+    cachedPrefix: report.cachedPrefix,
+    dynamicTokens: report.dynamicTokens,
+    compressed: report.compressed,
+    degraded: report.degraded,
+    compressionEvents: report.compressionEvents,
+    dropReasons: report.dropReasons,
+    archivedEvidence: report.archivedEvidence,
+    summaries: report.summaries,
+    memory: {
+      tokens: report.memory.tokens,
+      capTokens: report.memory.capTokens,
+      truncated: report.memory.truncated,
+    },
+    overflowRetry: report.overflowRetry,
+  };
+}
+
+export function contextLedgerLine(report: ContextReport): string {
+  return JSON.stringify(contextLedgerRecord(report));
 }

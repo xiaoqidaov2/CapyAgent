@@ -5,15 +5,15 @@ import type { WorkflowCandidate } from '../../contracts/candidate.js';
 import type { CandidateRecord, PublishAuditBadge } from '../../contracts/candidate-record.js';
 import { publishAuditBadgeSchema } from '../../contracts/candidate-record.js';
 import { contentHashSchema } from '../../contracts/common.js';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import type { PublishBlocker } from '../../contracts/ipc.js';
 import { publishBlockerSchema } from '../../contracts/ipc.js';
 import { skillIdSchema } from '../../contracts/skill.js';
 import { semverSchema } from '../../contracts/workflow.js';
 import { isErrnoCode, writeFileAtomic } from '../trace/fs-utils.js';
 import { isRecord } from '../trace/json.js';
-import { CandidateStore, workflowCandidateOf } from './candidate-store.js';
-import { publishBlockersFor } from './publish-gate.js';
+import { CandidateStore, skillCandidateOf, workflowCandidateOf } from './candidate-store.js';
+import { publishBlockersFor, publishBlockersForRecord } from './publish-gate.js';
 
 /**
  * 本地资产库（PRD §3.1、TRD §5.8、§9.1–§9.3、LY-10）。
@@ -218,11 +218,11 @@ export function canonicalJson(value: unknown): string {
 /** 包内相对路径：统一 `/`，拒绝绝对路径、盘符、空段、`.` 与 `..`。 */
 export function normalizeRelPath(raw: string): string {
   if (raw.length === 0) {
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'asset file path must not be empty');
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'asset file path must not be empty');
   }
   const normalized = raw.replaceAll('\\', '/');
   if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       `asset file path must be relative, got ${JSON.stringify(raw)}`,
     );
@@ -230,13 +230,13 @@ export function normalizeRelPath(raw: string): string {
   const segments = normalized.split('/');
   for (const segment of segments) {
     if (segment.length === 0 || segment === '.' || segment === '..') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `asset file path has an unsafe segment: ${JSON.stringify(raw)}`,
       );
     }
     if (segment.includes('\0')) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'asset file path contains a NUL byte');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'asset file path contains a NUL byte');
     }
   }
   return segments.join('/');
@@ -245,7 +245,7 @@ export function normalizeRelPath(raw: string): string {
 function assertAssetId(value: string): string {
   const parsed = skillIdSchema.safeParse(value);
   if (!parsed.success) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       `asset id is not a safe directory name: ${parsed.error.issues.map((issue) => issue.message).join('; ')}`,
     );
@@ -256,14 +256,14 @@ function assertAssetId(value: string): string {
 function assertVersion(value: string): string {
   const parsed = semverSchema.safeParse(value);
   if (!parsed.success) {
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `asset version is not SemVer: ${value}`);
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `asset version is not SemVer: ${value}`);
   }
   return parsed.data;
 }
 
 function assertKind(value: string): AssetKind {
   if ((ASSET_KINDS as readonly string[]).includes(value)) return value as AssetKind;
-  throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `unknown asset kind: ${value}`);
+  throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `unknown asset kind: ${value}`);
 }
 
 function toBytes(data: Uint8Array | string): Uint8Array {
@@ -311,7 +311,7 @@ export class AssetStore {
     const version = assertVersion(input.version);
     const kind = assertKind(input.kind);
     if (input.files.length === 0) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         'an asset version needs at least one file',
       );
@@ -323,7 +323,7 @@ export class AssetStore {
       const rel = normalizeRelPath(file.path);
       const key = rel.toLowerCase();
       if (seen.has(key)) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `duplicate asset file path: ${rel}`);
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `duplicate asset file path: ${rel}`);
       }
       seen.add(key);
       const bytes = toBytes(file.data);
@@ -349,14 +349,14 @@ export class AssetStore {
         if (existing.contentHash === contentHash) {
           return this.recordOf(existing, await this.statusOf(id, version));
         }
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.SKILL_VERSION_CONFLICT,
           `${id}@${version} already exists with content ${existing.contentHash}, not ${contentHash}`,
         );
       }
       const knownKind = (await this.loadIndex()).assets[id]?.kind;
       if (knownKind !== undefined && knownKind !== kind) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_PARAM_INVALID,
           `asset ${id} is a ${knownKind}, not a ${kind}`,
         );
@@ -385,8 +385,8 @@ export class AssetStore {
         await rename(tmp, versionDir);
       } catch (cause) {
         await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
-        if (cause instanceof LingyiError) throw cause;
-        throw new LingyiError(
+        if (cause instanceof CapyAgentError) throw cause;
+        throw new CapyAgentError(
           ERROR.STORE_ATOMIC_WRITE_FAILED,
           `cannot commit asset ${id}@${version}`,
           { cause },
@@ -455,16 +455,46 @@ export class AssetStore {
 
   /* ------------------------------------------------------------------- publish */
 
-  async publish(id: string, version: string): Promise<PublishedRef> {
+  async publish(
+    id: string,
+    version: string,
+    options: {
+      /** Checked before writing the immutable version index and pointer (RF5). */
+      readonly signal?: AbortSignal;
+      /** Fired synchronously after the CURRENT pointer write is committed. */
+      readonly onPointerCommitted?: () => void;
+      /** CAS against the exact asset content the candidate approved. */
+      readonly expectedContentHash?: string;
+    } = {},
+  ): Promise<PublishedRef> {
     const assetId = assertAssetId(id);
     const targetVersion = assertVersion(version);
+    const assertNotAborted = (phase: string): void => {
+      if (options.signal?.aborted === true) {
+        throw new CapyAgentError(
+          ERROR.DEVICE_CANCELLED,
+          `publish of ${assetId}@${targetVersion} was cancelled during ${phase}`,
+        );
+      }
+    };
 
     return withRootLock(this.root, async () => {
+      assertNotAborted('registration');
       const meta = await this.readMeta(this.versionDir(assetId, targetVersion));
       if (meta === null) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.STORE_VERSION_NOT_FOUND,
           `asset version not found: ${assetId}@${targetVersion}`,
+        );
+      }
+      if (
+        options.expectedContentHash !== undefined &&
+        options.expectedContentHash !== meta.contentHash
+      ) {
+        throw new CapyAgentError(
+          ERROR.STORE_CHECKSUM_MISMATCH,
+          `candidate hash ${options.expectedContentHash} does not match asset content ${meta.contentHash}`,
+          { detail: 'candidate_stale' },
         );
       }
       // 审查记录存在时以记录为准：draft 保存的 blockers 会随审查/验证推进而过期。
@@ -476,7 +506,7 @@ export class AssetStore {
       const blockers =
         candidate === null
           ? meta.publishBlockers
-          : publishBlockersFor(candidate, {
+          : publishBlockersForRecord(candidate, {
               acknowledgedDangerousStepIds: candidate.review?.acknowledgedDangerousStepIds ?? [],
             });
       if (blockers.length > 0) {
@@ -492,7 +522,7 @@ export class AssetStore {
           )
           .join('; ');
         const firstDetail = blockers[0]?.detail;
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CANDIDATE_INVALID,
           `${assetId}@${targetVersion} has publish blockers: ${summary}`,
           firstDetail === undefined ? {} : { detail: firstDetail },
@@ -504,7 +534,7 @@ export class AssetStore {
       const entry = asset?.versions.find((item) => item.version === targetVersion);
       const currentStatus = entry?.status ?? 'candidate';
       if (currentStatus === 'stale' || currentStatus === 'archived') {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CANDIDATE_INVALID,
           `${assetId}@${targetVersion} is ${currentStatus} and cannot be published`,
         );
@@ -529,6 +559,7 @@ export class AssetStore {
         };
       }
 
+      assertNotAborted('index write');
       const updated = this.upsertIndexAsset(index, {
         assetId,
         kind: meta.kind,
@@ -555,7 +586,9 @@ export class AssetStore {
         updatedAt: publishedAt,
         reason: 'publish',
       };
+      assertNotAborted('pointer CAS');
       await writeFileAtomic(this.pointerFile(assetId), `${JSON.stringify(pointer, null, 2)}\n`);
+      options.onPointerCommitted?.();
 
       const audit = this.buildPublishAudit({
         assetId,
@@ -593,7 +626,7 @@ export class AssetStore {
     return withRootLock(this.root, async () => {
       const meta = await this.readMeta(this.versionDir(assetId, targetVersion));
       if (meta === null) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.STORE_VERSION_NOT_FOUND,
           `asset version not found: ${assetId}@${targetVersion}`,
         );
@@ -602,7 +635,7 @@ export class AssetStore {
       const asset = index.assets[assetId];
       const entry = asset?.versions.find((item) => item.version === targetVersion);
       if (entry?.status !== 'published') {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_PARAM_INVALID,
           `rollback target must be a published version, ${assetId}@${targetVersion} is ${entry?.status ?? 'unknown'}`,
         );
@@ -668,7 +701,7 @@ export class AssetStore {
     return withRootLock(this.root, async () => {
       const meta = await this.readMeta(this.versionDir(assetId, targetVersion));
       if (meta === null) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.STORE_VERSION_NOT_FOUND,
           `asset version not found: ${assetId}@${targetVersion}`,
         );
@@ -713,7 +746,7 @@ export class AssetStore {
     if (version === undefined) {
       const pointer = await this.readPointer(assetId);
       if (pointer === null) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.STORE_VERSION_NOT_FOUND,
           `asset has no current version: ${assetId}`,
         );
@@ -725,7 +758,7 @@ export class AssetStore {
 
     const meta = await this.readMeta(this.versionDir(assetId, targetVersion));
     if (meta === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_VERSION_NOT_FOUND,
         `asset version not found: ${assetId}@${targetVersion}`,
       );
@@ -741,7 +774,7 @@ export class AssetStore {
       publishBlockers:
         candidate === null
           ? meta.publishBlockers
-          : publishBlockersFor(candidate, {
+          : publishBlockersForRecord(candidate, {
               acknowledgedDangerousStepIds: candidate.review?.acknowledgedDangerousStepIds ?? [],
             }),
       status,
@@ -759,7 +792,7 @@ export class AssetStore {
         .map((entry) => entry.name);
     } catch (error) {
       if (isErrnoCode(error, 'ENOENT') || isErrnoCode(error, 'ENOTDIR')) {
-        throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, `asset not found: ${assetId}`, {
+        throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, `asset not found: ${assetId}`, {
           cause: error,
         });
       }
@@ -781,7 +814,7 @@ export class AssetStore {
       });
     }
     if (items.length === 0) {
-      throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, `asset not found: ${assetId}`);
+      throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, `asset not found: ${assetId}`);
     }
     return items;
   }
@@ -794,7 +827,7 @@ export class AssetStore {
     if (version === undefined) {
       const pointer = await this.readPointer(assetId);
       if (pointer === null) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.STORE_VERSION_NOT_FOUND,
           `asset has no current version: ${assetId}`,
         );
@@ -807,7 +840,7 @@ export class AssetStore {
     const versionDir = this.versionDir(assetId, targetVersion);
     const meta = await this.readMeta(versionDir);
     if (meta === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_VERSION_NOT_FOUND,
         `asset version not found: ${assetId}@${targetVersion}`,
       );
@@ -821,7 +854,7 @@ export class AssetStore {
         data = await readFile(file);
       } catch (cause) {
         if (isErrnoCode(cause, 'ENOENT')) {
-          throw new LingyiError(
+          throw new CapyAgentError(
             ERROR.STORE_CHECKSUM_MISMATCH,
             `asset file missing: ${assetId}@${targetVersion}/${entry.path}`,
             { cause },
@@ -831,7 +864,7 @@ export class AssetStore {
       }
       const actual = sha256(data);
       if (actual !== entry.sha256 || data.byteLength !== entry.bytes) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.STORE_CHECKSUM_MISMATCH,
           `asset file corrupted: ${assetId}@${targetVersion}/${entry.path} (${actual} != ${entry.sha256})`,
         );
@@ -847,9 +880,11 @@ export class AssetStore {
     });
     if (candidate !== null) {
       // GUI 与导出包都按 `candidate.json` 查找候选；它是审查视图，不进入版本内容哈希。
-      const data = new TextEncoder().encode(
-        `${JSON.stringify(workflowCandidateOf(candidate), null, 2)}\n`,
-      );
+      const projection =
+        candidate.candidateType === 'skill'
+          ? skillCandidateOf(candidate)
+          : workflowCandidateOf(candidate);
+      const data = new TextEncoder().encode(`${JSON.stringify(projection, null, 2)}\n`);
       files.push({ path: 'candidate.json', sha256: sha256(data), bytes: data.byteLength, data });
     }
     return {
@@ -858,7 +893,7 @@ export class AssetStore {
       publishBlockers:
         candidate === null
           ? meta.publishBlockers
-          : publishBlockersFor(candidate, {
+          : publishBlockersForRecord(candidate, {
               acknowledgedDangerousStepIds: candidate.review?.acknowledgedDangerousStepIds ?? [],
             }),
       status,
@@ -881,7 +916,7 @@ export class AssetStore {
     if (version === undefined) {
       const pointer = await this.readPointer(assetId);
       if (pointer === null) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.STORE_VERSION_NOT_FOUND,
           `asset has no current version: ${assetId}`,
         );
@@ -894,14 +929,14 @@ export class AssetStore {
     const versionDir = this.versionDir(assetId, targetVersion);
     const meta = await this.readMeta(versionDir);
     if (meta === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_VERSION_NOT_FOUND,
         `asset version not found: ${assetId}@${targetVersion}`,
       );
     }
     const entry = meta.files.find((file) => file.path === relPath);
     if (entry === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_VERSION_NOT_FOUND,
         `asset file not found: ${assetId}@${targetVersion}/${relPath}`,
       );
@@ -913,7 +948,7 @@ export class AssetStore {
       data = await readFile(file);
     } catch (cause) {
       if (isErrnoCode(cause, 'ENOENT')) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.STORE_CHECKSUM_MISMATCH,
           `asset file missing: ${assetId}@${targetVersion}/${relPath}`,
           { cause },
@@ -923,7 +958,7 @@ export class AssetStore {
     }
     const actual = sha256(data);
     if (actual !== entry.sha256 || data.byteLength !== entry.bytes) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_CHECKSUM_MISMATCH,
         `asset file corrupted: ${assetId}@${targetVersion}/${relPath} (${actual} != ${entry.sha256})`,
       );
@@ -952,7 +987,7 @@ export class AssetStore {
     try {
       parsed = JSON.parse(raw);
     } catch (cause) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_CHECKSUM_MISMATCH,
         `publish audit is not valid JSON: ${assetId}@${targetVersion}`,
         { cause },
@@ -960,7 +995,7 @@ export class AssetStore {
     }
     const result = publishAuditBadgeSchema.safeParse(parsed);
     if (!result.success) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_CHECKSUM_MISMATCH,
         `publish audit is malformed: ${assetId}@${targetVersion}`,
       );
@@ -1036,14 +1071,14 @@ export class AssetStore {
     try {
       raw = JSON.parse(text);
     } catch (cause) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_ATOMIC_WRITE_FAILED,
         `CURRENT pointer is not valid JSON for ${assetId}`,
         { cause },
       );
     }
     if (!isRecord(raw) || raw.schemaVersion !== 1 || typeof raw.currentVersion !== 'string') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_ATOMIC_WRITE_FAILED,
         `CURRENT pointer is malformed for ${assetId}`,
       );
@@ -1139,7 +1174,7 @@ export class AssetStore {
     try {
       parsed = JSON.parse(raw);
     } catch (cause) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_CHECKSUM_MISMATCH,
         `version metadata is not valid JSON: ${versionDir}`,
         { cause },
@@ -1156,13 +1191,13 @@ export class AssetStore {
       !Array.isArray(parsed.files) ||
       !Array.isArray(parsed.publishBlockers)
     ) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_CHECKSUM_MISMATCH,
         `version metadata is malformed: ${versionDir}`,
       );
     }
     if (!contentHashSchema.safeParse(parsed.contentHash).success) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_CHECKSUM_MISMATCH,
         `version metadata has a malformed content hash: ${versionDir}`,
       );
@@ -1239,7 +1274,7 @@ export class AssetStore {
       updatedAt: this.nowIso(),
     };
     if (existing.kind !== input.kind) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `asset ${input.assetId} is a ${existing.kind}, not a ${input.kind}`,
       );

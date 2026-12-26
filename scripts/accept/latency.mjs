@@ -258,7 +258,7 @@ async function ensureEntry(ctx, workflow, resetPoint) {
 }
 
 async function runOnce(ctx, workflow, workflowRef, index, outDir, resetPoint, settleMs) {
-  const { runWorkflowReplay, DEFAULT_RERUN_BUDGET } = await load('core/workflow/runner.js');
+  const { runWorkflowReplay } = await load('core/workflow/runner.js');
   const { AssertionLedgerWriter, withLedgerWrites } = await load('app/ledger-update.js');
   const { diffLedger } = await load('core/verify/ledger.js');
 
@@ -387,7 +387,6 @@ async function runOnce(ctx, workflow, workflowRef, index, outDir, resetPoint, se
         sessionId,
         windowBindingId: 'latency-binding',
         gameProfileRef: ctx.ref,
-        budget: DEFAULT_RERUN_BUDGET,
       },
       {
         signal: controller.signal,

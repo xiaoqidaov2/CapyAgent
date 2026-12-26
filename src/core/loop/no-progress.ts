@@ -1,4 +1,4 @@
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import type { ToolName } from '../../contracts/model.js';
 import type { LedgerDiff, LedgerValue, StateLedger } from '../../contracts/run.js';
 import {
@@ -48,11 +48,20 @@ export type NoProgressSample = {
   counts: boolean;
 };
 
+export type NoProgressEvidence = {
+  reason: NoProgressReason;
+  windowStepCount: number;
+  repeatedActionCount: number;
+  progressFieldsSnapshot: Record<string, LedgerValue>;
+};
+
 export type NoProgressVerdict =
   | {
       detected: false;
       windowStepCount: number;
       repeatedActionCount: number;
+      /** Cumulative evidence-backed no-progress detections for tier policy. */
+      evidenceCount: number;
     }
   | {
       detected: true;
@@ -60,6 +69,8 @@ export type NoProgressVerdict =
       windowStepCount: number;
       repeatedActionCount: number;
       progressFieldsSnapshot: Record<string, LedgerValue>;
+      /** Cumulative evidence-backed no-progress detections for tier policy. */
+      evidenceCount: number;
     };
 
 /** Stable comparison key for JSON ledger values. */
@@ -82,6 +93,11 @@ export class NoProgressDetector {
   private sawOscillation = false;
   /** Last three distinct values per field, used to recognise A → B → A. */
   private readonly valueHistory = new Map<string, string[]>();
+  /**
+   * Evidence-backed detections survive a strategy reset: tier policy needs
+   * "two evidenced no-progress events" across attempts, not two in one window.
+   */
+  private readonly evidenceLog: NoProgressEvidence[] = [];
 
   constructor(options: NoProgressOptions = {}) {
     const windowSteps = options.windowSteps ?? DEFAULT_NO_PROGRESS_WINDOW_STEPS;
@@ -90,7 +106,7 @@ export class NoProgressDetector {
       windowSteps < MIN_NO_PROGRESS_WINDOW_STEPS ||
       windowSteps > MAX_NO_PROGRESS_WINDOW_STEPS
     ) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `noProgressWindowSteps must be an integer in ${MIN_NO_PROGRESS_WINDOW_STEPS}–${MAX_NO_PROGRESS_WINDOW_STEPS}, got ${windowSteps}`,
         { detail: 'progress_config_invalid' },
@@ -98,7 +114,7 @@ export class NoProgressDetector {
     }
     const threshold = options.repeatedActionThreshold ?? 3;
     if (!Number.isInteger(threshold) || threshold < 1) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `repeatedActionThreshold must be a positive integer, got ${threshold}`,
         { detail: 'progress_config_invalid' },
@@ -116,6 +132,19 @@ export class NoProgressDetector {
     this.repeatedActionCount = 0;
     this.sawOscillation = false;
     this.valueHistory.clear();
+  }
+
+  get evidenceCount(): number {
+    return this.evidenceLog.length;
+  }
+
+  get evidence(): readonly NoProgressEvidence[] {
+    return [...this.evidenceLog];
+  }
+
+  /** Clear the tier-escalation evidence history (not the current window). */
+  clearEvidence(): void {
+    this.evidenceLog.length = 0;
   }
 
   observe(sample: NoProgressSample, ledger: StateLedger): NoProgressVerdict {
@@ -221,16 +250,23 @@ export class NoProgressDetector {
       detected: false,
       windowStepCount: this.windowStepCount,
       repeatedActionCount: this.repeatedActionCount,
+      evidenceCount: this.evidenceLog.length,
     };
   }
 
   private detected(reason: NoProgressReason, ledger: StateLedger): NoProgressVerdict {
-    return {
-      detected: true,
+    const evidence: NoProgressEvidence = {
       reason,
       windowStepCount: this.windowStepCount,
       repeatedActionCount: this.repeatedActionCount,
       progressFieldsSnapshot: this.snapshot(ledger),
+    };
+    this.evidenceLog.push(evidence);
+    if (this.evidenceLog.length > 50) this.evidenceLog.shift();
+    return {
+      detected: true,
+      ...evidence,
+      evidenceCount: this.evidenceLog.length,
     };
   }
 }

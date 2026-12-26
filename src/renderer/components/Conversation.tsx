@@ -12,7 +12,7 @@ import { CandidateCard } from './CandidateCard.js';
 import { RunCard } from './RunCard.js';
 import { ConfirmCard } from './ConfirmCard.js';
 import type { GuiActions } from './actions.js';
-import { Badge, Button } from './ui.js';
+import { Badge, BrandMark, Button } from './ui.js';
 
 /**
  * 对话流（TRD §7.4）：按 `ConversationItem` 顺序渲染，卡片按 `cardRef` 原位更新。
@@ -45,6 +45,7 @@ export function Conversation(props: ConversationProps): ReactNode {
     return (
       <div className="flow" data-empty="true" ref={props.flowRef}>
         <div className="empty-state">
+          <BrandMark size={64} />
           <h2>{T.empty.title}</h2>
           <p>{T.empty.body}</p>
           <div className="button-row">
@@ -161,7 +162,6 @@ function CardItem(
     return (
       <RunCard
         view={card}
-        budgetPolicy={run.budgetPolicy}
         stepLabel={run.currentStep === undefined ? undefined : props.actions.stepLabel(run.currentStep.stepId)}
         expanded={props.expandedCards[cardRef.id] === true}
         onToggleEvidence={() => props.actions.toggleCard(cardRef.id)}
@@ -170,6 +170,7 @@ function CardItem(
         onResume={() => props.actions.resumeRun(cardRef.id)}
         onRebuild={() => props.actions.rebuildRun(cardRef.id)}
         onInterrupt={() => props.actions.requestInterrupt(cardRef.id)}
+        onCancelWorker={(agentId) => props.actions.cancelWorker?.(cardRef.id, agentId)}
       />
     );
   }
@@ -204,13 +205,26 @@ function CardItem(
       anchorLabel={props.actions.authorizationAnchorLabel(cardRef.id)}
       riskRule={T.confirmCard.riskRule}
       blockingRun={auth.status === 'pending'}
-      onApprove={() => props.actions.respondAuthorization(cardRef.id, 'approve_once')}
-      onDeny={() => props.actions.respondAuthorization(cardRef.id, 'deny')}
+      onApprove={() => {
+        void props.actions
+          .respondAuthorization(cardRef.id, 'approve_once')
+          .catch(() => undefined);
+      }}
+      onDeny={() => {
+        void props.actions.respondAuthorization(cardRef.id, 'deny').catch(() => undefined);
+      }}
       evidence={authRun?.evidence}
       evidenceLoading={authRun?.evidenceLoading === true}
       evidenceError={authRun?.evidenceError}
       evidenceExpanded={props.expandedCards[`auth-evidence:${cardRef.id}`] === true}
       onToggleEvidence={() => props.actions.toggleAuthorizationEvidence(cardRef.id)}
+      {...(auth.prompt === undefined
+        ? {}
+        : {
+            prompt: auth.prompt,
+            onRespond: (decision, rulePreview) =>
+              props.actions.respondAuthorization(cardRef.id, decision, rulePreview),
+          })}
     />
   );
 }

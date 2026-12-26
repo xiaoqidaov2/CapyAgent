@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { LedgerDiff, LedgerValue, StateLedger } from '../../src/contracts/run.js';
 import { NoProgressDetector, type NoProgressSample } from '../../src/core/loop/no-progress.js';
 import { START_MS } from './fixtures.js';
@@ -191,13 +191,14 @@ test('the window range and threshold are validated', () => {
     assert.throws(
       () => new NoProgressDetector({ windowSteps }),
       (error: unknown) =>
-        error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+        error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
     );
   }
   assert.doesNotThrow(() => new NoProgressDetector({ windowSteps: 3 }));
   assert.doesNotThrow(() => new NoProgressDetector({ windowSteps: 20 }));
   assert.throws(
     () => new NoProgressDetector({ repeatedActionThreshold: 0 }),
-    (error: unknown) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error: unknown) =>
+      error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
 });

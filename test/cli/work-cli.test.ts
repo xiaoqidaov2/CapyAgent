@@ -10,7 +10,7 @@ import type { AgentAction } from '../../src/contracts/model.js';
 import { readTrace } from '../../src/core/trace/trace-sink.js';
 
 /**
- * `lingyi work` entry smoke (Issue #44): the packaged CLI parses the flags, runs
+ * `capyagent work` entry smoke (Issue #44): the packaged CLI parses the flags, runs
  * one round without a game exe/profile, and persists a reusable session.
  * The endpoint is a local stub; no vendor or real model is involved.
  */
@@ -114,7 +114,7 @@ function runCli(
   }>();
   const child = spawn(process.execPath, [resolve('dist/src/cli/index.js'), ...args], {
     cwd: resolve('.'),
-    env: { ...process.env, LINGYI_DATA_ROOT: '' },
+    env: { ...process.env, CAPYAGENT_DATA_ROOT: '' },
   });
   let stdout = '';
   let stderr = '';
@@ -131,8 +131,8 @@ function runCli(
   return promise;
 }
 
-test('lingyi work runs one round without a game profile and records the session', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-work-cli-'));
+test('capyagent work runs one round without a game profile and records the session', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-work-cli-'));
   const workspace = join(root, 'workspace');
   const stub = await startStub();
   try {
@@ -160,8 +160,6 @@ test('lingyi work runs one round without a game profile and records the session'
       keyFile,
       '--model',
       'auto',
-      '--max-steps',
-      '3',
     ]);
     assert.equal(result.code, 0, result.stderr);
     assert.match(result.stdout, /terminal\s+Done/);
@@ -171,11 +169,11 @@ test('lingyi work runs one round without a game profile and records the session'
     assert.match(result.stdout, /checkpoints\s+/);
   } finally {
     await stub.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
-test('lingyi work --help prints its own flag list', async () => {
+test('capyagent work --help prints its own flag list', async () => {
   const result = await runCli(['work', '--help']);
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /--workspace <dir>/);
@@ -189,6 +187,8 @@ test('lingyi work --help prints its own flag list', async () => {
 type ResumeStub = {
   baseUrl: string;
   setPhase(phase: 'crash' | 'resume'): void;
+  /** Resolves once the third decision call is being held unanswered. */
+  heldCall: Promise<void>;
   close(): Promise<void>;
 };
 
@@ -199,6 +199,7 @@ type ResumeStub = {
 function startResumeStub(script: readonly AgentAction[]): Promise<ResumeStub> {
   let served = 0;
   let phase: 'crash' | 'resume' = 'crash';
+  const { promise: heldCall, resolve: onHeldCall } = Promise.withResolvers<void>();
   const server: Server = createServer((req, res) => {
     const url = req.url ?? '';
     if (req.method === 'GET' && url.endsWith('/models')) {
@@ -209,7 +210,10 @@ function startResumeStub(script: readonly AgentAction[]): Promise<ResumeStub> {
     if (req.method === 'POST' && url.endsWith('/chat/completions')) {
       req.resume();
       req.on('end', () => {
-        if (phase === 'crash' && served >= 2) return;
+        if (phase === 'crash' && served >= 2) {
+          onHeldCall();
+          return;
+        }
         const action = script[served];
         if (action === undefined) {
           res.writeHead(500, { 'content-type': 'application/json' });
@@ -232,6 +236,7 @@ function startResumeStub(script: readonly AgentAction[]): Promise<ResumeStub> {
       setPhase: (next) => {
         phase = next;
       },
+      heldCall,
       close: async () => {
         server.closeAllConnections();
         const { promise: closed, resolve: done } = Promise.withResolvers<void>();
@@ -248,7 +253,7 @@ type RunningCli = { child: ChildProcess; done: Promise<{ code: number; stderr: s
 function startCli(args: readonly string[]): RunningCli {
   const child = spawn(process.execPath, [resolve('dist/src/cli/index.js'), ...args], {
     cwd: resolve('.'),
-    env: { ...process.env, LINGYI_DATA_ROOT: '' },
+    env: { ...process.env, CAPYAGENT_DATA_ROOT: '' },
   });
   let stderr = '';
   child.stderr.setEncoding('utf8');
@@ -265,7 +270,7 @@ function startCli(args: readonly string[]): RunningCli {
 async function waitForCheckpoint(
   dataRoot: string,
   steps: number,
-  timeoutMs = 20_000,
+  timeoutMs = 60_000,
 ): Promise<{ runId: string }> {
   const root = join(dataRoot, 'checkpoints');
   const deadline = Date.now() + timeoutMs;
@@ -280,18 +285,23 @@ async function waitForCheckpoint(
         .sort((left, right) => Number(left) - Number(right));
       const newest = seqs.at(-1);
       if (newest === undefined) continue;
-      const raw = JSON.parse(await readFile(join(directory, `${newest}.json`), 'utf8')) as {
-        budget?: { stepsUsed?: number };
-      };
-      if ((raw.budget?.stepsUsed ?? 0) >= steps) return { runId };
+      // A checkpoint file can be pruned/renamed under the poll on Windows;
+      // treat a vanished or torn read as "not there yet", not a failure.
+      const raw = await readFile(join(directory, `${newest}.json`), 'utf8')
+        .then((text) => JSON.parse(text) as { budget?: { stepsUsed?: number }; traceSeq?: number })
+        .catch(() => undefined);
+      if (raw === undefined) continue;
+      if ((raw.budget?.stepsUsed ?? 0) >= steps && (raw.traceSeq ?? 0) >= steps) {
+        return { runId };
+      }
     }
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
   }
   throw new Error(`no checkpoint reached ${steps} step(s) under ${root}`);
 }
 
-test('lingyi work --resume 从第 2 步 checkpoint 续跑且不重复派发', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-work-resume-cli-'));
+test('capyagent work --resume 从第 2 步 checkpoint 续跑且不重复派发', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-work-resume-cli-'));
   const workspace = join(root, 'workspace');
   const dataRoot = join(root, 'data');
   const script: AgentAction[] = [
@@ -324,12 +334,13 @@ test('lingyi work --resume 从第 2 步 checkpoint 续跑且不重复派发', as
       keyFile,
       '--model',
       'auto',
-      '--max-steps',
-      '4',
     ];
 
     const first = startCli(baseArgs);
     const { runId } = await waitForCheckpoint(dataRoot, 2);
+    // Kill only once step 2 is committed AND the step-3 decision call is
+    // in flight, so the crash point is deterministic on slow runners too.
+    await stub.heldCall;
     first.child.kill('SIGKILL');
     await first.done;
 
@@ -370,11 +381,11 @@ test('lingyi work --resume 从第 2 步 checkpoint 续跑且不重复派发', as
     );
   } finally {
     await stub.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
-test('lingyi work --resume 缺值给出用法错误', async () => {
+test('capyagent work --resume 缺值给出用法错误', async () => {
   const result = await runCli(['work', '--workspace', '.', '--goal', 'x', '--resume']);
   assert.equal(result.code, 2, result.stdout);
   assert.match(result.stderr, /--resume needs a value/);

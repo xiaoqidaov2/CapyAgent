@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { Workflow } from '../../src/contracts/workflow.js';
 import { WorkflowReplaySource } from '../../src/core/workflow/replay.js';
 import { runWorkflowReplay, type WorkflowReplayDeps } from '../../src/core/workflow/runner.js';
@@ -59,7 +59,7 @@ test('an abort step ends the plan with its reason code and message', async () =>
   await assert.rejects(
     async () => source.next(),
     (error: unknown) => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.equal(error.code, ERROR.WORKFLOW_ASSERTION_FAILED);
       assert.match(error.message, /entry_assertion_missing/);
       assert.match(error.message, /menu never opened/);

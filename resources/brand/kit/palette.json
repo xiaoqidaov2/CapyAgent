@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "name": "CapyAgent Brand Palette",
+  "colors": {
+    "canvas": {
+      "name": "Canvas",
+      "hex": "#FFFFFF",
+      "role": "Background and negative space"
+    },
+    "ink": {
+      "name": "Ink",
+      "hex": "#171717",
+      "role": "Outlines, text, and dark chessboard squares"
+    },
+    "capybara": {
+      "name": "Capybara",
+      "hex": "#B87949",
+      "role": "Capybara body and warm accents"
+    },
+    "warm": {
+      "name": "Warm",
+      "hex": "#F1C99C",
+      "role": "Window titlebar and warm highlights"
+    }
+  }
+}

@@ -2,7 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import type { ScheduleCreateRequest, ScheduleSummary } from '../../contracts/ipc.js';
 import { fill, T } from '../i18n/zh-CN.js';
 import { formatClock } from '../format.js';
-import { Badge, Button } from './ui.js';
+import { Badge, BrandMark, Button } from './ui.js';
 
 /** 定时任务分区：列表来自主进程，取消前必须再确认一次。 */
 export type ScheduleDraft = Pick<
@@ -128,7 +128,7 @@ export function ScheduleSection(props: ScheduleSectionProps): ReactNode {
 
       <div className="schedule-list">
         {props.schedules.length === 0 ? (
-          <span>{T.scheduleDialog.empty}</span>
+          <BrandMark size={22} label={T.scheduleDialog.empty} />
         ) : (
           props.schedules.map((schedule) => (
             <div className="kv" key={schedule.scheduleId}>

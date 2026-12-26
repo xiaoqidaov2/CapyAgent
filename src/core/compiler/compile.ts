@@ -7,6 +7,7 @@ import type {
   WorkflowCandidate,
 } from '../../contracts/candidate.js';
 import type { Region } from '../../contracts/common.js';
+import { CapyAgentError } from '../../contracts/errors.js';
 import type { RecordedAction, RecordedTarget, Trace, TraceStep } from '../../contracts/trace.js';
 import type {
   Assertion,
@@ -20,6 +21,7 @@ import {
   DEFAULT_NO_PROGRESS_WINDOW_STEPS,
   DEFAULT_WAIT_POLL_INTERVAL_MS,
 } from '../../contracts/workflow.js';
+import { assertLinuxRecording, exactLinuxRecordedAction } from '../workflow/trace-replay.js';
 import { buildWorkflowCandidate } from './candidate.js';
 import { executableHash, quantizeDurationMs, roundTo } from './canonical.js';
 import { CompileRejected, reject } from './reject.js';
@@ -201,9 +203,85 @@ function mapAction(step: TraceStep): { action: WorkflowAction; label: string } |
   switch (action.kind) {
     case 'tap':
       return {
-        action: { kind: 'click', target: anchorFor(action.target, step.seq) },
+        action: {
+          kind: 'click',
+          target: anchorFor(action.target, step.seq),
+          ...(action.button === undefined ? {} : { button: action.button }),
+          ...(action.count === undefined ? {} : { count: action.count }),
+        },
         label: 'click',
       };
+    case 'drag': {
+      if (action.to === undefined) {
+        reject('CANDIDATE_INVALID', 'anchor_not_found', `step ${step.seq} drag has no destination`);
+      }
+      if (action.durationMs === undefined) {
+        reject(
+          'TRACE_INSUFFICIENT',
+          'action_unstructured',
+          `step ${step.seq} drag has no recorded duration`,
+        );
+      }
+      if (action.durationMs > 5000) {
+        reject(
+          'TRACE_INSUFFICIENT',
+          'action_unstructured',
+          `step ${step.seq} drag duration exceeds the 5000ms bound`,
+        );
+      }
+      return {
+        action: {
+          kind: 'drag',
+          from: anchorFor(action.target, step.seq),
+          to: anchorFor(action.to, step.seq),
+          button: action.button ?? 'left',
+          durationMs: Math.max(20, action.durationMs),
+        },
+        label: 'drag',
+      };
+    }
+    case 'hold': {
+      if (action.keys === undefined || action.keys.length === 0 || action.keys[0] === undefined) {
+        reject(
+          'TRACE_INSUFFICIENT',
+          'action_unstructured',
+          `step ${step.seq} hold action has no key`,
+        );
+      }
+      if (action.durationMs === undefined || action.durationMs > 5000) {
+        reject(
+          'TRACE_INSUFFICIENT',
+          'action_unstructured',
+          `step ${step.seq} hold action needs a bounded recorded duration`,
+        );
+      }
+      return {
+        action: {
+          kind: 'hold',
+          key: action.keys[0],
+          durationMs: Math.max(20, action.durationMs),
+        },
+        label: 'hold',
+      };
+    }
+    case 'wheel': {
+      if (action.axis === undefined || action.steps === undefined || action.steps === 0) {
+        reject(
+          'TRACE_INSUFFICIENT',
+          'action_unstructured',
+          `step ${step.seq} wheel action has no bounded axis/steps`,
+        );
+      }
+      return {
+        action: {
+          kind: 'wheel',
+          target: anchorFor(action.target, step.seq),
+          axis: action.axis,
+          steps: action.steps,
+        },
+        label: 'wheel',
+      };
+    }
     case 'key':
       if (action.keys === undefined || action.keys.length === 0) {
         reject(
@@ -225,6 +303,38 @@ function mapAction(step: TraceStep): { action: WorkflowAction; label: string } |
     case 'done':
       // 终点由 goalAssertions 判定，`done` 不生成步骤（§5.6）。
       return undefined;
+    case 'acquireWindow':
+      return reject(
+        'TRACE_INSUFFICIENT',
+        'ambiguous_segment',
+        `step ${step.seq} changes windows; cross-window captures never compile`,
+      );
+    case 'move':
+    case 'chord':
+      return reject(
+        'TRACE_INSUFFICIENT',
+        'action_unstructured',
+        `step ${step.seq} action ${action.kind} cannot be expressed as a bounded workflow step`,
+      );
+    case 'launchApp':
+    case 'shell':
+    case 'readFile':
+    case 'writeFile':
+    case 'applyPatch':
+    case 'deletePath':
+    case 'movePath':
+    case 'makeDir':
+    case 'searchFiles':
+    case 'listDir':
+    case 'osClick':
+    case 'osKey':
+    case 'clipboardRead':
+    case 'clipboardWrite':
+      return reject(
+        'TRACE_INSUFFICIENT',
+        'state_not_repeatable',
+        `step ${step.seq} uses host/workspace action ${action.kind}; only bounded window actions compile`,
+      );
   }
 }
 
@@ -296,11 +406,15 @@ function compileStep(
   segmentIndex: number,
   stepIndex: number,
   carryPreconditions: readonly Assertion[],
+  linux: boolean,
 ): WorkflowStep | undefined {
   const mapped = mapAction(step);
   if (mapped === undefined) return undefined;
 
-  const postconditions = postconditionsFor(step.action, step.action.target);
+  const postconditions =
+    linux && step.action.until !== undefined
+      ? step.action.until
+      : postconditionsFor(step.action, step.action.target);
   if (mapped.action.kind === 'click' && postconditions.length === 0) {
     reject(
       'CANDIDATE_INVALID',
@@ -308,11 +422,17 @@ function compileStep(
       `step ${step.seq} clicks without an observable postcondition`,
     );
   }
-  if (mapped.action.kind === 'key' && postconditions.length === 0) {
+  if (
+    (mapped.action.kind === 'key' ||
+      mapped.action.kind === 'drag' ||
+      mapped.action.kind === 'hold' ||
+      mapped.action.kind === 'wheel') &&
+    postconditions.length === 0
+  ) {
     reject(
       'CANDIDATE_INVALID',
       'postcondition_missing',
-      `step ${step.seq} sends keys without an observable postcondition`,
+      `step ${step.seq} ${mapped.action.kind} without an observable postcondition`,
     );
   }
   if (mapped.action.kind === 'waitFor' && postconditions.length === 0) {
@@ -331,13 +451,19 @@ function compileStep(
   }
 
   // 无目标动作（key / wait）的前置断言只能来自上一段稳定界面的后置断言（§5.6 步骤 4）。
-  const ownPreconditions = preconditionsFor(step.action.target);
+  const ownPreconditions = linux ? [] : preconditionsFor(step.action.target);
   const preconditions = ownPreconditions.length > 0 ? ownPreconditions : [...carryPreconditions];
-  if (mapped.action.kind === 'key' && preconditions.length === 0) {
+  if (
+    (mapped.action.kind === 'key' ||
+      mapped.action.kind === 'drag' ||
+      mapped.action.kind === 'hold' ||
+      mapped.action.kind === 'wheel') &&
+    preconditions.length === 0
+  ) {
     reject(
       'CANDIDATE_INVALID',
       'assertion_ambiguous',
-      `step ${step.seq} sends keys with no target and no prior interface state to anchor`,
+      `step ${step.seq} ${mapped.action.kind} has no target and no prior interface state to anchor`,
     );
   }
 
@@ -550,6 +676,13 @@ export function compile(trace: Trace, options: CompileOptions): CompileResult {
         'work traces have no frames or goal assertions; they never compile',
       );
     }
+    if (trace.steps.some((step) => step.hostAction !== undefined)) {
+      reject(
+        'TRACE_INSUFFICIENT',
+        'state_not_repeatable',
+        'a trace with host-action evidence has side effects outside the target window; it never compiles',
+      );
+    }
     if (trace.gameProfileRef === undefined || trace.env === undefined) {
       reject(
         'TRACE_INSUFFICIENT',
@@ -570,12 +703,23 @@ export function compile(trace: Trace, options: CompileOptions): CompileResult {
       reject('TRACE_INSUFFICIENT', 'goal_not_verified', 'trace has no verified goal assertions');
     }
 
-    const merged = mergeInterfaceSteps(trace);
+    const linux = 'platform' in env && env.platform === 'linux';
+    let linuxTarget: string | undefined;
+    if (linux) {
+      try {
+        assertLinuxRecording(trace);
+        linuxTarget = trace.targetExecutable;
+      } catch (error) {
+        if (!(error instanceof CapyAgentError)) throw error;
+        reject('TRACE_INSUFFICIENT', 'incomplete', error.message);
+      }
+    }
+    const merged = linux ? trace.steps : mergeInterfaceSteps(trace);
     const steps: WorkflowStep[] = [];
     let segmentIndex = 0;
     let stepIndex = 0;
     let previousSignature: string | undefined;
-    let carryPreconditions: readonly Assertion[] = [];
+    let carryPreconditions: readonly Assertion[] = linux ? (trace.entryAssertions ?? []) : [];
     for (const step of merged) {
       const signature = interfaceSignature(step);
       if (previousSignature !== undefined && signature !== previousSignature) {
@@ -583,7 +727,15 @@ export function compile(trace: Trace, options: CompileOptions): CompileResult {
         stepIndex = 0;
       }
       previousSignature = signature;
-      const compiled = compileStep(step, segmentIndex, stepIndex, carryPreconditions);
+      if (linux) {
+        try {
+          exactLinuxRecordedAction(step);
+        } catch (error) {
+          if (!(error instanceof CapyAgentError)) throw error;
+          reject('TRACE_INSUFFICIENT', 'action_unstructured', error.message);
+        }
+      }
+      const compiled = compileStep(step, segmentIndex, stepIndex, carryPreconditions, linux);
       if (compiled !== undefined) {
         steps.push(compiled);
         stepIndex += 1;
@@ -627,7 +779,9 @@ export function compile(trace: Trace, options: CompileOptions): CompileResult {
       version: options.version ?? '1.0.0',
       name: options.workflowName ?? `${trace.goal.taskGoalType} workflow`,
       compatibility: {
-        platform: 'windows',
+        ...(linuxTarget === undefined
+          ? { platform: 'windows' as const }
+          : { platform: 'linux' as const, backend: 'x11' as const, targetExecutable: linuxTarget }),
         gameProfileRef,
         windowMode: [env.windowMode],
         referenceClientArea: {

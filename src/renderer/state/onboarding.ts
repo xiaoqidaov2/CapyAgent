@@ -1,23 +1,18 @@
 import type {
-  CapabilitySnapshot,
-  CredentialStatus,
+  DiscoveryErrorCode,
+  ModelDiscoverResponse,
   RuntimeConfigGetResponse,
-  WorkspaceCheckReason,
 } from '../../contracts/ipc.js';
-import {
-  type ModelProvider,
-  type RuntimeConfigErrors,
-  runtimeConfigDraft,
-  validateRuntimeConfigDraft,
-} from './runtime-config.js';
+import { T } from '../i18n/zh-CN.js';
+import { checkModelBaseUrl, DEEPSEEK_BASE_URL } from './runtime-config.js';
 
-/** 首次使用向导的步骤与完成状态；完成标记只存在渲染层本地存储。 */
-export const ONBOARDING_STEPS = ['usage', 'model', 'target', 'window', 'complete'] as const;
-export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
-export type OnboardingPath = 'window' | 'work';
+export const ONBOARDING_COMPLETE_KEY = 'capyagent.onboarding.complete';
 
-export const ONBOARDING_COMPLETE_KEY = 'lingyi.onboarding.complete';
-
+/**
+ * Runtime reads only the new key. The 0.1.x `lingyi.onboarding.complete`
+ * marker is converted once by `migrate-data` during import, never on every
+ * renderer read.
+ */
 export function readOnboardingComplete(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -37,141 +32,49 @@ export function writeOnboardingComplete(complete: boolean): void {
   }
 }
 
-export type OnboardingWorkspaceState = {
-  path: string;
-  status: 'idle' | 'checking' | 'ready' | 'error';
-  reason: WorkspaceCheckReason | undefined;
-  message: string | undefined;
+export type ModelProviderScope = { readonly baseUrl: string; readonly revision: number };
+
+export type SetupFailure = { readonly ok: false; readonly message: string; readonly stale?: true };
+export type SetupResult = { readonly ok: true } | SetupFailure;
+export type ModelReadResult =
+  | { readonly ok: true; readonly data: ModelDiscoverResponse }
+  | SetupFailure;
+
+export type ModelCatalog = {
+  readonly scope: ModelProviderScope;
+  readonly result?: ModelReadResult;
 };
 
-export type OnboardingModelDraft = {
-  provider: ModelProvider;
-  apiKey: string;
-  baseUrl: string;
-  modelId: string;
-  endpointId: string;
+export type ModelProbeCheck = {
+  readonly scope: ModelProviderScope;
+  readonly modelId: string;
+  readonly result?: { readonly ok: true; readonly costUsd: number | null } | SetupFailure;
 };
 
-export type OnboardingTargetDraft = {
-  executable: string;
-  gameProfilePath: string;
-};
+const discoveryErrors: Partial<Record<DiscoveryErrorCode, string>> = T.discovery.errors;
 
-export type OnboardingSaveResult = { ok: true } | { ok: false; message: string };
+export function discoveryErrorLabel(
+  code: DiscoveryErrorCode | undefined,
+  fallback: string,
+): string {
+  return code === undefined ? fallback : (discoveryErrors[code] ?? fallback);
+}
 
-export type OnboardingSaveRequest = {
-  path: OnboardingPath;
-  config: Record<string, unknown> | null;
-  errors: RuntimeConfigErrors;
-  apiKey: string | undefined;
-  workspacePath: string | undefined;
-};
-
-export function onboardingModelFromRuntime(
+/** A saved credential can only be reused at its own provider address. */
+export function savedModelScope(
   runtime: RuntimeConfigGetResponse | undefined,
-): OnboardingModelDraft {
-  const draft = runtimeConfigDraft(runtime?.config ?? null);
-  return {
-    provider: draft.modelProvider,
-    apiKey: '',
-    baseUrl: draft.modelBaseUrl,
-    modelId: draft.modelId,
-    endpointId: draft.modelEndpointId,
-  };
+): ModelProviderScope | undefined {
+  if (runtime?.modelSettings == null) return undefined;
+  const { hasKey, envDetected, secretsDetected } = runtime.credential;
+  if (!(hasKey ?? (envDetected || secretsDetected))) return undefined;
+  const base = checkModelBaseUrl(runtime.modelSettings.baseUrl ?? DEEPSEEK_BASE_URL);
+  if (!base.ok) return undefined;
+  return { baseUrl: base.normalized, revision: runtime.modelRevision ?? 0 };
 }
 
-export function onboardingTargetFromRuntime(
-  runtime: RuntimeConfigGetResponse | undefined,
-): OnboardingTargetDraft {
-  const draft = runtimeConfigDraft(runtime?.config ?? null);
-  return {
-    executable: draft.executable,
-    gameProfilePath: draft.gameProfilePath,
-  };
-}
-
-export function hasOnboardingCredential(
-  credential: CredentialStatus | undefined,
-  apiKey: string,
+export function sameModelScope(
+  a: ModelProviderScope | undefined,
+  b: ModelProviderScope | undefined,
 ): boolean {
-  if (apiKey.trim().length > 0) return true;
-  if (credential === undefined) return false;
-  return (
-    credential.envDetected ||
-    credential.secretsDetected ||
-    (credential.keyFile !== undefined && credential.keyFile.trim().length > 0)
-  );
-}
-
-export function onboardingModelReady(
-  credential: CredentialStatus | undefined,
-  model: OnboardingModelDraft,
-): boolean {
-  if (!hasOnboardingCredential(credential, model.apiKey)) return false;
-  if (model.provider === 'custom') {
-    return /^https?:\/\/\S+$/i.test(model.baseUrl.trim());
-  }
-  return true;
-}
-
-export function onboardingTargetReady(
-  path: OnboardingPath,
-  target: OnboardingTargetDraft,
-  workspace: OnboardingWorkspaceState,
-): boolean {
-  if (path === 'window') {
-    return target.executable.trim().length > 0 && target.gameProfilePath.trim().length > 0;
-  }
-  return workspace.status === 'ready' && workspace.path.trim().length > 0;
-}
-
-export function onboardingWindowReady(
-  path: OnboardingPath,
-  capability: CapabilitySnapshot | undefined,
-  probing: boolean,
-): boolean {
-  if (path === 'work') return true;
-  return !probing && capability?.binding !== undefined && capability.probe?.status === 'verified';
-}
-
-export function onboardingCanFinish(args: {
-  path: OnboardingPath;
-  credential: CredentialStatus | undefined;
-  model: OnboardingModelDraft;
-  target: OnboardingTargetDraft;
-  workspace: OnboardingWorkspaceState;
-  capability: CapabilitySnapshot | undefined;
-  probing: boolean;
-}): boolean {
-  return (
-    onboardingModelReady(args.credential, args.model) &&
-    onboardingTargetReady(args.path, args.target, args.workspace) &&
-    onboardingWindowReady(args.path, args.capability, args.probing)
-  );
-}
-
-/**
- * 合并向导字段到现有运行配置并走同一套表单校验。
- * 未在向导出现的识别器、断言、预算等高级字段原样保留，不凭空编造。
- */
-export function buildOnboardingRuntimeConfig(
-  existing: Record<string, unknown> | null,
-  path: OnboardingPath,
-  model: OnboardingModelDraft,
-  target: OnboardingTargetDraft,
-): { config: Record<string, unknown> | null; errors: RuntimeConfigErrors } {
-  const draft = runtimeConfigDraft(existing);
-  return validateRuntimeConfigDraft({
-    ...draft,
-    ...(path === 'window'
-      ? {
-          executable: target.executable.trim(),
-          gameProfilePath: target.gameProfilePath.trim(),
-        }
-      : {}),
-    modelProvider: model.provider,
-    modelBaseUrl: model.provider === 'custom' ? model.baseUrl.trim() : '',
-    modelId: model.modelId.trim(),
-    modelEndpointId: model.endpointId.trim(),
-  });
+  return a !== undefined && b !== undefined && a.baseUrl === b.baseUrl && a.revision === b.revision;
 }

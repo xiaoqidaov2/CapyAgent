@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { solidPng } from '../../src/device/mock/mock-device.js';
 import { MockFocusRecovery } from '../../src/device/mock/mock-focus.js';
 import type { WindowFacts, WindowQueryBackend } from '../../src/device/windows/win32-query.js';
@@ -106,6 +106,10 @@ class RecordingController implements BoundController {
   async keyDown(): Promise<void> {}
 
   async keyUp(): Promise<void> {}
+
+  async relativeMove(): Promise<void> {}
+
+  async scroll(): Promise<void> {}
 
   destroy(): void {}
 }
@@ -247,7 +251,7 @@ test('foreground without consent throws before any recovery attempt', async () =
   await assert.rejects(
     device.click({ x: 0.5, y: 0.5 }, { mode: 'foreground' }),
     (error: unknown) =>
-      error instanceof LingyiError && error.code === ERROR.DEVICE_FOREGROUND_NOT_ALLOWED,
+      error instanceof CapyAgentError && error.code === ERROR.DEVICE_FOREGROUND_NOT_ALLOWED,
   );
 
   assert.deepEqual(focus.calls, []);

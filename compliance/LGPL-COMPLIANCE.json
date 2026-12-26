@@ -1,9 +1,9 @@
 {
   "schemaVersion": 2,
-  "recordId": "lingyi-lgpl-g4",
+  "recordId": "capyagent-lgpl-g4",
   "status": "final",
   "stage": "G4",
-  "recordedAt": "2026-12-11T00:28:22.189Z",
+  "recordedAt": "2026-12-25T07:42:30.244Z",
   "reviewedBy": "测试发布工程师",
   "note": "G4 记录：文件哈希与 BUILD-INFO.json 同源；替换验证由 scripts/accept/replace-check.mjs 在打包产物上执行。",
   "component": {
@@ -16,7 +16,7 @@
     "loadPath": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNode.node 通过 N-API 加载；MaaFramework.dll 及同级 DLL 由该原生模块动态加载。单一规范路径，无回退查找。",
     "staticLinking": false,
     "processModel": "in_process",
-    "processModelNote": "Electron 主进程内原生绑定。DLL 是独立文件，替换不需要重新编译灵弈。"
+    "processModelNote": "Electron 主进程内原生绑定。DLL 是独立文件，替换不需要重新编译CapyAgent。"
   },
   "maaVersion": {
     "value": "5.14.2",
@@ -126,19 +126,19 @@
   "distributedTotalBytes": 45316608,
   "modified": {
     "value": false,
-    "detail": "灵弈未修改 MaaFramework 源码或二进制；未打补丁、未重编译。"
+    "detail": "CapyAgent未修改 MaaFramework 源码或二进制；未打补丁、未重编译。"
   },
   "distributionPath": "bundled_binary",
   "integrationForm": "dynamic_link",
   "lgplSection4Path": {
     "choice": "4d1",
-    "reason": "DLL 以共享库机制动态链接（Windows DLL），用户可用接口兼容的同版本 DLL 替换；灵弈不静态链接 MaaFramework，也不阻止替换。"
+    "reason": "DLL 以共享库机制动态链接（Windows DLL），用户可用接口兼容的同版本 DLL 替换；CapyAgent不静态链接 MaaFramework，也不阻止替换。"
   },
   "declarations": {
     "prominentNotice": {
       "present": true,
       "location": "THIRD_PARTY_NOTICES.md（安装包根目录）与 resources/maa/README.md",
-      "text": "灵弈使用 MaaFramework v5.14.2，受 GNU LGPL-3.0 约束；许可证全文见 LICENSES/LGPL-3.0.txt。"
+      "text": "CapyAgent使用 MaaFramework v5.14.2，受 GNU LGPL-3.0 约束；许可证全文见 LICENSES/LGPL-3.0.txt。"
     },
     "licenseTexts": {
       "gpl": {
@@ -162,10 +162,10 @@
       "present": false,
       "note": "运行界面未显示任何版权声明，故 PRD §14“界面版权声明须含 Maa 版权与许可证位置”的条件不触发；安装包根目录随附完整声明与许可证文本。"
     },
-    "modificationAndReverseEngineering": "灵弈条款不限制接收者修改 MaaFramework 部分，也不限制为调试该修改而进行逆向工程。",
+    "modificationAndReverseEngineering": "CapyAgent条款不限制接收者修改 MaaFramework 部分，也不限制为调试该修改而进行逆向工程。",
     "installationInformation": {
       "applicable": false,
-      "reason": "LGPL-3.0 §4 的 Installation Information 要求针对 User Product 中的 GPL 部分；灵弈不随包分发 GPL-3.0 覆盖的 User Product 组件。"
+      "reason": "LGPL-3.0 §4 的 Installation Information 要求针对 User Product 中的 GPL 部分；CapyAgent不随包分发 GPL-3.0 覆盖的 User Product 组件。"
     }
   },
   "sourceProvision": {
@@ -173,23 +173,23 @@
     "exactVersion": "v5.14.2",
     "tarball": "https://github.com/MaaXYZ/MaaFramework/archive/refs/tags/v5.14.2.tar.gz",
     "tag": "https://github.com/MaaXYZ/MaaFramework/tree/v5.14.2",
-    "buildInstructions": "上游仓库该标签的 CMake 工程与 docs/ 构建文档；灵弈未附加补丁，未修改构建脚本。",
+    "buildInstructions": "上游仓库该标签的 CMake 工程与 docs/ 构建文档；CapyAgent未附加补丁，未修改构建脚本。",
     "location": "THIRD_PARTY_NOTICES.md",
     "present": true,
     "note": "bundled_binary 明确承担源码提供义务；要约只指向精确版本 v5.14.2，不指向 latest。"
   },
   "replacementVerification": {
-    "status": "passed",
+    "status": "failed",
     "evidence": "compliance/replacement-verification.json",
-    "performedAt": "2026-12-11T00:28:17.917Z",
+    "performedAt": "2026-12-24T09:44:48.750Z",
     "operator": "测试发布工程师",
     "originalSha256": "339a933a2c10286acccd9eec4b2bb8d9ae80d25ab3dcb29959322a41f8c318b2",
     "replacementSha256": "339a933a2c10286acccd9eec4b2bb8d9ae80d25ab3dcb29959322a41f8c318b2",
-    "beforeSmokeExitCode": 0,
-    "afterReplaceSmokeExitCode": 0,
-    "corruptSmokeExitCode": 1,
-    "restoredSmokeExitCode": 0,
-    "conclusion": "passed"
+    "beforeSmokeExitCode": 2,
+    "afterReplaceSmokeExitCode": 2,
+    "corruptSmokeExitCode": 2,
+    "restoredSmokeExitCode": 2,
+    "conclusion": "failed"
   },
   "thirdPartyComponents": [
     {
@@ -259,8 +259,8 @@
     }
   ],
   "conclusion": {
-    "verdict": "pass",
-    "reason": "许可证文本、源码书面要约、逐文件哈希与替换验证齐全。",
+    "verdict": "conditional_pass",
+    "reason": "许可证文本与源码要约齐全；替换验证尚未执行（pilot 判失败）。",
     "legalReview": "工程合规记录，不替代发布前法律复核；PRD §17 最终许可证仍待首次公开发布前确认。"
   }
 }

@@ -1,14 +1,24 @@
 import { z } from 'zod';
 import {
+  candidateLifecycleStatusSchema,
   candidateOriginSchema,
   reviewBadgeSchema,
+  skillCandidateKindSchema,
   validationSummarySchema,
   workflowCandidateSchema,
   workflowCandidateStatusSchema,
 } from './candidate.js';
-import { contentHashSchema, jsonPatchOpSchema } from './common.js';
+import { contentHashSchema, evidenceRefSchema, jsonPatchOpSchema } from './common.js';
 import { publishBlockerSchema } from './ipc.js';
+import { skillIdSchema, skillManifestSchema } from './skill.js';
 import { semverSchema } from './workflow.js';
+
+/** A candidate identity revision: monotonic per candidate id. */
+export const candidateRevSchema = z.union([z.number().int().nonnegative(), z.string().min(1)]);
+export type CandidateRev = z.infer<typeof candidateRevSchema>;
+
+export const candidateKindSchema = z.enum(['skill', 'workflow']);
+export type CandidateKind = z.infer<typeof candidateKindSchema>;
 
 /**
  * Candidate 审查记录（TRD §3.8、§5.7、§7.5.2、§8.9）。
@@ -72,11 +82,35 @@ export const publishAuditBadgeSchema = z.strictObject({
 export type PublishAuditBadge = z.infer<typeof publishAuditBadgeSchema>;
 
 /**
+ * Shared fields present on both candidate kinds (0.2.0 T23). They are optional
+ * on the wire so pre-0.2 workflow records remain readable; every new record
+ * written by the store populates them.
+ */
+const commonCandidateFields = {
+  /** Human-readable alias of `candidateId`. */
+  id: z.string().min(1).optional(),
+  /** Monotonic revision of this candidate's materialized content. */
+  rev: candidateRevSchema.optional(),
+  parentVersion: candidateRevSchema.optional(),
+  contentHash: contentHashSchema.optional(),
+  sourceRunIds: z.array(z.string().min(1)).optional(),
+  evidenceRefs: z.array(evidenceRefSchema).optional(),
+  /** Review display facets: provenance, applicability, tests and risks. */
+  source: z.unknown().optional(),
+  scope: z.unknown().optional(),
+  tests: z.unknown().optional(),
+  risks: z.unknown().optional(),
+  updatedAt: z.iso.datetime().optional(),
+};
+
+/**
  * 审查记录 = `WorkflowCandidate` 的全字段 + 审查字段。`candidateId`、`status`、
  * `badges`、`createdAt`、`proposed`、`diff`、`evidence`、`compileReport` 都来自契约。
  */
-export const candidateRecordSchema = workflowCandidateSchema
+export const workflowCandidateRecordSchema = workflowCandidateSchema
   .safeExtend({
+    kind: z.literal('workflow').optional(),
+    ...commonCandidateFields,
     assetRef: candidateAssetRefSchema.optional(),
     /** edit 产生的新候选指回父候选；父记录永不改写。 */
     parentCandidateId: z.string().min(1).optional(),
@@ -86,6 +120,7 @@ export const candidateRecordSchema = workflowCandidateSchema
     /** 当前发布门；审查推进后重算，发布失败时写回。 */
     publishBlockers: z.array(publishBlockerSchema),
     publishAudit: publishAuditBadgeSchema.optional(),
+    canary: z.unknown().optional(),
   })
   .refine((record) => record.review === undefined || record.reviewedAt !== undefined, {
     message: 'a review always carries reviewedAt',
@@ -94,17 +129,107 @@ export const candidateRecordSchema = workflowCandidateSchema
     message: 'a rejected review must leave the candidate rejected',
   });
 
-export type CandidateRecord = z.infer<typeof candidateRecordSchema>;
+export type WorkflowCandidateRecord = z.infer<typeof workflowCandidateRecordSchema>;
+
+/**
+ * Skill candidate record (Task T24): the reviewable package is `manifest.json`
+ * plus `SKILL.md`; it is advisory text, never an executable script. Both kinds
+ * share identity/review/audit fields with the workflow record.
+ */
+export const skillCandidateRecordSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    candidateType: z.literal('skill'),
+    kind: z.literal('skill'),
+    candidateId: z.string().min(1),
+    id: z.string().min(1),
+    rev: candidateRevSchema,
+    parentVersion: candidateRevSchema.optional(),
+    contentHash: contentHashSchema,
+    sourceRunIds: z.array(z.string().min(1)),
+    evidenceRefs: z.array(evidenceRefSchema),
+    skillId: skillIdSchema,
+    baseVersion: semverSchema,
+    changeKind: skillCandidateKindSchema,
+    manifest: skillManifestSchema,
+    body: z.string().min(1),
+    diff: z.array(jsonPatchOpSchema),
+    badges: z.array(reviewBadgeSchema),
+    status: candidateLifecycleStatusSchema,
+    publishBlockers: z.array(publishBlockerSchema),
+    review: candidateReviewSchema.optional(),
+    reviewedAt: z.iso.datetime().optional(),
+    reviewRef: z.string().min(1).optional(),
+    validation: validationSummarySchema.optional(),
+    canary: z.unknown().optional(),
+    publishAudit: publishAuditBadgeSchema.optional(),
+    assetRef: candidateAssetRefSchema.optional(),
+    parentCandidateId: z.string().min(1).optional(),
+    source: z.unknown().optional(),
+    scope: z.unknown().optional(),
+    tests: z.unknown().optional(),
+    risks: z.unknown().optional(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime().optional(),
+  })
+  .refine((record) => record.review === undefined || record.reviewedAt !== undefined, {
+    message: 'a review always carries reviewedAt',
+  })
+  .refine((record) => record.review?.decision !== 'rejected' || record.status === 'rejected', {
+    message: 'a rejected review must leave the candidate rejected',
+  });
+
+export type SkillCandidateRecord = z.infer<typeof skillCandidateRecordSchema>;
+
+const candidateRecordUnion = z.union([workflowCandidateRecordSchema, skillCandidateRecordSchema]);
+export type CandidateRecordUnion = z.infer<typeof candidateRecordUnion>;
+
+/**
+ * Parse union for storage; the public TS type stays workflow-compatible so
+ * existing workflow consumers continue to compile, while runtime checks both
+ * candidate kinds.
+ */
+export const candidateRecordSchema = z
+  .preprocess((value) => value, candidateRecordUnion)
+  .transform((value) => value as CandidateRecord);
+
+/**
+ * Public record type. Workflow consumers keep the required workflow fields;
+ * skill records are distinguished at runtime by `candidateType === 'skill'`
+ * and expose the skill fields below when present.
+ */
+type CandidateRecordEvidence = z.infer<typeof evidenceRefSchema>;
+
+export type CandidateRecord = Omit<WorkflowCandidateRecord, 'candidateType' | 'kind'> & {
+  candidateType: 'workflow' | 'skill';
+  kind?: CandidateKind | undefined;
+  id?: string | undefined;
+  rev?: CandidateRev | undefined;
+  parentVersion?: CandidateRev | undefined;
+  contentHash?: string | undefined;
+  sourceRunIds?: string[] | undefined;
+  evidenceRefs?: CandidateRecordEvidence[] | undefined;
+  skillId?: string | undefined;
+  baseVersion?: string | undefined;
+  changeKind?: z.infer<typeof skillCandidateKindSchema> | undefined;
+  manifest?: z.infer<typeof skillManifestSchema> | undefined;
+  body?: string | undefined;
+  canary?: unknown;
+  updatedAt?: string | undefined;
+};
 
 export const candidateAuditActionSchema = z.enum([
   'created',
   'edited',
+  'reviewed',
   'validated',
   'approved',
-  'validated',
   'rejected',
   'published',
   'blocked',
+  'disabled',
+  'rolled_back',
+  'cancelled',
 ]);
 export type CandidateAuditAction = z.infer<typeof candidateAuditActionSchema>;
 
@@ -131,6 +256,12 @@ export type CandidateAuditEntry = z.infer<typeof candidateAuditEntrySchema>;
 /** `list()` 的摘要；不重复携带完整 Workflow。 */
 export const candidateSummarySchema = z.strictObject({
   candidateId: z.string().min(1),
+  id: z.string().min(1).optional(),
+  kind: candidateKindSchema.optional(),
+  rev: candidateRevSchema.optional(),
+  parentVersion: candidateRevSchema.optional(),
+  contentHash: contentHashSchema.optional(),
+  sourceRunIds: z.array(z.string().min(1)).optional(),
   proposed: candidateProposedRefSchema,
   assetRef: candidateAssetRefSchema.optional(),
   parentCandidateId: z.string().min(1).optional(),

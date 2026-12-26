@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import type { Frame, WindowBinding } from '../../src/contracts/device.js';
 import { frameSchema, windowBindingSchema } from '../../src/contracts/device.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { GameProfileRef } from '../../src/contracts/game.js';
 import type { Trace } from '../../src/contracts/trace.js';
 import { traceSchema } from '../../src/contracts/trace.js';
@@ -18,6 +18,8 @@ import {
   type HookLaunchArgs,
   type HookLauncher,
   type HookSession,
+  RecordingLifecycle,
+  type RecordingResult,
   WindowsInputRecorder,
 } from '../../src/device/windows/input-recorder.js';
 import { ManualClock, tempRoot } from '../trace/fixtures.js';
@@ -358,7 +360,7 @@ test('红检：没有任何动作时不写 Trace，报 TRACE_INSUFFICIENT', asyn
   await assert.rejects(
     recorder.record(),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.TRACE_INSUFFICIENT &&
       error.detail === 'incomplete',
   );
@@ -379,7 +381,7 @@ test('红检：钩子中途退出（没有 stop 行）显式失败，并带上 s
 
   await assert.rejects(recorder.record(), (error: unknown) => {
     return (
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.ENVIRONMENT_UNSUPPORTED &&
       /SetWindowsHookEx failed/.test(error.message)
     );
@@ -396,7 +398,7 @@ test('红检：钩子没报 start 就结束时不开始录制', async (t) => {
   await assert.rejects(
     recorder.record(),
     (error: unknown) =>
-      error instanceof LingyiError && error.code === ERROR.ENVIRONMENT_UNSUPPORTED,
+      error instanceof CapyAgentError && error.code === ERROR.ENVIRONMENT_UNSUPPORTED,
   );
 });
 
@@ -413,7 +415,7 @@ test('红检：目标窗口消失报 DEVICE_WINDOW_LOST', async (t) => {
 
   await assert.rejects(
     recorder.record(),
-    (error: unknown) => error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_LOST,
+    (error: unknown) => error instanceof CapyAgentError && error.code === ERROR.DEVICE_WINDOW_LOST,
   );
 });
 
@@ -431,7 +433,7 @@ test('红检：画面从未变化时无法导出 goal 断言，报 goal_not_veri
   await assert.rejects(
     recorder.record(),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.TRACE_INSUFFICIENT &&
       error.detail === 'goal_not_verified',
   );
@@ -445,7 +447,7 @@ test('红检：非 Windows 平台明确报不支持', async () => {
   await assert.rejects(
     recorder.record(),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.ENVIRONMENT_UNSUPPORTED &&
       error.detail === 'input_hook_unavailable',
   );
@@ -461,7 +463,7 @@ test('注入事件默认不录：只有注入事件时按「没录到」失败',
   await assert.rejects(
     recorder.record(),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.TRACE_INSUFFICIENT &&
       /injected/.test(error.message),
   );
@@ -522,4 +524,182 @@ test('稳定帧端口：用 screenshotStable，超时帧计入 unsettled', async
   assert.ok(firstStep.beforeFrame !== undefined);
   // 稳定帧带出来的 stable/observedChange/polls 不能漏进 Trace 的帧引用校验。
   assert.equal('stable' in firstStep.beforeFrame, false);
+});
+
+/* ------------------------------------------------------- T07 recording lifecycle */
+
+function deferred<T>(): ReturnType<typeof Promise.withResolvers<T>> {
+  return Promise.withResolvers<T>();
+}
+
+async function flushAsync(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+test('lateHookExit: onStarted 后钩子退出会拒绝并清 active，二次 stop 幂等，可重新录制', async (t) => {
+  const root = await tempRoot(t);
+  const frames = makeFrames();
+  let stopCalls = 0;
+  let capturedControl: { stop(): Promise<void> } | undefined;
+  const lateExit = {
+    events: (async function* () {
+      yield START_EVENT;
+    })(),
+    async stop() {
+      stopCalls += 1;
+    },
+    exited: Promise.resolve({ code: 3, stderr: 'hook exited after start' }),
+  } satisfies HookSession;
+
+  const first = new WindowsInputRecorder({
+    dataRoot: root,
+    binding: BINDING,
+    gameProfileRef: GAME_REF,
+    goal: { text: 'late exit', taskGoalType: 'reference' },
+    envFor: () => envFor(),
+    device: { screenshot: async () => frames[0] as Frame },
+    openFrames: (dir) => new FileFrameStore(dir),
+    openStepSink: (file) => FileTraceSink.open(file),
+    launcher: async () => lateExit,
+    clock: new ManualClock(START_AT),
+    sleep: async () => undefined,
+    onStarted: (control) => {
+      capturedControl = control;
+    },
+    platform: 'win32',
+  });
+
+  await assert.rejects(
+    first.record(),
+    (error: unknown) =>
+      error instanceof CapyAgentError &&
+      error.code === ERROR.ENVIRONMENT_UNSUPPORTED &&
+      /hook exited after start/.test(error.message),
+  );
+  assert.ok(capturedControl !== undefined, 'onStarted was reached before the late exit');
+  assert.equal(stopCalls, 1, 'finally stopped the hook once');
+
+  // Second stop is idempotent and must not call the hook stop again / throw.
+  await capturedControl?.stop();
+  await capturedControl?.stop();
+  assert.equal(stopCalls, 1);
+
+  // Once the failed recording is cleared a new recording works.
+  const events: HookEvent[] = [
+    START_EVENT,
+    focusEvent(),
+    ...click(0.3, 0.4, 100, 160),
+    stopEvent('hotkey'),
+  ];
+  const { recorder } = harness(root, makeFrames(), sessionOf(events));
+  const result = await recorder.record();
+  assert.equal(result.steps, 1);
+  assert.equal(result.stopReason, 'hotkey');
+});
+
+test('lateHookExit: RecordingLifecycle 在 onStarted 后失败时清 active 且可重新开始', async () => {
+  const lifecycle = new RecordingLifecycle();
+  const started = deferred<{ stop(): Promise<void> }>();
+  const done = deferred<RecordingResult>();
+  let stopCalls = 0;
+  const startPromise = lifecycle.start({
+    recordingId: 'rec-1',
+    tracePath: 'D:/data/recordings/rec-1/trace.json',
+    started: started.promise,
+    done: done.promise,
+  });
+  assert.equal(lifecycle.status().phase, 'starting');
+  assert.equal(lifecycle.canStart(), false);
+  started.resolve({
+    stop: async () => {
+      stopCalls += 1;
+    },
+  });
+  await startPromise;
+  assert.equal(lifecycle.status().phase, 'active');
+
+  done.reject(new CapyAgentError(ERROR.ENVIRONMENT_UNSUPPORTED, 'hook died after onStarted'));
+  await flushAsync();
+  assert.equal(lifecycle.canStart(), true, 'failed recording clears active');
+  assert.equal(lifecycle.status('rec-1').phase, 'failed');
+  assert.equal(lifecycle.status('rec-1').code, ERROR.ENVIRONMENT_UNSUPPORTED);
+
+  // Repeated stop returns the same terminal failure and never re-enters stop.
+  await assert.rejects(
+    () => lifecycle.stop('rec-1'),
+    (error: unknown) =>
+      error instanceof CapyAgentError && error.code === ERROR.ENVIRONMENT_UNSUPPORTED,
+  );
+  await assert.rejects(
+    () => lifecycle.stop('rec-1'),
+    (error: unknown) =>
+      error instanceof CapyAgentError && error.code === ERROR.ENVIRONMENT_UNSUPPORTED,
+  );
+  assert.equal(stopCalls, 0);
+
+  // A new recording can start immediately after the failure.
+  const secondStarted = deferred<{ stop(): Promise<void> }>();
+  const secondDone = deferred<RecordingResult>();
+  const secondStart = lifecycle.start({
+    recordingId: 'rec-2',
+    tracePath: 'D:/data/recordings/rec-2/trace.json',
+    started: secondStarted.promise,
+    done: secondDone.promise,
+  });
+  secondStarted.resolve({ stop: async () => undefined });
+  await secondStart;
+  assert.equal(lifecycle.status().recordingId, 'rec-2');
+  assert.equal(lifecycle.status().phase, 'active');
+});
+
+test('RecordingLifecycle: stop 并发/重复幂等，成功回执一致，停止后可重新录制', async () => {
+  const lifecycle = new RecordingLifecycle();
+  const started = deferred<{ stop(): Promise<void> }>();
+  const done = deferred<RecordingResult>();
+  let stopCalls = 0;
+  const start = lifecycle.start({
+    recordingId: 'rec-ok',
+    tracePath: 'D:/data/recordings/rec-ok/trace.json',
+    started: started.promise,
+    done: done.promise,
+  });
+  started.resolve({
+    stop: async () => {
+      stopCalls += 1;
+    },
+  });
+  await start;
+  assert.equal(lifecycle.canStart(), false);
+
+  const result = {
+    traceId: 'rec-ok',
+    tracePath: 'D:/data/recordings/rec-ok/trace.json',
+    stepsPath: 'D:/data/recordings/rec-ok/trace.jsonl',
+    frameRoot: 'D:/data/recordings/rec-ok/frames',
+    steps: 3,
+    events: 5,
+    stopReason: 'hotkey',
+    stats: { events: 5, taps: 1, keys: 2, waits: 1, ignoredInjected: 0, ignoredDrags: 0 },
+    goalAssertions: 1,
+    goalAssertion: undefined,
+    frames: { settled: 1, unsettled: 0 },
+  } as unknown as RecordingResult;
+  done.resolve(result);
+
+  const firstStop = lifecycle.stop('rec-ok');
+  const secondStop = lifecycle.stop('rec-ok');
+  assert.equal(firstStop, secondStop, 'in-flight stop is shared');
+  const receipt = await firstStop;
+  assert.deepEqual(receipt, {
+    tracePath: 'D:/data/recordings/rec-ok/trace.json',
+    steps: 3,
+    actions: 4,
+  });
+  assert.equal(stopCalls, 1);
+  assert.equal(lifecycle.canStart(), true);
+  const repeated = await lifecycle.stop('rec-ok');
+  assert.deepEqual(repeated, receipt);
+  assert.equal(stopCalls, 1);
+  assert.equal(lifecycle.status('rec-ok').phase, 'succeeded');
 });

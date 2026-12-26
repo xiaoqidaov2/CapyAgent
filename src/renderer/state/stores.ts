@@ -1,5 +1,6 @@
 import type { CandidateOrigin, ValidationOutcome } from '../../contracts/candidate.js';
 import type { RunMode, SideEffectLevel, TerminalState } from '../../contracts/common.js';
+import type { AuthorizationPrompt, EffectDecision } from '../../contracts/effect.js';
 import type { ErrorCode } from '../../contracts/errors.js';
 import type {
   CandidateView,
@@ -16,12 +17,8 @@ import type {
   SessionSummary,
 } from '../../contracts/ipc.js';
 import type { AgentAction } from '../../contracts/model.js';
-import type {
-  BudgetPolicy,
-  BudgetSnapshot,
-  PendingSideEffect,
-  RunState,
-} from '../../contracts/run.js';
+import type { BudgetSnapshot, PendingSideEffect, RunState } from '../../contracts/run.js';
+import type { WorkerNode } from '../../contracts/worker.js';
 import type { WorkflowRef } from '../../contracts/workflow.js';
 
 /**
@@ -109,6 +106,13 @@ export type RunRecoveryView = {
   rebuilding: boolean;
 };
 
+export type ContextUsageView = {
+  totalTokens: number;
+  contextWindowTokens: number | undefined;
+  compressed: boolean;
+  degraded: boolean;
+};
+
 export type RunViewState = {
   runId: string;
   mode: RunMode | undefined;
@@ -128,8 +132,7 @@ export type RunViewState = {
   lastEventAt: string | undefined;
   currentStep: CurrentStepView | undefined;
   budget: BudgetSnapshot | undefined;
-  /** 四条预算条的满分来自策略；`run.started` 携带，`budget:get` 可覆盖。 */
-  budgetPolicy: BudgetPolicy | undefined;
+  context: ContextUsageView | undefined;
   pendingAuthIds: string[];
   /** 授权卡按 `authId` 唯一，随运行记录一起失效（TRD §7.5.3）。 */
   authorizationCards: Record<string, AuthorizationCardView>;
@@ -147,6 +150,8 @@ export type RunViewState = {
   evidence: RunEvidenceStep[] | undefined;
   evidenceLoading: boolean;
   evidenceError: string | undefined;
+  /** T19/T20 worker tree projected from `worker.updated` events (keyed by agentId). */
+  workers?: Record<string, WorkerNode> | undefined;
   counters: RunCounters;
 };
 
@@ -193,6 +198,7 @@ export type RunCardView = {
   startedAt: string | undefined;
   currentStep: CurrentStepView | undefined;
   budget: BudgetSnapshot | undefined;
+  context: ContextUsageView | undefined;
   terminal: RunTerminalView | undefined;
   pendingSideEffects: PendingSideEffect[];
   pendingAuthIds: string[];
@@ -204,6 +210,7 @@ export type RunCardView = {
   evidence: RunEvidenceStep[] | undefined;
   evidenceLoading: boolean;
   evidenceError: string | undefined;
+  workers?: WorkerNode[] | undefined;
   canStop: boolean;
   canPause: boolean;
   canInterruptStep: boolean;
@@ -252,6 +259,7 @@ export function deriveRunCard(run: RunViewState): RunCardView {
     startedAt: run.startedAt,
     currentStep: run.currentStep,
     budget: run.budget,
+    context: run.context,
     terminal: run.terminal,
     pendingSideEffects: run.pendingSideEffects,
     pendingAuthIds: run.pendingAuthIds,
@@ -263,6 +271,10 @@ export function deriveRunCard(run: RunViewState): RunCardView {
     evidence: run.evidence,
     evidenceLoading: run.evidenceLoading,
     evidenceError: run.evidenceError,
+    workers: Object.values(run.workers ?? {}).sort(
+      (left, right) =>
+        left.createdAt.localeCompare(right.createdAt) || left.agentId.localeCompare(right.agentId),
+    ),
     canStop: STOPPABLE[status] === true,
     canPause: status === 'running',
     canInterruptStep: status === 'running',
@@ -296,6 +308,8 @@ export type AuthorizationCardView = {
   actionDigest: string;
   sideEffect: SideEffectLevel;
   workflowVersion: string | undefined;
+  /** Exact-effect prompt shown by the Radix modal (presentation only). */
+  prompt?: AuthorizationPrompt;
   status: AuthorizationCardStatus;
   issuedAt: string;
   recordedAt: string | undefined;
@@ -463,7 +477,7 @@ export function initialRunView(runId: string): RunViewState {
     lastEventAt: undefined,
     currentStep: undefined,
     budget: undefined,
-    budgetPolicy: undefined,
+    context: undefined,
     pendingAuthIds: [],
     authorizationCards: {},
     pendingSideEffects: [],
@@ -742,14 +756,15 @@ export function applyRejectedReceipt(
 export function applyAuthReceipt(
   state: RunViewState,
   authId: string,
-  decision: 'approve_once' | 'deny',
+  decision: EffectDecision,
   recordedAt: string,
 ): RunViewState {
   const previous = state.authorizationCards[authId];
   if (previous === undefined) return state;
   // 重复提交返回首次结果（TRD §7.2 幂等）。
   if (previous.status !== 'pending') return state;
-  const status: AuthorizationCardStatus = decision === 'approve_once' ? 'approved' : 'denied';
+  const status: AuthorizationCardStatus =
+    decision === 'approve_once' || decision === 'create_rule' ? 'approved' : 'denied';
   return {
     ...state,
     pendingAuthIds: state.pendingAuthIds.filter((id) => id !== authId),
@@ -783,7 +798,7 @@ export function applyCapabilityEvent(
         lastError: {
           severity: 'error',
           code: event.code,
-          text: '窗口已丢失，需要重新选择窗口',
+          text: '窗口已丢失，请在主对话中继续。',
         },
       };
     default: {

@@ -4,7 +4,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import type { EnvFingerprint, Frame } from '../../src/contracts/device.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { GameProfileRef } from '../../src/contracts/game.js';
 import type { Trace, TraceStep } from '../../src/contracts/trace.js';
 import { traceSchema } from '../../src/contracts/trace.js';
@@ -120,6 +120,7 @@ test('录制 → 内容寻址落盘 → 离线读回 → 按 seq 重放', async 
   }
 
   assert.ok(firstFrame !== undefined);
+  assert.ok(firstFrame.mode !== 'x11_xgetimage');
   const env: EnvFingerprint = {
     schemaVersion: 1,
     gameProfileRef: GAME_REF,
@@ -207,7 +208,8 @@ test('录制 → 内容寻址落盘 → 离线读回 → 按 seq 重放', async 
 
   await assert.rejects(
     replayTo(sinkPath, 3),
-    (error: unknown) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error: unknown) =>
+      error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
 });
 
@@ -301,6 +303,6 @@ test('帧内容校验和不匹配时拒绝落盘', async (t) => {
   await assert.rejects(
     store.put({ ...frame, contentHash: 'f'.repeat(64) }),
     (error: unknown) =>
-      error instanceof LingyiError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
+      error instanceof CapyAgentError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
   );
 });

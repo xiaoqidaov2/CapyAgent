@@ -14,4 +14,27 @@ export const RUNTIME_PACKAGES = [
   '@earendil-works/pi-ai',
   '@earendil-works/pi-schema',
   '@earendil-works/pi-telemetry',
+  // MCP 客户端（src/app/mcp-transport.ts 在主进程静态导入，缺了启动即崩）
+  // 及其客户端路径实际加载的传递依赖。cross-spawn 自带嵌套 which/isexe，
+  // 随整目录复制，不单独列。
+  '@modelcontextprotocol/sdk',
+  'ajv',
+  'ajv-formats',
+  'content-type',
+  'cross-spawn',
+  'eventsource',
+  'eventsource-parser',
+  'pkce-challenge',
+  'zod-to-json-schema',
+  'fast-deep-equal',
+  'fast-uri',
+  'json-schema-traverse',
+  'require-from-string',
+  'path-key',
+  'shebang-command',
+  'shebang-regex',
+  // 系统凭据库（src/app/credential-vault.ts 动态导入，缺了填 key 时不可用）。
+  // win32 原生包在 Linux 上需 --force --no-save 预装，见打包记录。
+  '@napi-rs/keyring',
+  '@napi-rs/keyring-win32-x64-msvc',
 ];

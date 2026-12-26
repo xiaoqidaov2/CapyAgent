@@ -207,7 +207,7 @@ function runChild(
 }
 
 async function tempRoot(t: TestContext): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-work-resume-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-work-resume-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
   });

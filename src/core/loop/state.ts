@@ -1,4 +1,4 @@
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import type { RunState } from '../../contracts/run.js';
 
 /**
@@ -28,7 +28,6 @@ export const RUN_TRIGGER_VALUES = [
   'verification_failed',
   'no_progress',
   'unrecoverable',
-  'budget_exhausted',
   'correction_requested',
   'round_restart',
   'pause',
@@ -227,12 +226,6 @@ export const RUN_TRANSITIONS = [
   },
   {
     from: 'Verifying',
-    trigger: 'budget_exhausted',
-    target: fixed('BudgetExhausted'),
-    reason: 'step, duration, token or cost budget exhausted at the terminate check',
-  },
-  {
-    from: 'Verifying',
     trigger: 'correction_requested',
     target: fixed('CorrectionPending'),
     reason: 'user correction queued for the next decision',
@@ -300,7 +293,7 @@ function resolveTarget(rule: TransitionRule, context: TransitionContext | undefi
       const resumeState = context?.resumeState;
       if (resumeState === undefined) return { ok: true, state: 'Paused' };
       // Confirming may end a cancelled run as Aborted, but never as a success
-      // or budget terminal the runtime did not observe.
+      // or other terminal the runtime did not observe.
       const allowed = isResumableState(resumeState) || resumeState === 'Aborted';
       return allowed ? { ok: true, state: resumeState } : { ok: false };
     }
@@ -339,7 +332,7 @@ export function canTransition(
 
 /**
  * The next state for a legal move. Illegal moves throw
- * `LingyiError(RUN_TRANSITION_INVALID)`; the caller keeps `from` unchanged.
+ * `CapyAgentError(RUN_TRANSITION_INVALID)`; the caller keeps `from` unchanged.
  */
 export function nextState(
   from: RunState,
@@ -348,7 +341,7 @@ export function nextState(
 ): RunState {
   const resolution = resolveTransition(from, trigger, context);
   if (!resolution.ok) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.RUN_TRANSITION_INVALID,
       `illegal run transition: ${from} --${trigger}--> rejected`,
     );

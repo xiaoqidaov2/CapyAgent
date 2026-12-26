@@ -11,7 +11,7 @@ test('work 提交必须带 workspaceRoot，其他模式不得带', () => {
   const work = goalSubmitRequestSchema.safeParse({
     text: '修好测试',
     mode: 'work',
-    workspaceRoot: 'C:/projects/lingyi',
+    workspaceRoot: 'C:/projects/capyagent',
   });
   assert.equal(work.success, true);
 
@@ -25,8 +25,7 @@ test('work 提交必须带 workspaceRoot，其他模式不得带', () => {
   const explore = goalSubmitRequestSchema.safeParse({
     text: '打一局',
     mode: 'explore',
-    budget: { maxSteps: 8, maxDurationMs: 300_000, maxTokens: 60_000 },
-    workspaceRoot: 'C:/projects/lingyi',
+    workspaceRoot: 'C:/projects/capyagent',
   });
   assert.equal(explore.success, false);
   assert.equal(

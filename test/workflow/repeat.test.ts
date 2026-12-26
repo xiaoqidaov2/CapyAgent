@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError } from '../../src/contracts/errors.js';
 import type { Workflow } from '../../src/contracts/workflow.js';
 import { WorkflowReplaySource } from '../../src/core/workflow/replay.js';
 import { makeFrame, makeRequest } from '../loop/fixtures.js';
@@ -110,7 +110,7 @@ test('an abort inside a repeat body stops the plan on the first iteration', asyn
   await assert.rejects(
     async () => source.next(),
     (error: unknown) => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.match(error.message, /out_of_retries/);
       return true;
     },

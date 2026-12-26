@@ -1,5 +1,5 @@
 import type { StableFrame } from '../contracts/device.js';
-import { ERROR, LingyiError } from '../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
 import { decodePng } from '../core/verify/png.js';
 
 /**
@@ -174,19 +174,19 @@ export async function waitForWindowReady(args: WaitForWindowReadyArgs): Promise<
   const quietMs = args.quietMs ?? DEFAULT_READINESS_QUIET_MS;
   const minChanges = args.minChanges ?? READINESS_MIN_CHANGES;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       'window readiness needs a positive timeout',
     );
   }
   if (!Number.isFinite(pollIntervalMs) || pollIntervalMs <= 0) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       'window readiness needs a positive poll interval',
     );
   }
   if (!Number.isFinite(quietMs) || quietMs <= 0) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       'window readiness needs a positive quiet span',
     );
@@ -213,7 +213,13 @@ export async function waitForWindowReady(args: WaitForWindowReadyArgs): Promise<
 
   args.onEvent?.('started', 0, 0);
 
+  const isCancelled = (): boolean => args.signal?.aborted === true;
   for (let round = 0; round < maxRounds; round += 1) {
+    if (isCancelled()) {
+      throw new CapyAgentError(ERROR.DEVICE_CANCELLED, 'window readiness cancelled', {
+        retryable: true,
+      });
+    }
     const remaining = timeoutMs - Math.max(0, args.clock.now() - started);
     if (remaining <= 0) break;
     let frame: StableFrame;
@@ -225,8 +231,8 @@ export async function waitForWindowReady(args: WaitForWindowReadyArgs): Promise<
     } catch (error) {
       // 取消必须中止；其余截图失败（启动中窗口会短暂改尺寸/DPI）记一次继续等，
       // 让探测在预算用完后自己给结论——在就绪门里提前判死只会误报环境不支持。
-      if (args.signal?.aborted === true) throw error;
-      if (error instanceof LingyiError && error.code === ERROR.DEVICE_CANCELLED) throw error;
+      if (isCancelled()) throw error;
+      if (error instanceof CapyAgentError && error.code === ERROR.DEVICE_CANCELLED) throw error;
       captureErrors += 1;
       lastCaptureError = error instanceof Error ? error.message : String(error);
       await wait(Math.max(1, Math.min(pollIntervalMs, remaining)));

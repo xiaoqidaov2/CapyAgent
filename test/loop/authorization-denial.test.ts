@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ERROR } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { HostPort } from '../../src/contracts/host.js';
 import type { AgentAction } from '../../src/contracts/model.js';
 import { runRequestSchema } from '../../src/contracts/run.js';
@@ -169,7 +169,7 @@ test('a different action digest is not blocked by another action’s refusal', a
 });
 
 test('work mode stops after two refusals of the same patch (GUI work repro)', async () => {
-  const root = join(tmpdir(), 'lingyi-auth-88');
+  const root = join(tmpdir(), 'capyagent-auth-88');
   const patch: AgentAction = {
     kind: 'applyPatch',
     path: join(root, 'src', 'index.ts'),
@@ -198,7 +198,6 @@ test('work mode stops after two refusals of the same patch (GUI work repro)', as
     goal: { text: 'patch the file' },
     params: {},
     authorizationRefs: [],
-    budget: { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 100_000 },
     modelProfileId: 'profile-test',
   });
 
@@ -235,4 +234,66 @@ test('work mode stops after two refusals of the same patch (GUI work repro)', as
     assert.equal(step.toolResult?.errorCode, ERROR.AUTHORIZATION_REQUIRED);
     assert.match(step.toolResult?.summary ?? '', /authorization refused/);
   }
+});
+
+test('exact-effect gate authorizes once and consumes the grant before dispatch', async () => {
+  const harness = makeHarness({
+    assertionsPass: goalAfter(() => harness.device.clicks.length > 0),
+  });
+  const seen: string[] = [];
+  let consumed = 0;
+  harness.ports.authorization = {
+    request: async () => ({ authId: 'legacy', granted: true }),
+    authorizeEffect: async (effect) => {
+      seen.push(effect.id);
+      return {
+        authId: 'auth-exact',
+        granted: true,
+        reason: 'confirmed',
+        grantId: 'grant-exact',
+        prompted: true,
+        effect,
+      };
+    },
+    consumeEffect: (grantId, effect) => {
+      assert.equal(grantId, 'grant-exact');
+      assert.equal(effect.id, seen[0]);
+      consumed += 1;
+    },
+  };
+  const model = new FakeModel([{ kind: 'action', action: dangerous }]);
+
+  const result = await run(harness, model);
+
+  assert.equal(result.terminal, 'Done');
+  assert.equal(seen.length, 1);
+  assert.equal(consumed, 1);
+  assert.equal(harness.device.clicks.length, 1);
+  const event = harness.recorded.events.find((entry) => entry.type === 'authorization.required');
+  assert.equal(event?.type === 'authorization.required' ? event.authId : undefined, 'auth-exact');
+});
+
+test('exact-effect pre-dispatch recheck failure dispatches nothing and records a guard rejection', async () => {
+  const harness = makeHarness({ assertionsPass: () => false });
+  harness.ports.authorization = {
+    request: async () => ({ authId: 'legacy', granted: true }),
+    authorizeEffect: async (effect) => ({
+      authId: 'auth-exact',
+      granted: true,
+      grantId: 'grant-exact',
+      prompted: true,
+      effect,
+    }),
+    consumeEffect: () => {
+      throw new CapyAgentError(ERROR.AUTHORIZATION_REQUIRED, 'recheck failed');
+    },
+  };
+  const model = new FakeModel([{ kind: 'action', action: dangerous }]);
+
+  await run(harness, model);
+
+  assert.equal(harness.device.clicks.length, 0);
+  assert.equal(harness.recorded.traceSteps[0]?.status, 'failed');
+  const rejected = eventsOfType(harness.recorded.events, 'guard.rejected');
+  assert.equal(rejected[0]?.detail, 'authorization_recheck_failed');
 });

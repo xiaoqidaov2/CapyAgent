@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { LogFileSummary, LogReadResponse } from '../../contracts/ipc.js';
 import { formatDateTime } from '../format.js';
 import { fill, T } from '../i18n/zh-CN.js';
-import { Badge, Button } from './ui.js';
+import { Badge, BrandMark, Button } from './ui.js';
 import { Sheet } from './Sheet.js';
 
 /**
@@ -70,7 +70,7 @@ export function LogsSheet(props: LogsSheetProps): ReactNode {
           ) : null}
           {props.status === 'ready' && props.files.length === 0 ? (
             <div className="sheet-note" role="status">
-              {T.logsSheet.empty}
+              <BrandMark size={22} label={T.logsSheet.empty} />
             </div>
           ) : null}
           {props.status === 'ready' && props.files.length > 0 ? (

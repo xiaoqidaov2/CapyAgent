@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { release as osRelease } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { FrameRef, RelPoint } from '../../contracts/common.js';
 import type {
   BindingIdentity,
   CancelReason,
@@ -11,12 +12,14 @@ import type {
   DevicePort,
   DragOptions,
   Frame,
+  InputAxis,
   InputDispatchResult,
   InputMode,
   InputOptions,
   InputOutcome,
   InputProbeResult,
   MaaFrameworkVersion,
+  MouseButton,
   ProbeAttempt,
   ProbePlan,
   ProbeVerifier,
@@ -40,13 +43,15 @@ import {
   windowSummarySchema,
 } from '../../contracts/device.js';
 import type { ErrorCode } from '../../contracts/errors.js';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import { rememberFrameDigest } from '../../contracts/frame-hash.js';
 import type { WindowMode } from '../../contracts/game.js';
+import type { WindowLease } from '../../contracts/run-context.js';
 import { type DecodedPng, decodePng as decodeStrictPng, encodeRgbPng } from '../../shared/png.js';
 import { hashProbeCacheKey } from '../mock/mock-device.js';
 import { recoverProbeTarget } from '../probe-recovery.js';
 import { captureStableFrame } from '../stable-frame.js';
+import type { HeldInput, InputObservation, InputTransport } from './input-session.js';
 import type { FocusRecoveryBackend } from './win32-focus.js';
 import { Win32Focus } from './win32-focus.js';
 import type { WindowFacts, WindowQueryBackend } from './win32-query.js';
@@ -99,6 +104,25 @@ export type BoundController = {
   ): Promise<void>;
   keyDown(virtualKey: number): Promise<void>;
   keyUp(virtualKey: number): Promise<void>;
+  relativeMove(dx: number, dy: number): Promise<void>;
+  scroll(dx: number, dy: number): Promise<void>;
+  /** Optional pointer-button primitives; absent bindings fail closed. */
+  clickButton?(button: MouseButton, x: number, y: number): Promise<void>;
+  pointerDown?(button: MouseButton, x: number, y: number): Promise<void>;
+  pointerUp?(button: MouseButton): Promise<void>;
+  pointerMove?(button: MouseButton, x: number, y: number): Promise<void>;
+  movePointer?(x: number, y: number): Promise<void>;
+  pointerDrag?(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    button: MouseButton,
+    steps: number,
+    stepDelayMs: number,
+  ): Promise<void>;
+  /** Optional bounded text input (`post_input_text` on Maa). */
+  typeText?(text: string): Promise<void>;
   destroy(): void;
 };
 
@@ -148,6 +172,9 @@ type MaaControllerLike = {
   post_click_key(keycode: number): MaaJobLike;
   post_key_down(keycode: number): MaaJobLike;
   post_key_up(keycode: number): MaaJobLike;
+  post_relative_move(dx: number, dy: number): MaaJobLike;
+  post_scroll(dx: number, dy: number): MaaJobLike;
+  post_input_text(text: string): MaaJobLike;
   readonly connected: boolean;
   readonly resolution: [number, number] | null;
   destroy(): void;
@@ -163,7 +190,7 @@ type MaaModuleLike = {
   Win32InputMethod: Record<string, string>;
 };
 
-const CAPTURE_ENUM: Record<CaptureMode, string> = {
+const CAPTURE_ENUM: Record<DeviceCapabilities['captureModes'][number], string> = {
   frame_pool: 'FramePool',
   print_window: 'PrintWindow',
 };
@@ -241,7 +268,7 @@ export class MaaBindingLayer implements Win32BindingLayer {
       loaded = require(BINDING_PACKAGE);
       this.bindingVersion = readBindingVersion(require);
     } catch (error) {
-      throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node', {
+      throw new CapyAgentError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node', {
         cause: error,
       });
     }
@@ -254,7 +281,7 @@ export class MaaBindingLayer implements Win32BindingLayer {
     const versionRaw = maa.Global?.version ?? maa.Global?.version_from_macro ?? '';
     const parsed = parseMaaVersion(versionRaw);
     if (parsed === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_VERSION_UNANCHORED,
         `MaaFramework version is not a full semver: ${JSON.stringify(versionRaw)}`,
       );
@@ -276,7 +303,7 @@ export class MaaBindingLayer implements Win32BindingLayer {
     try {
       rows = await maa.Win32Controller.find();
     } catch (error) {
-      throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'Win32Controller.find() failed', {
+      throw new CapyAgentError(ERROR.DEVICE_MAA_LOAD_FAILED, 'Win32Controller.find() failed', {
         cause: error,
       });
     }
@@ -289,11 +316,16 @@ export class MaaBindingLayer implements Win32BindingLayer {
   }
 
   create(hwndRaw: string, capture: CaptureMode, input: InputMode): BoundController {
+    if (capture === 'x11_xgetimage')
+      throw new CapyAgentError(
+        ERROR.DEVICE_INPUT_UNAVAILABLE,
+        `Unsupported Windows capture mode: ${capture}`,
+      );
     const maa = this.load();
     const captureFlag = maa.Win32ScreencapMethod[CAPTURE_ENUM[capture]];
     const inputFlag = maa.Win32InputMethod[INPUT_ENUM[input]];
     if (captureFlag === undefined || inputFlag === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_INPUT_UNAVAILABLE,
         `binding does not expose capture=${capture} input=${input}`,
       );
@@ -305,7 +337,7 @@ export class MaaBindingLayer implements Win32BindingLayer {
     const waitJob = async (job: MaaJobLike, label: string): Promise<void> => {
       await job.wait();
       if (job.succeeded !== true) {
-        throw new LingyiError(ERROR.DEVICE_INPUT_UNAVAILABLE, `${label} failed in the binding`);
+        throw new CapyAgentError(ERROR.DEVICE_INPUT_UNAVAILABLE, `${label} failed in the binding`);
       }
     };
 
@@ -315,9 +347,9 @@ export class MaaBindingLayer implements Win32BindingLayer {
         connecting ??= waitJob(controller.post_connection(), 'controller connection').catch(
           (error: unknown) => {
             connecting = undefined;
-            throw error instanceof LingyiError
+            throw error instanceof CapyAgentError
               ? error
-              : new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'controller connection failed', {
+              : new CapyAgentError(ERROR.DEVICE_MAA_LOAD_FAILED, 'controller connection failed', {
                   cause: error,
                 });
           },
@@ -329,7 +361,7 @@ export class MaaBindingLayer implements Win32BindingLayer {
         await job.wait();
         const image = job.succeeded ? job.get() : null;
         if (!(image instanceof ArrayBuffer) || image.byteLength === 0) {
-          throw new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'binding returned an empty frame');
+          throw new CapyAgentError(ERROR.DEVICE_CAPTURE_FAILED, 'binding returned an empty frame');
         }
         return new Uint8Array(image);
       },
@@ -376,6 +408,42 @@ export class MaaBindingLayer implements Win32BindingLayer {
       },
       async keyUp(virtualKey) {
         await waitJob(controller.post_key_up(virtualKey), 'key_up');
+      },
+      async relativeMove(dx, dy) {
+        await waitJob(controller.post_relative_move(dx, dy), 'relative_move');
+      },
+      async scroll(dx, dy) {
+        await waitJob(controller.post_scroll(dx, dy), 'scroll');
+      },
+      async pointerDown(button, x, y) {
+        if (button !== 'left') {
+          throw new CapyAgentError(
+            ERROR.DEVICE_INPUT_UNAVAILABLE,
+            `Maa Win32 binding does not expose the ${button} mouse button`,
+          );
+        }
+        await waitJob(controller.post_touch_down(0, x, y, 1), 'pointer_down');
+      },
+      async pointerUp(button) {
+        if (button !== 'left') {
+          throw new CapyAgentError(
+            ERROR.DEVICE_INPUT_UNAVAILABLE,
+            `Maa Win32 binding does not expose the ${button} mouse button`,
+          );
+        }
+        await waitJob(controller.post_touch_up(0), 'pointer_up');
+      },
+      async pointerMove(button, x, y) {
+        if (button !== 'left') {
+          throw new CapyAgentError(
+            ERROR.DEVICE_INPUT_UNAVAILABLE,
+            `Maa Win32 binding does not expose the ${button} mouse button`,
+          );
+        }
+        await waitJob(controller.post_touch_move(0, x, y, 1), 'pointer_move');
+      },
+      async typeText(text) {
+        await waitJob(controller.post_input_text(text), 'input_text');
       },
       destroy() {
         controller.destroy();
@@ -543,6 +611,14 @@ function parseChord(chord: string): { modifiers: number[]; key: number } | null 
 
 /* ------------------------------------------------------------------ device */
 
+export type WindowsInputTransportOptions = {
+  readonly input: InputOptions;
+  /** Optional frame store: when present, receipts carry stored frame refs. */
+  readonly frames?: { put(frame: Frame): Promise<FrameRef> };
+  /** Current window generation (T11); checked against the lease before each segment. */
+  readonly generation?: () => number;
+};
+
 export type WindowsDeviceOptions = {
   binding?: Win32BindingLayer;
   query?: WindowQueryBackend;
@@ -612,6 +688,7 @@ export class WindowsDevice implements DevicePort {
   private cancelled = false;
   private cancelReasonValue: CancelReason | undefined;
   private sendCount = 0;
+  private lastPointer: RelPoint | undefined;
 
   constructor(options: WindowsDeviceOptions = {}) {
     this.binding = options.binding ?? new MaaBindingLayer();
@@ -726,7 +803,7 @@ export class WindowsDevice implements DevicePort {
     }
 
     if (summaries.length === 0) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_WINDOW_NOT_FOUND,
         queryFailures === queried && queried > 0
           ? 'read-only window query unavailable for every candidate window'
@@ -748,21 +825,27 @@ export class WindowsDevice implements DevicePort {
     const raw = await this.withTimeout(this.binding.find(), DEFAULT_TIMEOUTS.bind, 'bind');
     const candidate = raw.find((window) => window.hwndHex === target.hwndHex);
     if (candidate === undefined) {
-      throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, `no window with hwnd ${target.hwndHex}`);
+      throw new CapyAgentError(
+        ERROR.DEVICE_WINDOW_NOT_FOUND,
+        `no window with hwnd ${target.hwndHex}`,
+      );
     }
 
     const facts = await this.query.query(target.hwndHex);
     if (facts === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_CAPTURE_FAILED,
         'read-only window query is unavailable; binding cannot be validated',
       );
     }
     if (!facts.exists) {
-      throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'target window disappeared');
+      throw new CapyAgentError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'target window disappeared');
     }
     if (facts.pid === this.selfPid) {
-      throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'refusing to bind to the host process');
+      throw new CapyAgentError(
+        ERROR.DEVICE_WINDOW_NOT_FOUND,
+        'refusing to bind to the host process',
+      );
     }
 
     const expected = target.expected;
@@ -770,10 +853,10 @@ export class WindowsDevice implements DevicePort {
       expected?.processName !== undefined &&
       (facts.processName ?? '').toLowerCase() !== expected.processName.toLowerCase()
     ) {
-      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'process name does not match');
+      throw new CapyAgentError(ERROR.DEVICE_BINDING_MISMATCH, 'process name does not match');
     }
     if (expected?.className !== undefined && candidate.className !== expected.className) {
-      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'window class does not match');
+      throw new CapyAgentError(ERROR.DEVICE_BINDING_MISMATCH, 'window class does not match');
     }
 
     // 句柄复用识别：同一 hwnd 上 pid 或进程启动时间变了，就是另一个窗口。
@@ -785,7 +868,7 @@ export class WindowsDevice implements DevicePort {
           facts.processStartedAt !== null &&
           this.bound.processStartedAt !== facts.processStartedAt))
     ) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_BINDING_MISMATCH,
         'hwnd was reused by another process instance',
       );
@@ -859,7 +942,7 @@ export class WindowsDevice implements DevicePort {
             this.lastFrameHash = frame.contentHash;
             return frame;
           }
-          lastError = new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'frame is uniform', {
+          lastError = new CapyAgentError(ERROR.DEVICE_CAPTURE_FAILED, 'frame is uniform', {
             detail: 'black_frame',
           });
           continue;
@@ -868,7 +951,7 @@ export class WindowsDevice implements DevicePort {
         return frame;
       } catch (error) {
         lastError = error;
-        if (!(error instanceof LingyiError)) throw error;
+        if (!(error instanceof CapyAgentError)) throw error;
         if (
           error.code === ERROR.DEVICE_CANCELLED ||
           error.code === ERROR.DEVICE_WINDOW_LOST ||
@@ -883,7 +966,7 @@ export class WindowsDevice implements DevicePort {
     }
     throw lastError instanceof Error
       ? lastError
-      : new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'screenshot failed');
+      : new CapyAgentError(ERROR.DEVICE_CAPTURE_FAILED, 'screenshot failed');
   }
 
   async screenshotStable(opts: StableScreenshotOptions = {}): Promise<StableFrame> {
@@ -909,8 +992,23 @@ export class WindowsDevice implements DevicePort {
   }
 
   async click(point: { x: number; y: number }, opts: InputOptions): Promise<InputDispatchResult> {
+    const button = opts.button ?? 'left';
+    const count = opts.count ?? 1;
+    const gapSignal = this.combinedSignal(opts.signal);
     return this.dispatchInput('click', opts, point, async (controller, target) => {
-      await controller.click(target.x, target.y);
+      for (let index = 0; index < count; index += 1) {
+        if (button === 'left') {
+          await controller.click(target.x, target.y);
+        } else if (controller.clickButton !== undefined) {
+          await controller.clickButton(button, target.x, target.y);
+        } else {
+          throw new CapyAgentError(
+            ERROR.DEVICE_INPUT_UNAVAILABLE,
+            `binding does not expose the ${button} mouse button`,
+          );
+        }
+        if (index + 1 < count) await delayWithSignal(40, gapSignal);
+      }
     });
   }
 
@@ -923,20 +1021,30 @@ export class WindowsDevice implements DevicePort {
     const steps = opts.steps ?? 24;
     const durationMs = opts.durationMs ?? 500;
     const stepDelayMs = Math.max(1, Math.round(durationMs / steps));
+    const button = opts.button ?? 'left';
     return this.dispatchInput('drag', opts, from, async (controller, start) => {
       const frame = this.assertFrameGeometry();
       const end = { x: Math.round(to.x * frame.width), y: Math.round(to.y * frame.height) };
-      await controller.touchDrag(start.x, start.y, end.x, end.y, steps, stepDelayMs);
+      if (button === 'left') {
+        await controller.touchDrag(start.x, start.y, end.x, end.y, steps, stepDelayMs);
+      } else if (controller.pointerDrag !== undefined) {
+        await controller.pointerDrag(start.x, start.y, end.x, end.y, button, steps, stepDelayMs);
+      } else {
+        throw new CapyAgentError(
+          ERROR.DEVICE_INPUT_UNAVAILABLE,
+          `binding does not expose ${button}-button drag`,
+        );
+      }
     });
   }
 
   async key(keys: string[], opts: InputOptions): Promise<InputDispatchResult> {
     if (keys.length === 0) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'key() needs at least one key');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'key() needs at least one key');
     }
     const chords = keys.map(parseChord);
     if (chords.some((chord) => chord === null)) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `unknown key name in ${JSON.stringify(keys)}`,
       );
@@ -956,10 +1064,209 @@ export class WindowsDevice implements DevicePort {
     });
   }
 
+  /** Bounded long-press; the key is always released in `finally`. */
+  async hold(key: string, durationMs: number, opts: InputOptions): Promise<InputDispatchResult> {
+    if (!Number.isFinite(durationMs) || durationMs <= 0 || durationMs > 10_000) {
+      throw new CapyAgentError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        'hold durationMs must be within (0, 10000]',
+      );
+    }
+    const chord = parseChord(key);
+    if (chord === null) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `unknown key name in ${key}`);
+    }
+    const combined = this.combinedSignal(opts.signal);
+    const timeout = Math.max(opts.timeoutMs ?? DEFAULT_TIMEOUTS.input, durationMs + 1_500);
+    return this.dispatchInput(
+      'hold',
+      { ...opts, timeoutMs: timeout },
+      undefined,
+      async (controller) => {
+        const pressed: number[] = [];
+        try {
+          for (const modifier of chord.modifiers) {
+            await controller.keyDown(modifier);
+            pressed.push(modifier);
+          }
+          await controller.keyDown(chord.key);
+          pressed.push(chord.key);
+          await delayWithSignal(durationMs, combined);
+        } finally {
+          for (const code of pressed.reverse()) {
+            await controller.keyUp(code).catch(() => undefined);
+          }
+        }
+      },
+    );
+  }
+
+  /** Bounded mouse-button hold; the button is always released in `finally`. */
+  async holdButton(
+    button: MouseButton,
+    durationMs: number,
+    opts: InputOptions,
+  ): Promise<InputDispatchResult> {
+    if (!Number.isFinite(durationMs) || durationMs <= 0 || durationMs > 10_000) {
+      throw new CapyAgentError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        'hold durationMs must be within (0, 10000]',
+      );
+    }
+    const combined = this.combinedSignal(opts.signal);
+    const timeout = Math.max(opts.timeoutMs ?? DEFAULT_TIMEOUTS.input, durationMs + 1_500);
+    const point = this.lastPointer;
+    if (point === undefined) {
+      throw new CapyAgentError(
+        ERROR.DEVICE_INPUT_UNAVAILABLE,
+        'pointer position is unknown for a mouse-button hold',
+      );
+    }
+    return this.dispatchInput(
+      'hold',
+      { ...opts, timeoutMs: timeout },
+      point,
+      async (controller, target) => {
+        if (controller.pointerDown === undefined || controller.pointerUp === undefined) {
+          throw new CapyAgentError(
+            ERROR.DEVICE_INPUT_UNAVAILABLE,
+            `binding does not expose ${button}-button hold`,
+          );
+        }
+        let down = false;
+        try {
+          await controller.pointerDown(button, target.x, target.y);
+          down = true;
+          await delayWithSignal(durationMs, combined);
+        } finally {
+          if (down) {
+            try {
+              await controller.pointerUp(button);
+            } catch {
+              // Caller (InputSession) treats a release failure as write-disabled;
+              // keeping the original error is not possible after a clean timeout.
+            }
+          }
+        }
+      },
+    );
+  }
+
+  /** Multiple keys held together; release order is the reverse of press order. */
+  async chord(keys: string[], opts: InputOptions): Promise<InputDispatchResult> {
+    if (keys.length < 2) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'chord() needs at least two keys');
+    }
+    const codes: number[] = [];
+    for (const key of keys) {
+      const chord = parseChord(key);
+      if (chord === null) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `unknown key name in ${key}`);
+      }
+      for (const code of [...chord.modifiers, chord.key]) {
+        if (!codes.includes(code)) codes.push(code);
+      }
+    }
+    return this.dispatchInput('chord', opts, undefined, async (controller) => {
+      const pressed: number[] = [];
+      try {
+        for (const code of codes) {
+          await controller.keyDown(code);
+          pressed.push(code);
+        }
+      } finally {
+        for (const code of pressed.reverse()) {
+          await controller.keyUp(code).catch(() => undefined);
+        }
+      }
+    });
+  }
+
+  async move(delta: { dx: number; dy: number }, opts: InputOptions): Promise<InputDispatchResult> {
+    if (
+      !Number.isInteger(delta.dx) ||
+      !Number.isInteger(delta.dy) ||
+      Math.abs(delta.dx) > 4096 ||
+      Math.abs(delta.dy) > 4096 ||
+      (delta.dx === 0 && delta.dy === 0)
+    ) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'move delta is out of bounds');
+    }
+    return this.dispatchInput('move', opts, undefined, async (controller) => {
+      await controller.relativeMove(delta.dx, delta.dy);
+    });
+  }
+
+  async wheel(delta: { dx: number; dy: number }, opts: InputOptions): Promise<InputDispatchResult> {
+    if (
+      !Number.isInteger(delta.dx) ||
+      !Number.isInteger(delta.dy) ||
+      Math.abs(delta.dx) > 1200 ||
+      Math.abs(delta.dy) > 1200 ||
+      (delta.dx === 0 && delta.dy === 0)
+    ) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'wheel delta is out of bounds');
+    }
+    return this.dispatchInput('wheel', opts, undefined, async (controller) => {
+      await controller.scroll(delta.dx, delta.dy);
+    });
+  }
+
+  async moveTo(to: RelPoint, durationMs: number, opts: InputOptions): Promise<InputDispatchResult> {
+    if (!Number.isFinite(durationMs) || durationMs < 20 || durationMs > 5000) {
+      throw new CapyAgentError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        'move durationMs must be within [20, 5000]',
+      );
+    }
+    return this.dispatchInput('move', opts, to, async (controller, target) => {
+      if (controller.movePointer === undefined) {
+        throw new CapyAgentError(
+          ERROR.DEVICE_INPUT_UNAVAILABLE,
+          'binding does not expose absolute pointer movement',
+        );
+      }
+      await controller.movePointer(target.x, target.y);
+    });
+  }
+
+  async wheelAt(
+    point: RelPoint,
+    axis: InputAxis,
+    steps: number,
+    opts: InputOptions,
+  ): Promise<InputDispatchResult> {
+    if (!Number.isInteger(steps) || steps === 0 || Math.abs(steps) > 12) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'wheel steps must be within -12..12');
+    }
+    const delta = steps * 120;
+    return this.dispatchInput('wheel', opts, point, async (controller) => {
+      await controller.scroll(axis === 'horizontal' ? delta : 0, axis === 'vertical' ? delta : 0);
+    });
+  }
+
+  async typeText(text: string, opts: InputOptions): Promise<InputDispatchResult> {
+    if (text.length === 0 || text.length > 1024) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'typeText needs 1..1024 characters');
+    }
+    return this.dispatchInput('typeText', opts, undefined, async (controller) => {
+      if (controller.typeText === undefined) {
+        throw new CapyAgentError(
+          ERROR.DEVICE_INPUT_UNAVAILABLE,
+          'binding does not expose text input',
+        );
+      }
+      await controller.typeText(text);
+    });
+  }
+
   async wait(ms: number, signal?: AbortSignal): Promise<void> {
     this.assertNotCancelled();
     if (!Number.isFinite(ms) || ms < 0) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'wait() needs a non-negative duration');
+      throw new CapyAgentError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        'wait() needs a non-negative duration',
+      );
     }
     const combined = this.combinedSignal(signal);
     await new Promise<void>((resolve, reject) => {
@@ -988,14 +1295,14 @@ export class WindowsDevice implements DevicePort {
       'queryWindowState',
     );
     if (facts === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_TIMEOUT,
         'read-only window query did not answer; state is unavailable',
       );
     }
     const state = buildWindowState(facts, this.nowIso());
     if (state === null) {
-      throw new LingyiError(ERROR.DEVICE_WINDOW_LOST, 'bound window no longer exists');
+      throw new CapyAgentError(ERROR.DEVICE_WINDOW_LOST, 'bound window no longer exists');
     }
     return windowStateSchema.parse(state);
   }
@@ -1003,7 +1310,7 @@ export class WindowsDevice implements DevicePort {
   async probeInput(plan: ProbePlan, signal?: AbortSignal): Promise<InputProbeResult> {
     this.assertNotCancelled();
     if (this.bound === undefined) {
-      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'probe needs a bound window');
+      throw new CapyAgentError(ERROR.DEVICE_BINDING_MISMATCH, 'probe needs a bound window');
     }
     const cacheKeyHash = hashProbeCacheKey(plan.cacheKey);
 
@@ -1026,17 +1333,17 @@ export class WindowsDevice implements DevicePort {
     try {
       return await this.runProbe(plan, plan.target, cacheKeyHash, signal, deadline);
     } catch (error) {
-      if (error instanceof LingyiError) {
+      if (error instanceof CapyAgentError) {
         if (error.code === ERROR.DEVICE_CANCELLED || error.code === ERROR.DEVICE_PROBE_FAILED) {
           throw error;
         }
         if (error.code === ERROR.DEVICE_WINDOW_LOST) {
-          throw new LingyiError(ERROR.DEVICE_PROBE_FAILED, 'window lost during probe', {
+          throw new CapyAgentError(ERROR.DEVICE_PROBE_FAILED, 'window lost during probe', {
             cause: error,
           });
         }
       }
-      throw new LingyiError(ERROR.DEVICE_PROBE_FAILED, 'probe failed', { cause: error });
+      throw new CapyAgentError(ERROR.DEVICE_PROBE_FAILED, 'probe failed', { cause: error });
     }
   }
 
@@ -1045,6 +1352,216 @@ export class WindowsDevice implements DevicePort {
     this.cancelReasonValue = reason;
     this.cancellation.abort();
     this.dropControllers();
+  }
+
+  /**
+   * Build the trusted-host transport used by `InputSession` (T13). Every
+   * segment re-checks lease identity, generation, focus and geometry; missing
+   * pointer/text primitives fail closed instead of falling back silently.
+   */
+  createInputTransport(options: WindowsInputTransportOptions): InputTransport {
+    const inputOpts: InputOptions = { ...options.input };
+    let controllerPromise: Promise<BoundController> | undefined;
+    let pressedButton: MouseButton | undefined;
+
+    const ensureController = async (): Promise<BoundController> => {
+      this.assertNotCancelled();
+      this.assertInputAllowed(inputOpts);
+      this.requireBinding();
+      if (controllerPromise === undefined) {
+        controllerPromise = (async () => {
+          const controller = this.controllerFor(this.defaultCapture, inputOpts.mode);
+          await controller.connect();
+          return controller;
+        })();
+        controllerPromise.catch(() => {
+          controllerPromise = undefined;
+        });
+      }
+      return controllerPromise;
+    };
+
+    const toPixels = (point: RelPoint): { x: number; y: number } => {
+      if (
+        !Number.isFinite(point.x) ||
+        !Number.isFinite(point.y) ||
+        point.x < 0 ||
+        point.x > 1 ||
+        point.y < 0 ||
+        point.y > 1
+      ) {
+        throw new CapyAgentError(
+          ERROR.DEVICE_COORDINATE_OUT_OF_BOUNDS,
+          `relative point (${point.x}, ${point.y}) is outside 0-1`,
+        );
+      }
+      const frame = this.assertFrameGeometry();
+      const converted = {
+        x: Math.round(point.x * frame.width),
+        y: Math.round(point.y * frame.height),
+      };
+      this.lastPointer = { x: point.x, y: point.y };
+      return converted;
+    };
+
+    return {
+      mode: inputOpts.mode,
+      check: async (lease: WindowLease): Promise<void> => {
+        this.assertNotCancelled();
+        this.assertInputAllowed(inputOpts);
+        const binding = this.requireBinding();
+        if (
+          !sameWindowHandle(binding.hwndHex, lease.windowKey.hwndHex) ||
+          binding.pid !== lease.windowKey.pid
+        ) {
+          throw new CapyAgentError(
+            ERROR.DEVICE_BINDING_MISMATCH,
+            'lease window identity does not match the bound window',
+          );
+        }
+        if (
+          binding.processStartedAt !== undefined &&
+          binding.processStartedAt !== lease.windowKey.processStartedAt
+        ) {
+          throw new CapyAgentError(
+            ERROR.DEVICE_BINDING_MISMATCH,
+            'lease belongs to a previous process instance',
+          );
+        }
+        if (
+          options.generation !== undefined &&
+          options.generation() !== lease.windowKey.generation
+        ) {
+          throw new CapyAgentError(
+            ERROR.DEVICE_BINDING_MISMATCH,
+            'lease generation is stale for this window',
+          );
+        }
+        const facts = await this.assertBindingIntact();
+        if (facts === null) {
+          throw new CapyAgentError(
+            ERROR.DEVICE_INPUT_UNAVAILABLE,
+            'read-only window query unavailable; cannot confirm focus before input',
+            { detail: 'focus_occupied' },
+          );
+        }
+        if (facts.minimized) {
+          throw new CapyAgentError(ERROR.DEVICE_INPUT_UNAVAILABLE, 'bound window is minimized');
+        }
+        if (!sameWindowHandle(facts.foregroundHwndHex, binding.hwndHex)) {
+          throw new CapyAgentError(
+            ERROR.DEVICE_INPUT_UNAVAILABLE,
+            'target window lost foreground focus before input',
+            { detail: 'focus_occupied' },
+          );
+        }
+      },
+      press: async (input: HeldInput, point: RelPoint | undefined, signal: AbortSignal) => {
+        if (signal.aborted) throw cancelledError(this.cancelReasonValue);
+        const controller = await ensureController();
+        if (input.kind === 'key') {
+          const chord = parseChord(input.key);
+          if (chord === null) {
+            throw new CapyAgentError(
+              ERROR.CONTRACT_PARAM_INVALID,
+              `unknown key name in ${input.key}`,
+            );
+          }
+          for (const modifier of chord.modifiers) await controller.keyDown(modifier);
+          await controller.keyDown(chord.key);
+          return;
+        }
+        const target = point ?? this.lastPointer;
+        if (target === undefined) {
+          throw new CapyAgentError(
+            ERROR.DEVICE_INPUT_UNAVAILABLE,
+            'pointer position is unknown for a mouse-button press',
+          );
+        }
+        const px = toPixels(target);
+        if (controller.pointerDown === undefined) {
+          throw new CapyAgentError(
+            ERROR.DEVICE_INPUT_UNAVAILABLE,
+            `binding does not expose ${input.button}-button press`,
+          );
+        }
+        await controller.pointerDown(input.button, px.x, px.y);
+        pressedButton = input.button;
+      },
+      release: async (input: HeldInput) => {
+        const controller = await ensureController();
+        if (input.kind === 'key') {
+          const chord = parseChord(input.key);
+          if (chord === null) {
+            throw new CapyAgentError(
+              ERROR.CONTRACT_PARAM_INVALID,
+              `unknown key name in ${input.key}`,
+            );
+          }
+          await controller.keyUp(chord.key);
+          for (const modifier of [...chord.modifiers].reverse()) await controller.keyUp(modifier);
+          return;
+        }
+        if (controller.pointerUp === undefined) {
+          throw new CapyAgentError(
+            ERROR.DEVICE_INPUT_UNAVAILABLE,
+            `binding does not expose ${input.button}-button release`,
+          );
+        }
+        await controller.pointerUp(input.button);
+        if (pressedButton === input.button) pressedButton = undefined;
+      },
+      move: async (to: RelPoint, _durationMs: number, signal: AbortSignal) => {
+        if (signal.aborted) throw cancelledError(this.cancelReasonValue);
+        const controller = await ensureController();
+        const px = toPixels(to);
+        if (pressedButton !== undefined && controller.pointerMove !== undefined) {
+          await controller.pointerMove(pressedButton, px.x, px.y);
+          return;
+        }
+        if (controller.movePointer !== undefined) {
+          await controller.movePointer(px.x, px.y);
+          return;
+        }
+        throw new CapyAgentError(
+          ERROR.DEVICE_INPUT_UNAVAILABLE,
+          'binding does not expose absolute pointer movement',
+        );
+      },
+      scroll: async (point: RelPoint, axis: InputAxis, steps: number, signal: AbortSignal) => {
+        if (signal.aborted) throw cancelledError(this.cancelReasonValue);
+        const controller = await ensureController();
+        toPixels(point);
+        const delta = steps * 120;
+        await controller.scroll(axis === 'horizontal' ? delta : 0, axis === 'vertical' ? delta : 0);
+      },
+      typeText: async (text: string, signal: AbortSignal) => {
+        if (signal.aborted) throw cancelledError(this.cancelReasonValue);
+        const controller = await ensureController();
+        if (controller.typeText === undefined) {
+          throw new CapyAgentError(
+            ERROR.DEVICE_INPUT_UNAVAILABLE,
+            'binding does not expose text input',
+          );
+        }
+        await controller.typeText(text);
+      },
+      observe: async (): Promise<InputObservation | undefined> => {
+        const binding = this.requireBinding();
+        const frame = await this.screenshot();
+        const state = await this.queryWindowState();
+        const ref = options.frames === undefined ? undefined : await options.frames.put(frame);
+        return {
+          ...(ref === undefined ? {} : { frame: ref }),
+          hwndHex: binding.hwndHex,
+          ...(options.generation === undefined ? {} : { generation: options.generation() }),
+          clientArea: binding.clientArea,
+          dpi: binding.dpi,
+          foreground: sameWindowHandle(state.foregroundHwndHex, binding.hwndHex),
+          observedAt: this.nowIso(),
+        };
+      },
+    };
   }
 
   /* ---------------------------------------------------------------- internals */
@@ -1064,8 +1581,8 @@ export class WindowsDevice implements DevicePort {
     try {
       data = await this.withTimeout(controller.screencap(), timeoutMs, 'screenshot', signal);
     } catch (error) {
-      if (error instanceof LingyiError) throw error;
-      throw new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'binding screencap failed', {
+      if (error instanceof CapyAgentError) throw error;
+      throw new CapyAgentError(ERROR.DEVICE_CAPTURE_FAILED, 'binding screencap failed', {
         cause: error,
         detail: binding.minimized ? 'minimized' : 'decode_failed',
       });
@@ -1074,7 +1591,7 @@ export class WindowsDevice implements DevicePort {
 
     const decoded = decodePng(data);
     if (decoded === null) {
-      throw new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'frame is not a decodable PNG', {
+      throw new CapyAgentError(ERROR.DEVICE_CAPTURE_FAILED, 'frame is not a decodable PNG', {
         detail: 'decode_failed',
       });
     }
@@ -1086,7 +1603,7 @@ export class WindowsDevice implements DevicePort {
       (Math.abs(resolution.width - binding.clientArea.width) > 1 ||
         Math.abs(resolution.height - binding.clientArea.height) > 1)
     ) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_GEOMETRY_UNSUPPORTED,
         `binding reports ${resolution.width}x${resolution.height} but the window is ` +
           `${binding.clientArea.width}x${binding.clientArea.height}`,
@@ -1098,7 +1615,7 @@ export class WindowsDevice implements DevicePort {
     const clientAspect = binding.clientArea.width / binding.clientArea.height;
     const frameAspect = decoded.width / decoded.height;
     if (Math.abs(frameAspect - clientAspect) / clientAspect > ASPECT_TOLERANCE) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_GEOMETRY_UNSUPPORTED,
         `frame ${decoded.width}x${decoded.height} is not the same aspect as the client area`,
         { detail: 'aspect_mismatch' },
@@ -1111,7 +1628,7 @@ export class WindowsDevice implements DevicePort {
     if (opts.region !== undefined) {
       const region = opts.region;
       if (region.x + region.width > 1 || region.y + region.height > 1) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_VALIDATION_FAILED,
           'screenshot region exceeds the screenshot space',
         );
@@ -1121,7 +1638,7 @@ export class WindowsDevice implements DevicePort {
       const x1 = Math.min(decoded.width, Math.ceil((region.x + region.width) * decoded.width));
       const y1 = Math.min(decoded.height, Math.ceil((region.y + region.height) * decoded.height));
       if (x1 - x0 <= 0 || y1 - y0 <= 0) {
-        throw new LingyiError(ERROR.CONTRACT_VALIDATION_FAILED, 'screenshot region is empty');
+        throw new CapyAgentError(ERROR.CONTRACT_VALIDATION_FAILED, 'screenshot region is empty');
       }
       bytes = cropRgb(decoded, { x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
       width = x1 - x0;
@@ -1148,7 +1665,7 @@ export class WindowsDevice implements DevicePort {
   }
 
   private async dispatchInput(
-    kind: 'click' | 'key' | 'drag',
+    kind: 'click' | 'key' | 'drag' | 'hold' | 'chord' | 'move' | 'wheel' | 'typeText',
     opts: InputOptions,
     point: { x: number; y: number } | undefined,
     send: (controller: BoundController, target: { x: number; y: number }) => Promise<void>,
@@ -1166,7 +1683,7 @@ export class WindowsDevice implements DevicePort {
       facts = await this.assertBindingIntact();
     } catch (error) {
       // 窗口在发送前消失：确定未发送，按 not_sent 返回，保留错误码供运行时终止。
-      if (error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_LOST) {
+      if (error instanceof CapyAgentError && error.code === ERROR.DEVICE_WINDOW_LOST) {
         return this.dispatchResult(opts.mode, false, 'not_sent', started, undefined, error.code);
       }
       throw error;
@@ -1200,7 +1717,7 @@ export class WindowsDevice implements DevicePort {
         // 恢复后必须重新查询事实：焦点可能被别的窗口抢回，几何也可能变化。
         facts = await this.assertBindingIntact();
       } catch (error) {
-        if (error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_LOST) {
+        if (error instanceof CapyAgentError && error.code === ERROR.DEVICE_WINDOW_LOST) {
           return this.dispatchResult(opts.mode, false, 'not_sent', started, undefined, error.code);
         }
         throw error;
@@ -1223,12 +1740,13 @@ export class WindowsDevice implements DevicePort {
         point.y < 0 ||
         point.y > 1
       ) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.DEVICE_COORDINATE_OUT_OF_BOUNDS,
           `relative point (${point.x}, ${point.y}) is outside 0-1`,
         );
       }
       target = { x: Math.round(point.x * frame.width), y: Math.round(point.y * frame.height) };
+      this.lastPointer = { x: point.x, y: point.y };
     }
 
     // 3) 发送边界：这里之后不再检查取消，取消只影响下一次调用（NFR-03）。
@@ -1248,7 +1766,7 @@ export class WindowsDevice implements DevicePort {
       await this.withTimeout(send(controller, target), timeoutMs, kind, signal);
       outcome = 'sent';
     } catch (error) {
-      if (error instanceof LingyiError) {
+      if (error instanceof CapyAgentError) {
         errorCode = error.code;
         if (error.code === ERROR.DEVICE_TIMEOUT || error.code === ERROR.DEVICE_CANCELLED) {
           // 已越过发送边界：可能已发出，按待确认副作用处理（§6.9A）。
@@ -1289,7 +1807,7 @@ export class WindowsDevice implements DevicePort {
       this.assertNotCancelled();
       if (signal?.aborted) throw cancelledError(this.cancelReasonValue);
       if (this.clock() > deadline) {
-        throw new LingyiError(ERROR.DEVICE_PROBE_FAILED, 'probe exceeded its total budget');
+        throw new CapyAgentError(ERROR.DEVICE_PROBE_FAILED, 'probe exceeded its total budget');
       }
 
       const opts: InputOptions =
@@ -1313,7 +1831,7 @@ export class WindowsDevice implements DevicePort {
         outcome = result.outcome;
         errorCode = result.errorCode;
       } catch (error) {
-        if (!(error instanceof LingyiError)) throw error;
+        if (!(error instanceof CapyAgentError)) throw error;
         errorCode = error.code;
         if (error.code === ERROR.DEVICE_CANCELLED) throw error;
       }
@@ -1422,7 +1940,7 @@ export class WindowsDevice implements DevicePort {
   private controllerFor(capture: CaptureMode, input: InputMode): BoundController {
     const handle = this.boundRawHandle;
     if (handle === undefined) {
-      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'no bound window');
+      throw new CapyAgentError(ERROR.DEVICE_BINDING_MISMATCH, 'no bound window');
     }
     const key = `${capture}|${input}`;
     const existing = this.controllers.get(key);
@@ -1445,7 +1963,7 @@ export class WindowsDevice implements DevicePort {
 
   private requireBinding(): WindowBinding {
     if (this.bound === undefined) {
-      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'no window is bound');
+      throw new CapyAgentError(ERROR.DEVICE_BINDING_MISMATCH, 'no window is bound');
     }
     return this.bound;
   }
@@ -1456,23 +1974,23 @@ export class WindowsDevice implements DevicePort {
     const facts: WindowFacts | null = await this.query.query(binding.hwndHex);
     if (facts === null) return null; // 只读查询不可用时不阻断，几何与发送仍由绑定层校验。
     if (!facts.exists) {
-      throw new LingyiError(ERROR.DEVICE_WINDOW_LOST, 'bound window no longer exists');
+      throw new CapyAgentError(ERROR.DEVICE_WINDOW_LOST, 'bound window no longer exists');
     }
     if (facts.pid !== binding.pid) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_BINDING_MISMATCH,
         `hwnd is owned by pid ${facts.pid}, expected ${binding.pid}`,
       );
     }
     if (facts.className !== binding.className) {
-      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'window class changed since bind');
+      throw new CapyAgentError(ERROR.DEVICE_BINDING_MISMATCH, 'window class changed since bind');
     }
     if (
       binding.processStartedAt !== undefined &&
       facts.processStartedAt !== null &&
       facts.processStartedAt !== binding.processStartedAt
     ) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_BINDING_MISMATCH,
         'process instance changed since bind (hwnd reuse)',
       );
@@ -1494,16 +2012,16 @@ export class WindowsDevice implements DevicePort {
   private assertInputAllowed(opts: InputOptions): void {
     const capabilities = this.capabilities();
     if (!capabilities.inputModes.includes(opts.mode)) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_INPUT_UNAVAILABLE,
         `input mode ${opts.mode} is not exposed by the binding layer`,
       );
     }
     if (opts.mode === 'anchored_touch' && capabilities.anchoredTouchAvailability !== 'available') {
-      throw new LingyiError(ERROR.DEVICE_INPUT_UNAVAILABLE, 'anchored_touch is unavailable');
+      throw new CapyAgentError(ERROR.DEVICE_INPUT_UNAVAILABLE, 'anchored_touch is unavailable');
     }
     if (opts.mode === 'foreground' && opts.foregroundConsent === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_FOREGROUND_NOT_ALLOWED,
         'foreground input needs explicit consent for this run',
       );
@@ -1551,7 +2069,7 @@ export class WindowsDevice implements DevicePort {
   private assertFrameGeometry(): { width: number; height: number } {
     const frame = this.lastFrame;
     if (frame === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_GEOMETRY_UNSUPPORTED,
         'no screenshot yet; observe before acting',
         { detail: 'frame_size_changed' },
@@ -1561,7 +2079,7 @@ export class WindowsDevice implements DevicePort {
     const aspect = frame.width / frame.height;
     const clientAspect = binding.clientArea.width / binding.clientArea.height;
     if (Math.abs(aspect - clientAspect) / clientAspect > ASPECT_TOLERANCE) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_GEOMETRY_UNSUPPORTED,
         'frame size no longer matches the client area; observe again',
         { detail: 'frame_size_changed' },
@@ -1599,7 +2117,7 @@ export class WindowsDevice implements DevicePort {
     if (signal?.aborted) throw cancelledError(this.cancelReasonValue);
     const { promise: gate, resolve, reject } = Promise.withResolvers<T>();
     const timer = setTimeout(() => {
-      reject(new LingyiError(ERROR.DEVICE_TIMEOUT, `${label} timed out after ${timeoutMs}ms`));
+      reject(new CapyAgentError(ERROR.DEVICE_TIMEOUT, `${label} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     const onAbort = (): void => {
       reject(cancelledError(this.cancelReasonValue));
@@ -1629,8 +2147,24 @@ export class WindowsDevice implements DevicePort {
 
 /* ------------------------------------------------------------------ helpers */
 
-function cancelledError(reason: CancelReason | undefined): LingyiError {
-  return new LingyiError(ERROR.DEVICE_CANCELLED, `device cancelled (${reason ?? 'unknown'})`);
+function cancelledError(reason: CancelReason | undefined): CapyAgentError {
+  return new CapyAgentError(ERROR.DEVICE_CANCELLED, `device cancelled (${reason ?? 'unknown'})`);
+}
+
+/** Abortable sleep used by bounded hold; rejects with the device cancelled error. */
+function delayWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(cancelledError(undefined));
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(cancelledError(undefined));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function uniqueCaptureOrder(first: CaptureMode): CaptureMode[] {

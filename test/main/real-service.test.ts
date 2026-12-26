@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { PolicyAuthorizationGate } from '../../src/app/authorization.js';
+import { ConfigAuthority } from '../../src/app/config-authority.js';
+import { MemoryCredentialVault } from '../../src/app/credential-vault.js';
 import type {
   CliPorts,
   CompositionResult,
@@ -11,7 +13,10 @@ import type {
   RecognitionSummary,
 } from '../../src/cli/composition.js';
 import { workflowCandidateSchema } from '../../src/contracts/candidate.js';
-import { candidateRecordSchema } from '../../src/contracts/candidate-record.js';
+import {
+  candidateRecordSchema,
+  workflowCandidateRecordSchema,
+} from '../../src/contracts/candidate-record.js';
 import type {
   DeviceCapabilities,
   ProbeVerifier,
@@ -20,7 +25,7 @@ import type {
   WindowSummary,
 } from '../../src/contracts/device.js';
 import { envFingerprintSchema } from '../../src/contracts/device.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { HostPort } from '../../src/contracts/host.js';
 import type { CapabilityEvent, RunEventBatch } from '../../src/contracts/ipc.js';
 import type { ModelPort } from '../../src/contracts/model.js';
@@ -32,7 +37,7 @@ import type {
   RunState,
 } from '../../src/contracts/run.js';
 import type { Workflow, WorkflowRef } from '../../src/contracts/workflow.js';
-import { ledgerDigest } from '../../src/core/loop/integrity.js';
+import { ledgerDigest, sha256, stableStringify } from '../../src/core/loop/integrity.js';
 import type {
   AssertionEvaluator,
   Clock,
@@ -42,7 +47,8 @@ import type {
 import { MemoryProbeCacheStore } from '../../src/core/probe/cache.js';
 import { AssetStore } from '../../src/core/store/asset-store.js';
 import { CandidateStore } from '../../src/core/store/candidate-store.js';
-import { FileCheckpointStore } from '../../src/core/trace/checkpoint.js';
+import { FileActionJournal, FileCheckpointStore } from '../../src/core/trace/checkpoint.js';
+import { FileTraceSink } from '../../src/core/trace/trace-sink.js';
 import { DEFAULT_MOCK_WINDOW, MockDevice } from '../../src/device/mock/mock-device.js';
 import type { RecordingOptions, RecordingResult } from '../../src/device/windows/input-recorder.js';
 import type { WindowQueryBackend } from '../../src/device/windows/win32-query.js';
@@ -52,6 +58,7 @@ import { demoCandidateView } from '../../src/main/services/demo-fixtures.js';
 import { DemoGuiService } from '../../src/main/services/demo-service.js';
 import type { EventSink } from '../../src/main/services/gui-service.js';
 import {
+  checkWorkspacePath,
   createGuiRunExecutor,
   type GuiDeviceSeams,
   type GuiRunExecutor,
@@ -63,6 +70,12 @@ import {
   RealGuiService,
 } from '../../src/main/services/real-service.js';
 import { RunEventBroker } from '../../src/main/services/run-broker.js';
+import {
+  CROSS_PLANE_SETTINGS_POST,
+  CrossPlaneScriptedModel,
+  SettingsAfterClickRecognizer,
+} from '../fixtures/cross-plane.js';
+import { makeStep } from '../trace/fixtures.js';
 import { clickStep, labelAssertion, makeWorkflow } from '../workflow/support.js';
 
 /**
@@ -72,7 +85,6 @@ import { clickStep, labelAssertion, makeWorkflow } from '../workflow/support.js'
  */
 
 const GAME_PROFILE = path.resolve('docs/g0-evidence/game-profile.json');
-const BUDGET = { maxSteps: 3, maxDurationMs: 60_000, maxTokens: 50_000 };
 
 type Captured = { batches: RunEventBatch[]; capability: unknown[] };
 
@@ -142,7 +154,7 @@ function liveProgress(
 }
 
 async function tempDataRoot(): Promise<string> {
-  return mkdtemp(path.join(tmpdir(), 'lingyi-gui-'));
+  return mkdtemp(path.join(tmpdir(), 'capyagent-gui-'));
 }
 
 function runtimeFile(dataRoot: string, extra: Record<string, unknown> = {}): Promise<void> {
@@ -161,7 +173,6 @@ function runtimeFile(dataRoot: string, extra: Record<string, unknown> = {}): Pro
             point: { x: 0.5, y: 0.5 },
           },
         ],
-        budget: BUDGET,
         ...extra,
       },
       null,
@@ -301,7 +312,6 @@ test('真实服务：提交目标 → 运行 → 会话/报告落盘，事件可
         timestamp: new Date(1_700_000_000_000).toISOString(),
         type: 'run.started',
         mode: 'explore',
-        budgetPolicy: args.budget,
         envFingerprint: fingerprint,
       });
       args.events.emit(runStateEvent(args.runId, 'Observing', 'Deciding'));
@@ -340,7 +350,6 @@ test('真实服务：提交目标 → 运行 → 会话/报告落盘，事件可
     const acceptance = await service.submitGoal({
       text: '打开设置',
       mode: 'explore',
-      budget: BUDGET,
     });
     assert.equal(acceptance.accepted, true);
     assert.ok(acceptance.runId);
@@ -381,6 +390,18 @@ test('真实服务：提交目标 → 运行 → 会话/报告落盘，事件可
     assert.equal(activity.succeeded, 1);
     assert.equal(activity.tokens, 42);
     await service.dispose();
+
+    const reopened = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+    });
+    try {
+      assert.deepEqual(await reopened.getBudget({ runId: acceptance.runId }), {
+        snapshot: { stepsUsed: 2, durationMs: 1000, tokensUsed: 42, costUsed: null },
+      });
+    } finally {
+      await reopened.dispose();
+    }
   } finally {
     await rm(dataRoot, { recursive: true, force: true });
   }
@@ -448,7 +469,6 @@ test('真实服务：危险动作的授权事件在决定前送达，决定后�
     const acceptance = await service.submitGoal({
       text: '打危险补丁',
       mode: 'explore',
-      budget: BUDGET,
     });
     assert.ok(acceptance.runId);
     await service.subscribeRun({ runId: acceptance.runId, fromSeq: 0 });
@@ -511,7 +531,6 @@ test('真实服务：停止在未发输入时返回 before_input，重复停止�
     const acceptance = await service.submitGoal({
       text: '停止我',
       mode: 'explore',
-      budget: BUDGET,
     });
     assert.ok(acceptance.runId);
     const first = await service.stopRun({ runId: acceptance.runId });
@@ -533,7 +552,7 @@ test('执行器启动前失败：仍发一条真实的 run.ended，会话记录�
     const config = await loadedConfig(dataRoot);
     const captured: Captured = { batches: [], capability: [] };
     const executor: GuiRunExecutor = async () => {
-      throw new LingyiError(ERROR.MODEL_AUTH_FAILED, 'model endpoint is not configured');
+      throw new CapyAgentError(ERROR.MODEL_AUTH_FAILED, 'model endpoint is not configured');
     };
     const service = new RealGuiService({
       sink: sinkOf(captured),
@@ -544,7 +563,6 @@ test('执行器启动前失败：仍发一条真实的 run.ended，会话记录�
     const acceptance = await service.submitGoal({
       text: '会失败',
       mode: 'explore',
-      budget: BUDGET,
     });
     const runId = acceptance.runId;
     assert.ok(runId);
@@ -602,7 +620,6 @@ test('控制通道：暂停→快照 paused→恢复→纠正→中断→停止'
         timestamp: at,
         type: 'run.started',
         mode: 'explore',
-        budgetPolicy: args.budget,
         envFingerprint: fingerprint,
       });
       args.events.emit(runStateEvent(args.runId, 'Observing', 'Deciding'));
@@ -663,7 +680,6 @@ test('控制通道：暂停→快照 paused→恢复→纠正→中断→停止'
     const acceptance = await service.submitGoal({
       text: '暂停走查',
       mode: 'explore',
-      budget: BUDGET,
     });
     const runId = acceptance.runId;
     assert.ok(runId);
@@ -739,7 +755,6 @@ test('控制通道：待确认副作用阻断恢复（RUN_RESUME_BLOCKED）', as
         timestamp: at,
         type: 'run.started',
         mode: 'explore',
-        budgetPolicy: args.budget,
         envFingerprint: fingerprint,
       });
       args.control.publish(liveProgress(args, 'Observing', fingerprint));
@@ -777,7 +792,6 @@ test('控制通道：待确认副作用阻断恢复（RUN_RESUME_BLOCKED）', as
     const acceptance = await service.submitGoal({
       text: '副作用阻断',
       mode: 'explore',
-      budget: BUDGET,
     });
     const runId = acceptance.runId;
     assert.ok(runId);
@@ -788,7 +802,7 @@ test('控制通道：待确认副作用阻断恢复（RUN_RESUME_BLOCKED）', as
     await assert.rejects(
       () => service.resumeRun({ runId, fromCheckpoint: true }),
       (error: unknown) => {
-        assert.ok(error instanceof LingyiError);
+        assert.ok(error instanceof CapyAgentError);
         assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
         return true;
       },
@@ -796,7 +810,7 @@ test('控制通道：待确认副作用阻断恢复（RUN_RESUME_BLOCKED）', as
     await assert.rejects(
       () => service.resumeRun({ runId }),
       (error: unknown) => {
-        assert.ok(error instanceof LingyiError);
+        assert.ok(error instanceof CapyAgentError);
         assert.equal(error.code, ERROR.RUN_RESUME_BLOCKED);
         assert.match(error.detail ?? '', /S12/);
         return true;
@@ -845,7 +859,7 @@ test('控制通道：没有活跃运行时报明确错误，不回退演示数�
       () => service.interruptStep({ runId: 'run-missing' }),
     ]) {
       await assert.rejects(call, (error: unknown) => {
-        assert.ok(error instanceof LingyiError);
+        assert.ok(error instanceof CapyAgentError);
         assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
         return true;
       });
@@ -854,7 +868,6 @@ test('控制通道：没有活跃运行时报明确错误，不回退演示数�
     const acceptance = await service.submitGoal({
       text: '很快结束',
       mode: 'explore',
-      budget: BUDGET,
     });
     const runId = acceptance.runId;
     assert.ok(runId);
@@ -866,7 +879,7 @@ test('控制通道：没有活跃运行时报明确错误，不回退演示数�
       () => service.interruptStep({ runId }),
     ]) {
       await assert.rejects(call, (error: unknown) => {
-        assert.ok(error instanceof LingyiError);
+        assert.ok(error instanceof CapyAgentError);
         assert.equal(error.code, ERROR.RUN_TRANSITION_INVALID);
         return true;
       });
@@ -877,31 +890,39 @@ test('控制通道：没有活跃运行时报明确错误，不回退演示数�
   }
 });
 
+const waitForCancellation: GuiRunExecutor = async ({ signal }) => {
+  signal.throwIfAborted();
+  const { promise, reject } = Promise.withResolvers<never>();
+  signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+  return promise;
+};
+
+/** 崩溃留下运行中的磁盘快照；测试进程仍须正常关闭服务，回收执行器。 */
+async function simulateCrash(service: RealGuiService, dataRoot: string): Promise<void> {
+  const file = path.join(dataRoot, 'gui', 'sessions.json');
+  const running = await readFile(file);
+  await service.dispose();
+  await writeFile(file, running);
+}
+
 test('控制通道：进程重启后从磁盘 checkpoint 重建运行', async () => {
   const dataRoot = await tempDataRoot();
   try {
     const config = await loadedConfig(dataRoot);
-    const started = Promise.withResolvers<void>();
-    const hangExecutor: GuiRunExecutor = async () => {
-      started.resolve();
-      return await new Promise<never>(() => undefined);
-    };
     const first = new RealGuiService({
       sink: sinkOf({ batches: [], capability: [] }),
       dataRoot,
       runtimeConfig: config,
-      executor: hangExecutor,
+      executor: waitForCancellation,
       clock: { now: () => 1_700_000_000_000 },
     });
     const acceptance = await first.submitGoal({
       text: '重启后恢复',
       mode: 'explore',
-      budget: BUDGET,
     });
     const runId = acceptance.runId;
     assert.ok(runId);
-    await started.promise;
-    await first.dispose();
+    await simulateCrash(first, dataRoot);
 
     const ledger = { schemaVersion: 1 as const, entries: {}, pendingSideEffects: [] };
     await new FileCheckpointStore(dataRoot).write({
@@ -909,11 +930,11 @@ test('控制通道：进程重启后从磁盘 checkpoint 重建运行', async ()
       seq: 0,
       mode: 'explore',
       schemaVersion: 1,
-      workflowState: { stepId: 'run-start', attempt: 0, counters: { rounds: 0, modelCalls: 0 } },
+      workflowState: { stepId: 'run-start', attempt: 0, counters: { rounds: 1, modelCalls: 1 } },
       ledger,
       ledgerHash: ledgerDigest(ledger),
       pendingSideEffects: [],
-      budget: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
+      budget: { stepsUsed: 1, durationMs: 350, tokensUsed: 42, costUsed: null },
       envFingerprint: 'env-digest',
       traceSeq: 0,
       createdAt: new Date(1_700_000_000_000).toISOString(),
@@ -941,6 +962,9 @@ test('控制通道：进程重启后从磁盘 checkpoint 重建运行', async ()
       runtimeConfig: config,
       executor: resumeExecutor,
       clock: { now: () => 1_700_000_000_000 },
+    });
+    assert.deepEqual(await second.getBudget({ runId }), {
+      snapshot: { stepsUsed: 1, durationMs: 350, tokensUsed: 42, costUsed: null },
     });
     // 重启后的 session:open 必须直接给出可重建状态，而不是等用户点一次才发现。
     const recovered = await second.openSession({ sessionId: acceptance.sessionId });
@@ -974,27 +998,20 @@ test('控制通道：重启后有未确认副作用时恢复卡直接标记阻�
   const dataRoot = await tempDataRoot();
   try {
     const config = await loadedConfig(dataRoot);
-    const started = Promise.withResolvers<void>();
-    const hangExecutor: GuiRunExecutor = async () => {
-      started.resolve();
-      return await new Promise<never>(() => undefined);
-    };
     const first = new RealGuiService({
       sink: sinkOf({ batches: [], capability: [] }),
       dataRoot,
       runtimeConfig: config,
-      executor: hangExecutor,
+      executor: waitForCancellation,
       clock: { now: () => 1_700_000_000_000 },
     });
     const acceptance = await first.submitGoal({
       text: '待确认副作用重启',
       mode: 'explore',
-      budget: BUDGET,
     });
     const runId = acceptance.runId;
     assert.ok(runId);
-    await started.promise;
-    await first.dispose();
+    await simulateCrash(first, dataRoot);
 
     const pending: PendingSideEffect = {
       stepId: 'S12',
@@ -1024,7 +1041,7 @@ test('控制通道：重启后有未确认副作用时恢复卡直接标记阻�
       sink: sinkOf({ batches: [], capability: [] }),
       dataRoot,
       runtimeConfig: config,
-      executor: hangExecutor,
+      executor: waitForCancellation,
       clock: { now: () => 1_700_000_000_000 },
     });
     const recovered = await second.openSession({ sessionId: acceptance.sessionId });
@@ -1035,7 +1052,7 @@ test('控制通道：重启后有未确认副作用时恢复卡直接标记阻�
     await assert.rejects(
       () => second.resumeRun({ runId, fromCheckpoint: true }),
       (error: unknown) => {
-        assert.ok(error instanceof LingyiError);
+        assert.ok(error instanceof CapyAgentError);
         assert.equal(error.code, ERROR.RUN_RESUME_BLOCKED);
         return true;
       },
@@ -1043,6 +1060,229 @@ test('控制通道：重启后有未确认副作用时恢复卡直接标记阻�
     await second.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('session:resume 与 resumeRun 走 restoreSession：未决动作与 Trace 篡改在 beginRun 前阻断', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const at = new Date(1_700_000_000_000).toISOString();
+    const sessionId = 'ses-resume-gate';
+    const runId = 'run-resume-gate';
+    const traceId = 'run-resume-trace';
+    await mkdir(path.join(dataRoot, 'gui'), { recursive: true });
+    await writeFile(
+      path.join(dataRoot, 'gui', 'sessions.json'),
+      `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          updatedAt: at,
+          sessions: [
+            {
+              sessionId,
+              title: 'resume gate',
+              mode: 'explore',
+              createdAt: at,
+              updatedAt: at,
+              items: [
+                {
+                  kind: 'user_goal',
+                  itemId: 'msg-1',
+                  text: 'resume gate',
+                  mode: 'explore',
+                  at,
+                },
+                {
+                  kind: 'card',
+                  itemId: `card-${runId}`,
+                  cardRef: { cardType: 'run', id: runId },
+                },
+                {
+                  kind: 'card',
+                  itemId: `card-${traceId}`,
+                  cardRef: { cardType: 'run', id: traceId },
+                },
+              ],
+              runs: [
+                { runId, mode: 'explore', startedAt: at },
+                { runId: traceId, mode: 'explore', startedAt: at },
+              ],
+              runExtras: {
+                [runId]: {
+                  sessionId,
+                  mode: 'explore',
+                  startedAt: at,
+                  goalText: 'resume gate',
+                },
+                [traceId]: {
+                  sessionId,
+                  mode: 'explore',
+                  startedAt: at,
+                  goalText: 'resume trace',
+                },
+              },
+            },
+          ],
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    );
+    const journal = new FileActionJournal(dataRoot);
+    await journal.recordIntent({
+      runId,
+      stepId: 'S01',
+      actionId: 'act-1',
+      actionDigest: 'digest-1',
+      intent: 'click',
+      sideEffect: 'reversible',
+      recordedAt: at,
+    });
+    await journal.recordDispatch(runId, 'act-1', 'dispatching', { recordedAt: at });
+    const ledger = { schemaVersion: 1 as const, entries: {}, pendingSideEffects: [] };
+    const budget = { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null };
+    await new FileCheckpointStore(dataRoot).write({
+      runId,
+      seq: 0,
+      mode: 'explore',
+      schemaVersion: 1,
+      workflowState: { stepId: 'S01', attempt: 0, counters: { rounds: 0, modelCalls: 0 } },
+      ledger,
+      ledgerHash: ledgerDigest(ledger),
+      pendingSideEffects: [],
+      budget,
+      envFingerprint: 'env-digest',
+      traceSeq: 0,
+      createdAt: at,
+    });
+    const tracePath = path.join(dataRoot, 'traces', traceId, 'trace.jsonl');
+    const trace = await FileTraceSink.open(tracePath);
+    await trace.appendStep(makeStep(1));
+    await trace.appendStep(makeStep(2));
+    await new FileCheckpointStore(dataRoot).write({
+      runId: traceId,
+      seq: 0,
+      mode: 'explore',
+      schemaVersion: 1,
+      workflowState: { stepId: 'S02', attempt: 0, counters: { rounds: 0, modelCalls: 0 } },
+      ledger,
+      ledgerHash: ledgerDigest(ledger),
+      pendingSideEffects: [],
+      budget: { ...budget, stepsUsed: 2 },
+      envFingerprint: 'env-digest',
+      traceSeq: 2,
+      continuity: {
+        traceSeq: 2,
+        traceBytes: 0,
+        traceSha256: '0'.repeat(64),
+        configRev: 1,
+        assetVersions: {},
+        confirmedLedgerHash: ledgerDigest(ledger),
+      },
+      createdAt: at,
+    });
+
+    let executed = 0;
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor: async () => {
+        executed += 1;
+        throw new Error('resume gate must not dispatch');
+      },
+    });
+    const blocked = await service.resumeSession({ sessionId, runId });
+    assert.equal(blocked.status, 'blocked');
+    assert.equal(blocked.blockedReason, 'action_outcome_unknown');
+    assert.equal(blocked.readOnly, true);
+    assert.equal(blocked.available, false);
+    assert.equal(blocked.pendingActions[0]?.actionId, 'act-1');
+    await assert.rejects(
+      () => service.resumeRun({ runId, fromCheckpoint: true }),
+      (error: unknown) =>
+        error instanceof CapyAgentError &&
+        error.code === ERROR.RUN_RESUME_BLOCKED &&
+        error.detail === 'act-1',
+    );
+    const tampered = await service.resumeSession({ sessionId, runId: traceId });
+    assert.equal(tampered.status, 'blocked');
+    assert.equal(tampered.readOnly, true);
+    assert.equal(tampered.blockedReason, 'trace_mismatch');
+    await assert.rejects(
+      () => service.resumeRun({ runId: traceId, fromCheckpoint: true }),
+      (error: unknown) =>
+        error instanceof CapyAgentError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
+    );
+    const missing = await service.resumeSession({ sessionId: 'ses-absent', runId: 'run-absent' });
+    assert.equal(missing.status, 'missing');
+    assert.equal(missing.readOnly, true);
+    assert.equal(executed, 0);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('session:resume 对 work 会话重做工作区预检并校验 digest', async () => {
+  const dataRoot = await tempDataRoot();
+  const workspace = await mkdtemp(path.join(tmpdir(), 'capyagent-gui-work-'));
+  try {
+    const clock = { now: () => 1_700_000_000_000 };
+    const first = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      clock,
+      executor: waitForCancellation,
+    });
+    const acceptance = await first.submitGoal({
+      text: 'work resume',
+      mode: 'work',
+      workspaceRoot: workspace,
+    });
+    await simulateCrash(first, dataRoot);
+    const runId = acceptance.runId;
+    assert.ok(runId);
+    const checked = await checkWorkspacePath(workspace);
+    assert.equal(checked.ok, true);
+    assert.ok(checked.path !== undefined);
+    const context = { root: checked.path, cwd: checked.path, allowedRoots: [checked.path] };
+    const ledger = { schemaVersion: 1 as const, entries: {}, pendingSideEffects: [] };
+    await new FileCheckpointStore(dataRoot).write({
+      runId,
+      seq: 0,
+      mode: 'work',
+      schemaVersion: 1,
+      workflowState: { stepId: 'run-start', attempt: 0, counters: { rounds: 0, modelCalls: 0 } },
+      ledger,
+      ledgerHash: ledgerDigest(ledger),
+      pendingSideEffects: [],
+      budget: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
+      envFingerprint: sha256(stableStringify(context)),
+      traceSeq: 0,
+      createdAt: new Date(clock.now()).toISOString(),
+    });
+    const second = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      clock,
+      executor: waitForCancellation,
+    });
+    const view = await second.resumeSession({ sessionId: acceptance.sessionId, runId });
+    assert.equal(view.status, 'ready');
+    assert.equal(view.mode, 'work');
+    assert.equal(view.requiresProbe, true);
+    await rm(workspace, { recursive: true, force: true });
+    const blocked = await second.resumeSession({ sessionId: acceptance.sessionId, runId });
+    assert.equal(blocked.status, 'blocked');
+    assert.equal(blocked.readOnly, true);
+    assert.equal(blocked.blockedReason, 'workspace_mismatch');
+    await second.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true }).catch(() => undefined);
   }
 });
 
@@ -1111,7 +1351,6 @@ test('候选审查：get/edit/reject 走审查库并落盘审计', async () => {
     const acceptance = await service.submitGoal({
       text: '候选会话',
       mode: 'explore',
-      budget: BUDGET,
     });
     await service.waitForIdle();
     const session = await service.openSession({ sessionId: acceptance.sessionId });
@@ -1253,7 +1492,7 @@ test('任一次复跑失败：写回 passRate 并拒绝发布', async () => {
     await assert.rejects(
       service.publishCandidate({ candidateId: candidate.candidateId, acknowledgedBadges: [] }),
       (error: unknown) => {
-        assert.ok(error instanceof LingyiError);
+        assert.ok(error instanceof CapyAgentError);
         assert.equal(error.code, ERROR.CANDIDATE_INVALID);
         assert.equal(error.detail, 'validation_failed');
         return true;
@@ -1320,7 +1559,7 @@ test('自动验证不执行未确认的危险步骤：零执行器调用即拒�
     await assert.rejects(
       service.publishCandidate({ candidateId: candidate.candidateId, acknowledgedBadges: [] }),
       (error: unknown) => {
-        assert.ok(error instanceof LingyiError);
+        assert.ok(error instanceof CapyAgentError);
         assert.equal(error.code, ERROR.CANDIDATE_INVALID);
         assert.equal(error.detail, 'dangerous_step_unconfirmed');
         return true;
@@ -1341,9 +1580,9 @@ test('缺少 gui-runtime.json：提交目标报「未接线」，不返回假受
       dataRoot,
     });
     await assert.rejects(
-      () => service.submitGoal({ text: '没有配置', mode: 'explore', budget: BUDGET }),
+      () => service.submitGoal({ text: '没有配置', mode: 'explore' }),
       (error: unknown) => {
-        assert.ok(error instanceof LingyiError);
+        assert.ok(error instanceof CapyAgentError);
         assert.match(error.message, /未接线/);
         assert.equal(error.detail, 'unwired');
         return true;
@@ -1355,40 +1594,19 @@ test('缺少 gui-runtime.json：提交目标报「未接线」，不返回假受
   }
 });
 
-test('gui-runtime.json 损坏：预算读取报错，不回退默认预算', async () => {
-  const dataRoot = await tempDataRoot();
-  try {
-    await writeFile(path.join(dataRoot, 'gui-runtime.json'), '{ not json', 'utf8');
-    const service = new RealGuiService({
-      sink: sinkOf({ batches: [], capability: [] }),
-      dataRoot,
-    });
-    for (const payload of [{ mode: 'work' as const }, {}]) {
-      await assert.rejects(
-        () => service.getBudget(payload),
-        (error: unknown) =>
-          error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
-      );
-    }
-    await service.dispose();
-  } finally {
-    await rm(dataRoot, { recursive: true, force: true });
-  }
-});
-
 test('capability:get 在原生依赖加载失败时返回 lastError，而不是假能力', async () => {
   class BrokenDevice {
     capabilities(): DeviceCapabilities {
-      throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node');
+      throw new CapyAgentError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node');
     }
     async listWindows(): Promise<WindowSummary[]> {
-      throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node');
+      throw new CapyAgentError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node');
     }
     async bind(): Promise<never> {
-      throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node');
+      throw new CapyAgentError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node');
     }
     async probeInput(): Promise<never> {
-      throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node');
+      throw new CapyAgentError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node');
     }
     cancel(): void {}
     async dispose(): Promise<void> {}
@@ -1411,7 +1629,7 @@ test('listWindows 用运行配置的档案标注并优先排序，忽略渲染�
     const seenFilters: WindowFilter[] = [];
     class TwoWindows {
       capabilities(): DeviceCapabilities {
-        throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'not needed here');
+        throw new CapyAgentError(ERROR.DEVICE_MAA_LOAD_FAILED, 'not needed here');
       }
       async listWindows(filter: WindowFilter): Promise<WindowSummary[]> {
         seenFilters.push(filter);
@@ -1618,7 +1836,7 @@ test('执行器：gui-runtime.json 缺省 recognizer=maa，运行结束 close �
       clock: { now: () => 1_700_000_000_000 },
     });
 
-    await service.submitGoal({ text: '打开设置', mode: 'explore', budget: BUDGET });
+    await service.submitGoal({ text: '打开设置', mode: 'explore' });
     await service.waitForIdle();
 
     assert.deepEqual(seen, ['maa']);
@@ -1657,7 +1875,7 @@ test('执行器：显式 recognizer=none 透传到 createCliPorts', async () => 
       executor,
     });
 
-    await service.submitGoal({ text: '像素断言', mode: 'explore', budget: BUDGET });
+    await service.submitGoal({ text: '像素断言', mode: 'explore' });
     await service.waitForIdle();
 
     assert.deepEqual(seen, ['none']);
@@ -1675,7 +1893,7 @@ test('gui-runtime.json: 非法 recognizer 报 CONTRACT_PARAM_INVALID 并指明�
     await assert.rejects(
       () => loadGuiRuntimeConfig(dataRoot),
       (error: unknown) =>
-        error instanceof LingyiError &&
+        error instanceof CapyAgentError &&
         error.code === ERROR.CONTRACT_PARAM_INVALID &&
         error.message.includes('recognizer'),
     );
@@ -1699,7 +1917,7 @@ test('gui-runtime.json: 模型超时缺省 120s、可配置，低于下限按字
       await assert.rejects(
         () => loadedConfig(dataRoot, { modelTimeoutMs: bad }),
         (error: unknown) =>
-          error instanceof LingyiError &&
+          error instanceof CapyAgentError &&
           error.code === ERROR.CONTRACT_PARAM_INVALID &&
           error.detail === 'modelTimeoutMs',
       );
@@ -1729,7 +1947,7 @@ test('执行器：modelTimeoutMs 透传到窗口运行（#91）', async () => {
       executor,
     });
 
-    await service.submitGoal({ text: '带图决策', mode: 'explore', budget: BUDGET });
+    await service.submitGoal({ text: '带图决策', mode: 'explore' });
     await service.waitForIdle();
 
     assert.equal(seen, 75_000);
@@ -1775,7 +1993,6 @@ test('执行器：OCR 模型缺失 → 运行失败（DEVICE_RECOGNITION_MODEL_M
     const acceptance = await service.submitGoal({
       text: '打开设置',
       mode: 'explore',
-      budget: BUDGET,
     });
     assert.ok(acceptance.runId);
     await service.waitForIdle();
@@ -1799,6 +2016,189 @@ test('执行器：OCR 模型缺失 → 运行失败（DEVICE_RECOGNITION_MODEL_M
 });
 
 /* --------------------------------------------------------------------- rerun */
+
+test('窗口运行经 GUI 服务与真实组合根走 composeRun 跨平面流程', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot, {
+      recognizer: 'none',
+      goalAssertions: [CROSS_PLANE_SETTINGS_POST],
+      model: { baseUrl: 'https://legacy.example', modelId: 'legacy-model' },
+    });
+    const clock = { now: () => 1_700_000_000_000 };
+    const authority = new ConfigAuthority(dataRoot, { clock, vault: new MemoryCredentialVault() });
+    const committed = await authority.save(0, {
+      endpoint: { baseUrl: 'https://saved.example/v1' },
+      modelId: 'saved-model',
+      selection: 'pinned',
+      apiKey: 'sk-synthetic-run-key',
+    });
+    const fingerprint = await envFingerprint();
+    let seenModel: CrossPlaneScriptedModel | undefined;
+    let seenMock: MockDevice | undefined;
+    let closed = 0;
+    const executor = createGuiRunExecutor({
+      createPorts: async (options) => {
+        assert.equal(options.snapshot?.rev, committed.rev);
+        assert.deepEqual(options.snapshot?.endpoint, committed.endpoint);
+        assert.equal(options.snapshot?.modelId, 'saved-model');
+        assert.equal(await options.snapshot?.resolveApiKey(), 'sk-synthetic-run-key');
+        assert.equal(
+          options.model.modelId,
+          undefined,
+          'legacy model override must not replace the saved selection',
+        );
+        const mock = new MockDevice({
+          clock: options.clock.now,
+          acceptedModes: ['post_message'],
+          window: { pid: process.pid },
+        });
+        seenMock = mock;
+        const model = new CrossPlaneScriptedModel(dataRoot);
+        seenModel = model;
+        const window = { ...DEFAULT_MOCK_WINDOW, pid: process.pid };
+        const outcome: ProbeOutcome = {
+          inputMode: 'post_message',
+          captureMode: 'frame_pool',
+          cacheHit: false,
+          evidenceRefs: [],
+          envFingerprint: fingerprint,
+          clientArea: { width: 400, height: 300 },
+        };
+        return {
+          ports: {
+            device: mock,
+            host: {
+              launch: async () => {
+                throw new Error('an existing window must be reused');
+              },
+            } as unknown as HostPort,
+            model,
+            recognizer: new SettingsAfterClickRecognizer(mock),
+            authorization: new PolicyAuthorizationGate({ unattended: true }),
+            probeCache: new MemoryProbeCacheStore(),
+            clock: options.clock,
+            events: options.events,
+            createProbe: async () => ({ run: async () => outcome }),
+            targetDiscovery: {
+              windows: () => [
+                {
+                  hwndHex: window.hwndHex,
+                  pid: window.pid,
+                  title: window.title,
+                  className: window.className,
+                  processName: window.processName,
+                  clientArea: { ...window.clientArea },
+                  dpi: window.dpi,
+                  minimized: false,
+                },
+              ],
+              processes: () => [
+                {
+                  pid: window.pid,
+                  processName: window.processName,
+                  executablePath: config.executable,
+                  startedAt: window.processStartedAt,
+                },
+              ],
+              shortcuts: [],
+              windowDetails: async (hwndHex: string) =>
+                hwndHex.toLowerCase() === window.hwndHex.toLowerCase()
+                  ? {
+                      pid: window.pid,
+                      hwndHex: window.hwndHex,
+                      processStartedAt: window.processStartedAt,
+                      desktopId: 'desktop:test',
+                      processName: window.processName,
+                      className: window.className,
+                      title: window.title,
+                      accountLabel: 'work',
+                    }
+                  : null,
+            },
+          },
+          model: {
+            endpointId: '(fake)',
+            modelId: model.profile.modelId,
+            imageInput: false,
+            contextWindowTokens: 8_000,
+            offered: [],
+          },
+          recognizer: 'none',
+          recognition: {
+            choice: 'none',
+            templatesDir: null,
+            templateIds: [],
+            ocrModelDir: null,
+            ocrReady: false,
+          },
+          close: async () => {
+            closed += 1;
+          },
+        } as unknown as CliPorts;
+      },
+    });
+    const captured: Captured = { batches: [], capability: [] };
+    let service: RealGuiService;
+    const sink: EventSink = {
+      runEvent(batch) {
+        captured.batches.push(batch);
+        for (const entry of batch.events) {
+          const event = entry.event;
+          if (event.type !== 'authorization.required') continue;
+          void service.respondAuthorization({
+            authId: event.authId,
+            scope: {
+              runId: event.runId,
+              stepId: event.stepId,
+              ...(event.workflowVersion === undefined
+                ? {}
+                : { workflowVersion: event.workflowVersion }),
+            },
+            decision: 'approve_once',
+          });
+        }
+      },
+      capabilityEvent(event) {
+        captured.capability.push(event);
+      },
+    };
+    service = new RealGuiService({
+      sink,
+      dataRoot,
+      runtimeConfig: config,
+      authority,
+      executor,
+      clock,
+    });
+    try {
+      const acceptance = await service.submitGoal({
+        text: 'open the settings screen of Mock Game',
+        mode: 'explore',
+      });
+      assert.equal(acceptance.accepted, true);
+      assert.ok(acceptance.runId);
+      await service.subscribeRun({ runId: acceptance.runId, fromSeq: 0 });
+      await service.waitForIdle();
+      const view = await service.openSession({ sessionId: acceptance.sessionId });
+      assert.equal(view.runs[0]?.terminal, 'Done');
+      assert.deepEqual(
+        seenModel?.actions.map((action) => action.kind),
+        ['discoverTargets', 'acquireWindow', 'observe', 'tap', 'done'],
+      );
+      assert.equal(
+        seenMock?.callsLog.filter((call) => call.method === 'click').length,
+        1,
+        'the cross-plane tap reaches the device exactly once',
+      );
+      assert.equal(closed, 1);
+    } finally {
+      await service.dispose();
+    }
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
 
 /** 复跑用的真实端口替身：Mock 设备 + 只按点击次数放行 goal 的模板识别。 */
 function rerunCliPorts(args: {
@@ -1891,12 +2291,36 @@ test('rerun：GUI 提交已发布 Workflow 经真实组合根跑到 Done，model
     const { workflowRef } = await publishedWorkflow(dataRoot);
     const mock = new MockDevice({ clock: clock.now, acceptedModes: ['post_message'] });
     const captured: Captured = { batches: [], capability: [] };
+    type AuthPromptEvent = Extract<RunEvent, { type: 'authorization.required' }>;
+    const pendingPrompts: AuthPromptEvent[] = [];
+    const promptWaiters: Array<(event: AuthPromptEvent) => void> = [];
+    const nextPrompt = (): Promise<AuthPromptEvent> => {
+      const queued = pendingPrompts.shift();
+      if (queued !== undefined) return Promise.resolve(queued);
+      return new Promise<AuthPromptEvent>((resolve) => {
+        promptWaiters.push(resolve);
+      });
+    };
+    const sink: EventSink = {
+      runEvent(batch) {
+        captured.batches.push(batch);
+        for (const entry of batch.events) {
+          if (entry.event.type !== 'authorization.required') continue;
+          const waiter = promptWaiters.shift();
+          if (waiter === undefined) pendingPrompts.push(entry.event);
+          else waiter(entry.event);
+        }
+      },
+      capabilityEvent(event) {
+        captured.capability.push(event);
+      },
+    };
     const executor = createGuiRunExecutor({
       createPorts: async (options) =>
         rerunCliPorts({ clock: options.clock, events: options.events, mock, fingerprint }),
     });
     const service = new RealGuiService({
-      sink: sinkOf(captured),
+      sink,
       dataRoot,
       runtimeConfig: config,
       executor,
@@ -1911,6 +2335,24 @@ test('rerun：GUI 提交已发布 Workflow 经真实组合根跑到 Done，model
     });
     assert.equal(acceptance.accepted, true);
     assert.ok(acceptance.runId);
+    // Subscribe before the run can block on its first effect prompt; live
+    // authorization events are the input this test responds to.
+    await service.subscribeRun({ runId: acceptance.runId, fromSeq: 0 });
+    const approve = async (event: AuthPromptEvent): Promise<void> => {
+      await service.respondAuthorization({
+        authId: event.authId,
+        scope: {
+          runId: event.runId,
+          stepId: event.stepId,
+          ...(event.workflowVersion === undefined
+            ? {}
+            : { workflowVersion: event.workflowVersion }),
+        },
+        decision: 'approve_once',
+      });
+    };
+    await approve(await nextPrompt());
+    await approve(await nextPrompt());
     await service.waitForIdle();
 
     const view = await service.openSession({ sessionId: acceptance.sessionId });
@@ -1923,7 +2365,6 @@ test('rerun：GUI 提交已发布 Workflow 经真实组合根跑到 Done，model
     assert.equal(snapshot.report.modelCalls, 0);
     assert.equal(snapshot.report.steps.total, 2);
 
-    await service.subscribeRun({ runId: acceptance.runId, fromSeq: 0 });
     const events = captured.batches.flatMap((batch) => batch.events.map((entry) => entry.event));
     const decisions = events.filter((event) => event.type === 'decision.ready');
     assert.equal(decisions.length, 2);
@@ -1960,7 +2401,7 @@ test('rerun：workflowRef 缺失由 IPC 契约拒绝', async () => {
       executor,
     });
     const router = createRouter({ service, register: () => undefined, log: () => undefined });
-    const envelope = (await router.dispatch('lingyi:goal:submit', {
+    const envelope = (await router.dispatch('capyagent:goal:submit', {
       requestId: 'req-1',
       payload: { text: '缺少引用', mode: 'rerun' },
     })) as { ok: boolean; code?: string };
@@ -1995,7 +2436,7 @@ test('rerun：未发布、版本不符与哈希不符都在受理前显式报错
       executor,
     });
     const rejectsWith = (code: string) => (error: unknown) => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.equal(error.code, code);
       return true;
     };
@@ -2083,7 +2524,7 @@ class RecordableDevice {
     return RECORD_BINDING;
   }
   async probeInput(): Promise<never> {
-    throw new LingyiError(ERROR.DEVICE_PROBE_FAILED, 'probe not used in recording tests');
+    throw new CapyAgentError(ERROR.DEVICE_PROBE_FAILED, 'probe not used in recording tests');
   }
   cancel(): void {}
   async dispose(): Promise<void> {}
@@ -2168,7 +2609,7 @@ test('录制：未绑定窗口时 start 显式失败，不启动钩子', async (
     await assert.rejects(
       () => service.startRecording({ goalText: '没有绑定' }),
       (error: unknown) => {
-        assert.ok(error instanceof LingyiError);
+        assert.ok(error instanceof CapyAgentError);
         assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
         assert.match(error.message, /绑定/);
         return true;
@@ -2194,7 +2635,7 @@ test('录制：缺少 gui-runtime.json 时 start 报未接线，不返回假 rec
     await assert.rejects(
       () => service.startRecording({}),
       (error: unknown) => {
-        assert.ok(error instanceof LingyiError);
+        assert.ok(error instanceof CapyAgentError);
         assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
         assert.equal(error.detail, 'unwired');
         return true;
@@ -2240,7 +2681,7 @@ test('录制：start→stop 回真实步骤数，status 如实反映活跃与结
     await assert.rejects(
       () => service.startRecording({}),
       (error: unknown) =>
-        error instanceof LingyiError &&
+        error instanceof CapyAgentError &&
         error.code === ERROR.CONTRACT_PARAM_INVALID &&
         /已有录制进行中/.test(error.message),
     );
@@ -2270,7 +2711,7 @@ test('录制：start→stop 回真实步骤数，status 如实反映活跃与结
     await assert.rejects(
       () => service.stopRecording({ recordingId: 'rec-missing' }),
       (error: unknown) =>
-        error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+        error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
     );
     await service.dispose();
   } finally {
@@ -2439,7 +2880,7 @@ test('发布前验证任一次失败：发布被拒，候选保持 ready_for_rev
     await assert.rejects(
       service.publishCandidate({ candidateId, acknowledgedBadges: [...badges] }),
       (error) =>
-        error instanceof LingyiError &&
+        error instanceof CapyAgentError &&
         error.code === ERROR.CANDIDATE_INVALID &&
         error.detail === 'validation_failed',
     );
@@ -2454,40 +2895,38 @@ test('发布前验证任一次失败：发布被拒，候选保持 ready_for_rev
   }
 });
 
-test('候选验证可取消：candidate:validate 返回 cancelled 状态并停止复跑', async () => {
-  const dataRoot = await tempDataRoot();
-  try {
-    const config = await loadedConfig(dataRoot);
-    const { store, candidateId } = await readyCandidate(dataRoot);
-    const started = Promise.withResolvers<void>();
-    const executor: GuiRunExecutor = async (args) => {
-      started.resolve();
-      return await new Promise<GuiRunExecutorResult>((_resolve, reject) => {
-        args.signal.addEventListener('abort', () => reject(new Error('cancelled')), {
-          once: true,
-        });
+for (const trigger of ['手动取消', '退出应用']) {
+  test(`候选验证：${trigger}返回 cancelled 状态并停止复跑`, async () => {
+    const dataRoot = await tempDataRoot();
+    try {
+      const config = await loadedConfig(dataRoot);
+      const { store, candidateId } = await readyCandidate(dataRoot);
+      const started = Promise.withResolvers<void>();
+      const service = new RealGuiService({
+        sink: sinkOf({ batches: [], capability: [] }),
+        dataRoot,
+        runtimeConfig: config,
+        executor: (args) => {
+          started.resolve();
+          return waitForCancellation(args);
+        },
+        clock: { now: () => 1_700_000_000_000 },
       });
-    };
-    const service = new RealGuiService({
-      sink: sinkOf({ batches: [], capability: [] }),
-      dataRoot,
-      runtimeConfig: config,
-      executor,
-      clock: { now: () => 1_700_000_000_000 },
-    });
 
-    const pending = service.validateCandidate({ candidateId });
-    await started.promise;
-    assert.equal(service.cancelCandidateValidation({ candidateId }), null);
-    const summary = await pending;
-    assert.equal(summary.status, 'cancelled');
-    assert.equal(summary.runs, 1);
-    assert.equal((await store.candidates.get(candidateId)).validation?.status, 'cancelled');
-    await service.dispose();
-  } finally {
-    await rm(dataRoot, { recursive: true, force: true });
-  }
-});
+      const pending = service.validateCandidate({ candidateId });
+      await started.promise;
+      if (trigger === '退出应用') await service.dispose();
+      else assert.equal(service.cancelCandidateValidation({ candidateId }), null);
+      const summary = await pending;
+      assert.equal(summary.status, 'cancelled');
+      assert.equal(summary.runs, 1);
+      assert.equal((await store.candidates.get(candidateId)).validation?.status, 'cancelled');
+      if (trigger === '手动取消') await service.dispose();
+    } finally {
+      await rm(dataRoot, { recursive: true, force: true });
+    }
+  });
+}
 
 test('发布前自动验证走真实组合根：3 条 rerun Trace、modelCalls=0 后才发布', async () => {
   const dataRoot = await tempDataRoot();
@@ -2501,7 +2940,7 @@ test('发布前自动验证走真实组合根：3 条 rerun Trace、modelCalls=0
     });
     const store = new AssetStore(dataRoot, { clock });
     await store.saveCandidate(
-      candidateRecordSchema.parse({
+      workflowCandidateRecordSchema.parse({
         schemaVersion: 1,
         candidateType: 'workflow',
         candidateId: 'cand-validation-e2e',

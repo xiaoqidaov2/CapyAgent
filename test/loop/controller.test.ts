@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { CancelStepResult, Correction, RunRequest } from '../../src/contracts/run.js';
 import {
   classifyCancelBoundary,
@@ -48,7 +48,6 @@ function request(): RunRequest {
       },
     ],
     authorizationRefs: [],
-    budget: { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 1000 },
   };
 }
 
@@ -214,7 +213,7 @@ test('F-42: a second start while one run is active is rejected with RUN_ALREADY_
   assert.throws(
     () => control.start({ request: request(), options: options() }),
     (error: unknown) => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.equal(error.code, ERROR.RUN_ALREADY_ACTIVE);
       return true;
     },
@@ -230,7 +229,7 @@ test('F-42: a second start while one run is active is rejected with RUN_ALREADY_
 
 test('F-42: the lock is released even when the run fails', async () => {
   const run: LoopRunner = async () => {
-    throw new LingyiError(ERROR.DEVICE_WINDOW_LOST, 'window gone');
+    throw new CapyAgentError(ERROR.DEVICE_WINDOW_LOST, 'window gone');
   };
   const control = controller(run);
   const handle = control.start({ request: request(), options: options() });

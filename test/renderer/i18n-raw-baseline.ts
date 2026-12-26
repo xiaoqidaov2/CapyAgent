@@ -8,7 +8,6 @@ export const RAW_TEXT_BASELINE: readonly string[] = [
   'App.tsx|attribute|会话与 Workflow',
   'App.tsx|jsx-text|Weekly Boss · 讨伐',
   'App.tsx|jsx-text|stale',
-  'App.tsx|jsx-text|弈',
   'App.tsx|jsx-text|每日委托 · 标准流程',
   'App.tsx|string|用户拒绝',
   'components/CandidateCard.tsx|jsx-text|无变更项',

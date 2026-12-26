@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,7 @@ import type {
   WorkPorts,
   WorkPortsOptions,
 } from '../../src/cli/composition.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { RunEventBatch } from '../../src/contracts/ipc.js';
 import type { RunEvent } from '../../src/contracts/run.js';
 import type { LoopResult } from '../../src/core/loop/loop.js';
@@ -28,7 +29,6 @@ import {
  * 仍走真实实现。
  */
 
-const BUDGET = { maxSteps: 6, maxDurationMs: 60_000, maxTokens: 30_000 };
 const NOW = 1_700_000_000_000;
 
 function sinkOf(batches: RunEventBatch[]): EventSink {
@@ -62,14 +62,13 @@ function workStart(args: GuiRunExecutorArgs): RunEvent {
     timestamp: new Date(NOW).toISOString(),
     type: 'run.started',
     mode: 'work',
-    budgetPolicy: args.budget,
     workspace,
   };
 }
 
 test('GUI work：同一会话两轮，第二轮执行器拿到第一轮历史', async () => {
-  const dataRoot = await mkdtemp(path.join(tmpdir(), 'lingyi-work-data-'));
-  const workspace = await mkdtemp(path.join(tmpdir(), 'lingyi-work-ws-'));
+  const dataRoot = await mkdtemp(path.join(tmpdir(), 'capyagent-work-data-'));
+  const workspace = await mkdtemp(path.join(tmpdir(), 'capyagent-work-ws-'));
   try {
     const batches: RunEventBatch[] = [];
     const calls: GuiRunExecutorArgs[] = [];
@@ -89,7 +88,6 @@ test('GUI work：同一会话两轮，第二轮执行器拿到第一轮历史', 
       text: '第一轮：读 package.json',
       mode: 'work',
       workspaceRoot: workspace,
-      budget: BUDGET,
     });
     assert.equal(first.accepted, true);
     assert.ok(first.runId);
@@ -100,7 +98,6 @@ test('GUI work：同一会话两轮，第二轮执行器拿到第一轮历史', 
       mode: 'work',
       workspaceRoot: workspace,
       sessionId: first.sessionId,
-      budget: BUDGET,
     });
     assert.equal(second.sessionId, first.sessionId);
     await service.waitForIdle();
@@ -136,8 +133,177 @@ test('GUI work：同一会话两轮，第二轮执行器拿到第一轮历史', 
   }
 });
 
+test('GUI work：直接聊天只授权独立会话目录，重开后仍能读到脱敏回复', async () => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), 'capyagent-chat-'));
+  const workspaces: NonNullable<GuiRunExecutorArgs['workspace']>[] = [];
+  const privateText = /demo_value|private_value|ZGVtbzpwYXNz|a@example|private word|hidden|suffix/;
+  const service = new RealGuiService({
+    sink: sinkOf([]),
+    dataRoot,
+    executor: async (args) => {
+      if (args.workspace) workspaces.push(args.workspace);
+      args.events.emit({
+        type: 'decision.ready',
+        runId: args.runId,
+        stepId: 'step-1',
+        timestamp: new Date(NOW).toISOString(),
+        state: 'Deciding',
+        source: 'model',
+        action: {
+          kind: 'done',
+          reason:
+            '你好，联系 a@example.invalid。token=demo_value, "password":"private_value", Basic ZGVtbzpwYXNz\n' +
+            JSON.stringify({ password: 'private word, "hidden" suffix', status: '已保存' }) +
+            `\npassword=abc'private_value; token=abc"suffix; client_secret='hidden, suffix'，可继续`,
+          expectedPost: [],
+          sideEffect: 'readOnly',
+        },
+      });
+      return { result: doneResult(args.runId), tracePath: `traces/${args.runId}.jsonl` };
+    },
+  });
+  try {
+    const { sessionId } = await service.submitGoal({ mode: 'work', text: '你好' });
+    await service.waitForIdle();
+    const root = workspaces[0]?.root;
+    assert.ok(root);
+    assert.equal(path.dirname(root), await realpath(dataRoot));
+    assert.deepEqual(await readdir(root), []);
+    assert.deepEqual(workspaces[0], { root, cwd: root, allowedRoots: [root] });
+    await service.submitGoal({ mode: 'work', text: '继续', sessionId });
+    await service.waitForIdle();
+    assert.equal(workspaces[1]?.root, root);
+    await service.submitGoal({ mode: 'work', text: '另一个会话' });
+    await service.waitForIdle();
+    assert.ok(workspaces[2] && workspaces[2].root !== root);
+    const stored = await readFile(path.join(dataRoot, 'gui', 'sessions.json'), 'utf8');
+    assert.doesNotMatch(stored, privateText);
+    const reopened = new RealGuiService({ dataRoot, sink: sinkOf([]) });
+    try {
+      const saved = await reopened.openSession({ sessionId });
+      const replies = saved.items.filter((item) => item.kind === 'agent_conclusion');
+      assert.equal(replies.length, 2);
+      for (const reply of replies) {
+        assert.match(reply.summary, /^你好，联系 \[redacted\]/);
+        assert.doesNotMatch(reply.summary, privateText);
+        assert.match(reply.summary, /"status":"已保存"/);
+        assert.match(reply.summary, /可继续$/);
+      }
+    } finally {
+      await reopened.dispose();
+    }
+    await rm(root, { recursive: true });
+    await symlink(dataRoot, root, 'junction');
+    await assert.rejects(service.submitGoal({ mode: 'work', text: '继续', sessionId }), /工作区/);
+    assert.equal(workspaces.length, 3);
+  } finally {
+    await service.dispose();
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('GUI work：退出等候清理；模型先说完成但执行失败时不发布成功结论', async () => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), 'capyagent-exit-'));
+  const started = Promise.withResolvers<void>();
+  const batches: RunEventBatch[] = [];
+  let cleanup = false;
+  const service = new RealGuiService({
+    dataRoot,
+    sink: sinkOf(batches),
+    executor: async ({ events, runId, signal }) => {
+      const base = { runId, stepId: 'step-1', timestamp: new Date(NOW).toISOString() };
+      events.emit({
+        ...base,
+        type: 'decision.ready',
+        state: 'Deciding',
+        source: 'model',
+        action: { kind: 'done', reason: '写入成功', sideEffect: 'readOnly', expectedPost: [] },
+      });
+      events.emit({ ...base, type: 'run.ended', state: 'Done', terminal: 'Done' });
+      const cancelled = Promise.withResolvers<void>();
+      signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
+      started.resolve();
+      await cancelled.promise;
+      cleanup = true;
+      throw new Error('写入失败');
+    },
+  });
+  try {
+    const { sessionId, runId } = await service.submitGoal({
+      text: '写入',
+      mode: 'work',
+      workspaceRoot: dataRoot,
+    });
+    assert.ok(runId);
+    await started.promise;
+    await service.subscribeRun({ runId, fromSeq: 0 });
+    const early = batches.some((b) => b.events.some((e) => e.event.type === 'run.ended'));
+    const late = await service
+      .correctRun({ runId, text: '收尾期间不能再纠正' })
+      .catch((error: unknown) => error);
+    await service.dispose();
+    assert.ok(late instanceof CapyAgentError && late.code === ERROR.RUN_TRANSITION_INVALID);
+    assert.equal(early, false);
+    assert.ok(cleanup);
+    const ends = batches.flatMap((b) => b.events).filter((e) => e.event.type === 'run.ended');
+    assert.deepEqual(
+      ends.map((e) => e.event.state),
+      ['Failed'],
+    );
+    const reopened = new RealGuiService({ dataRoot, sink: sinkOf([]) });
+    try {
+      const view = await reopened.openSession({ sessionId });
+      assert.equal(view.runs[0]?.terminal, 'Failed');
+      assert.doesNotMatch(JSON.stringify(view.items), /写入成功/);
+    } finally {
+      await reopened.dispose();
+    }
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('GUI work：结论落盘失败只发 Failed，目录恢复后仍可发送并退出', async () => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), 'capyagent-save-'));
+  const file = path.join(dataRoot, 'gui', 'sessions.json');
+  const finish = Promise.withResolvers<void>();
+  const batches: RunEventBatch[] = [];
+  const service = new RealGuiService({
+    dataRoot,
+    sink: sinkOf(batches),
+    executor: async ({ runId }) => {
+      await finish.promise;
+      return { result: doneResult(runId), tracePath: `traces/${runId}.jsonl` };
+    },
+  });
+  try {
+    const { runId } = await service.submitGoal({ text: '第一次', mode: 'work' });
+    assert.ok(runId);
+    await service.subscribeRun({ runId, fromSeq: 0 });
+    await rename(file, `${file}.bak`);
+    await mkdir(file);
+    finish.resolve();
+    await service.waitForIdle();
+    const ends = batches.flatMap((b) => b.events).filter((e) => e.event.type === 'run.ended');
+    assert.deepEqual(
+      ends.map((e) => e.event.state),
+      ['Failed'],
+    );
+    await rm(file, { recursive: true });
+    await rename(`${file}.bak`, file);
+    const next = await service.submitGoal({ text: '重试', mode: 'work' });
+    await service.waitForIdle();
+    const view = await service.openSession({ sessionId: next.sessionId });
+    assert.equal(view.runs[0]?.terminal, 'Done');
+  } finally {
+    finish.resolve();
+    await service.dispose();
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
 test('GUI work：工作区不存在/不是绝对路径时拒绝，且不写会话', async () => {
-  const dataRoot = await mkdtemp(path.join(tmpdir(), 'lingyi-work-data-'));
+  const dataRoot = await mkdtemp(path.join(tmpdir(), 'capyagent-work-data-'));
   const missing = path.join(dataRoot, 'missing-folder');
   try {
     const executor: GuiRunExecutor = async (args) => ({
@@ -173,7 +339,7 @@ test('GUI work：工作区不存在/不是绝对路径时拒绝，且不写会�
   }
 });
 
-test('work 执行器：只装配 host/model，不创建设备端口，历史原样交给循环', async () => {
+test('work 执行器：不走预绑定入口，历史原样交给循环并释放本轮端口', async () => {
   const clock: Clock = { now: () => NOW };
   const authorization = {} as AuthorizationGate;
   let createOptions: WorkPortsOptions | undefined;
@@ -186,6 +352,7 @@ test('work 执行器：只装配 host/model，不创建设备端口，历史原�
       }
     | undefined;
   let runPorts: WorkPorts | undefined;
+  let closed = false;
 
   const workPorts = {
     host: {},
@@ -203,6 +370,9 @@ test('work 执行器：只装配 host/model，不创建设备端口，历史原�
       createOptions = options;
       const created = {
         ports: workPorts,
+        close: async () => {
+          closed = true;
+        },
         model: {
           endpointId: 'mock',
           modelId: 'mock-model',
@@ -235,7 +405,6 @@ test('work 执行器：只装配 host/model，不创建设备端口，历史原�
     dataRoot: 'C:/data',
     allowRoots: ['C:/ws'],
     hostIntegrity: 'medium',
-    budget: BUDGET,
     model: {},
     modelTimeoutMs: 60_000,
     foreground: false,
@@ -247,7 +416,6 @@ test('work 执行器：只装配 host/model，不创建设备端口，历史原�
     goalText: '修测试',
     taskGoalType: 'work',
     goalAssertions: [],
-    budget: BUDGET,
     config,
     workspace: { root: 'C:/ws', cwd: 'C:/ws', allowedRoots: ['C:/ws'] },
     history: { turns: [], tokens: 0, compressed: false, droppedTurns: 0 },
@@ -266,5 +434,6 @@ test('work 执行器：只装配 host/model，不创建设备端口，历史原�
   assert.equal(runConfig?.workspaceRoot, 'C:/ws');
   assert.equal(runConfig?.modelTimeoutMs, 60_000);
   assert.equal(runPorts, workPorts);
+  assert.equal(closed, true);
   assert.equal(runConfig?.history?.turns.length, 0);
 });

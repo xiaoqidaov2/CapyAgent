@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { ERROR } from '../../src/contracts/errors.js';
 import type { RunEvent, RunRequest } from '../../src/contracts/run.js';
+import { AttemptLedger } from '../../src/core/loop/attempt-ledger.js';
 import type { ObservationRead, ReplaySource } from '../../src/core/loop/loop.js';
 import { type LoopDependencies, type LoopRunOptions, runLoop } from '../../src/core/loop/loop.js';
 import { canTransition, nextState, RUN_TRIGGER_VALUES } from '../../src/core/loop/state.js';
+import { sleepAbortable } from '../../src/model/retry.js';
 import {
   type AssertionScript,
   assertion,
@@ -14,7 +19,6 @@ import {
   FakeDevice,
   FakeModel,
   type Harness,
-  type HarnessOptions,
   type ModelStep,
   makeHarness,
   makeObserver,
@@ -61,7 +65,7 @@ async function run(
   return runLoop(deps(harness, options), request, runOptions(signal, options.run));
 }
 
-const passGoal: HarnessOptions['assertionsPass'] = (assertions) =>
+const passGoal: AssertionScript = (assertions) =>
   assertions.every((item) => 'templateId' in item && item.templateId === 'goal');
 
 /** Goal holds once `ready()` says so; post-conditions always hold. */
@@ -137,18 +141,12 @@ test('drives the seven steps to Done and records trace, checkpoint and budget', 
 
 test('a done action is only Done when the runtime goal assertions pass', async () => {
   const harness = makeHarness({ assertionsPass: () => false });
-  const model = new FakeModel([{ kind: 'action', action: doneAction() }]);
-  const result = await run(
-    harness,
-    makeRequest({ budget: { maxSteps: 1, maxDurationMs: 60_000, maxTokens: 10_000 } }),
-    {
-      model,
-    },
-  );
+  const model = new FakeModel([{ kind: 'action', action: doneAction() }, { kind: 'parse-failed' }]);
+  const result = await run(harness, makeRequest(), { model });
 
-  // Goal never asserted; the step budget ends the run at the terminate check.
-  assert.equal(result.terminal, 'BudgetExhausted');
-  assert.equal(result.budget.exhaustedBy, 'steps');
+  assert.equal(model.calls, 2, 'the unverified done action must lead to another decision');
+  assert.equal(result.terminal, 'Failed');
+  assert.equal(result.errorCode, ERROR.MODEL_PARSE_FAILED);
   assert.equal(harness.recorded.traceSteps.length, 1);
   assert.equal(harness.recorded.traceSteps[0]?.status, 'failed');
 });
@@ -208,7 +206,7 @@ test('a tap whose anchor cannot be resolved is rejected by the guard, never disp
 test('a tool outside the whitelist is rejected with MODEL_TOOL_NOT_ALLOWED', async () => {
   const harness = makeHarness({ assertionsPass: passGoal });
   const model = new FakeModel([
-    { kind: 'action', action: { ...tapAction(0.5, 0.5), kind: 'drag' } as never },
+    { kind: 'action', action: { ...tapAction(0.5, 0.5), kind: 'notARealTool' } as never },
   ]);
   const result = await run(harness, makeRequest(), { model });
 
@@ -234,15 +232,131 @@ test('a model timeout ends the run with MODEL_TIMEOUT and no input', async () =>
   assert.equal(called[0]?.outcome, 'timeout');
 });
 
-test('a hanging model call is bounded by the loop timeout', async () => {
-  const harness = makeHarness({ assertionsPass: passGoal });
-  const model = new FakeModel([{ kind: 'hang' }]);
-  const result = await run(harness, makeRequest(), { model, run: { modelTimeoutMs: 50 } });
+for (const timedOut of [true, false]) {
+  test(
+    timedOut
+      ? 'a model deadline settles a hanging attempt without waiting for the port'
+      : 'stopping a run settles a hanging model attempt as aborted',
+    async (t) => {
+      const runDir = await mkdtemp(join(tmpdir(), 'capyagent-model-stop-'));
+      t.after(() => rm(runDir, { recursive: true, force: true }));
+      const runId = 'model-stop';
+      const harness = makeHarness({ assertionsPass: passGoal });
+      const ledger = await AttemptLedger.open({ runDir, runId, clock: harness.ports.clock });
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<void>();
+      const portFinished = Promise.withResolvers<void>();
+      const model = new FakeModel([]);
+      model.act = async (_input, { accounting }) => {
+        const callLedger = accounting?.ledger;
+        assert.ok(accounting && callLedger);
+        const id = await callLedger.reserve(accounting.ref, {
+          maxInputTokens: 100,
+          maxOutputTokens: 20,
+        });
+        started.resolve();
+        // A port can ignore abort and deliver a paid response after the caller returned.
+        await reply.promise;
+        try {
+          const usage = { inputTokens: 90, outputTokens: 10, imageCount: 0, costUsd: 1 };
+          await callLedger.settle(id, {
+            purpose: 'act',
+            modelVersion: model.profile.modelId,
+            status: 'ok',
+            usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens },
+            cost: { amount: 1, currency: 'USD', source: 'provider' },
+            durationMs: 1,
+          });
+          const action = tapAction(0.5, 0.5);
+          return { action, rawText: JSON.stringify(action), usage, callId: 'late' };
+        } finally {
+          portFinished.resolve();
+        }
+      };
 
-  assert.equal(result.terminal, 'Failed');
-  assert.equal(result.errorCode, ERROR.MODEL_TIMEOUT);
-  assert.equal(harness.device.clicks.length, 0);
-});
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const running = run(harness, makeRequest(), {
+        model,
+        signal: controller.signal,
+        run: { runId, ledger, modelTimeoutMs: 50 },
+      });
+      await started.promise;
+      if (timedOut) t.mock.timers.tick(50);
+      else controller.abort();
+      const result = await running;
+      const attemptsAtReturn = await ledger.listAttempts();
+      reply.resolve();
+      await portFinished.promise;
+
+      assert.equal(result.terminal, timedOut ? 'Failed' : 'Aborted');
+      assert.equal(result.errorCode, timedOut ? ERROR.MODEL_TIMEOUT : undefined);
+      assert.equal(harness.device.clicks.length, 0);
+      assert.deepEqual(
+        eventsOfType(harness.recorded.events, 'model.called').map((event) => event.outcome),
+        [timedOut ? 'timeout' : 'aborted'],
+      );
+      assert.equal(attemptsAtReturn[0]?.outcome?.status, timedOut ? 'timeout' : 'aborted');
+      assert.deepEqual(await ledger.listAttempts(), attemptsAtReturn);
+    },
+  );
+}
+
+for (const purpose of ['act', 'summarize'] as const) {
+  test(
+    purpose === 'act'
+      ? 'a decision timeout cancels model retry backoff'
+      : 'a summary timeout cancels model retry backoff without cancelling the next decision',
+    async (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const backoffStarted = Promise.withResolvers<void>();
+      const portFinished = Promise.withResolvers<void>();
+      let retries = 0;
+      async function afterBackoff<T>(signal: AbortSignal, send: () => Promise<T>): Promise<T> {
+        const wait = sleepAbortable(100, signal);
+        backoffStarted.resolve();
+        try {
+          await wait;
+          retries++;
+          return await send();
+        } finally {
+          portFinished.resolve();
+        }
+      }
+      const model = new FakeModel([
+        { kind: 'action', action: tapAction(0.4, 0.4) },
+        { kind: 'action', action: tapAction(0.5, 0.5, { reason: 'tap a second control' }) },
+        { kind: 'action', action: doneAction() },
+      ]);
+      if (purpose === 'act') {
+        const act = model.act.bind(model);
+        model.act = (input, opts) => afterBackoff(opts.signal, () => act(input, opts));
+      } else {
+        const summarize = model.summarize.bind(model);
+        model.summarize = (input, opts) => afterBackoff(opts.signal, () => summarize(input, opts));
+      }
+      const harness = makeHarness({ assertionsPass: goalWhen(() => model.calls >= 3) });
+      const running = run(harness, makeRequest(), {
+        model,
+        run: { modelTimeoutMs: 50, trajectoryLimit: 1, summaryEverySteps: 1 },
+      });
+      await backoffStarted.promise;
+      t.mock.timers.tick(50);
+      const result = await running;
+      t.mock.timers.tick(100);
+      await portFinished.promise;
+
+      assert.equal(result.terminal, purpose === 'act' ? 'Failed' : 'Done');
+      assert.equal(retries, 0, 'the transport must not send after the deadline');
+      assert.deepEqual(
+        eventsOfType(harness.recorded.events, 'model.called')
+          .filter((event) => event.purpose === purpose)
+          .map((event) => event.outcome),
+        ['timeout'],
+      );
+    },
+  );
+}
 
 test('parse failure after the single retry fails the run with MODEL_PARSE_FAILED', async () => {
   const harness = makeHarness({ assertionsPass: passGoal });
@@ -259,100 +373,130 @@ test('parse failure after the single retry fails the run with MODEL_PARSE_FAILED
   assert.equal(harness.device.clicks.length, 0);
 });
 
-/* ---------------------------------------------------------------- budgets */
+/* --------------------------------------------------------------- usage */
 
-test('budget exhaustion by steps ends in BudgetExhausted after the last allowed round', async () => {
-  const harness = makeHarness({ assertionsPass: () => false });
-  const model = new FakeModel(tapScript(10));
-  const result = await run(
-    harness,
-    makeRequest({ budget: { maxSteps: 2, maxDurationMs: 600_000, maxTokens: 100_000 } }),
-    { model },
+test('a run can start and resume beyond historical limits while retaining usage', async (t) => {
+  const runDir = await mkdtemp(join(tmpdir(), 'capyagent-long-run-'));
+  t.after(() => rm(runDir, { recursive: true, force: true }));
+  const runId = 'long-run';
+  const clock = new FakeClock();
+  const startedAt = clock.now();
+  const ledger = await AttemptLedger.open({ runDir, runId, clock });
+  await ledger.recordStep(1_000);
+  for (const requestId of ['earlier-summary-1', 'earlier-summary-2']) {
+    const id = await ledger.reserve(
+      { requestId, runId, agentId: 'main' },
+      { maxInputTokens: 105_000, maxOutputTokens: 10 },
+    );
+    await ledger.settle(id, {
+      purpose: 'summarize',
+      modelVersion: 'model-test',
+      status: 'ok',
+      usage: { inputTokens: 105_000, outputTokens: 10, inputRelation: 'exclusive' },
+      cost: { amount: 1, currency: 'USD', source: 'provider' },
+      durationMs: 0,
+    });
+  }
+  clock.advance(610_000);
+
+  const priced = { inputTokens: 20, outputTokens: 5, imageCount: 0, costUsd: 0.5 };
+  const initialModel = new FakeModel(
+    [{ kind: 'action', action: tapAction(0.4, 0.4) }, { kind: 'parse-failed' }],
+    { usage: priced },
   );
-
-  assert.equal(result.terminal, 'BudgetExhausted');
-  assert.equal(result.budget.exhaustedBy, 'steps');
-  assert.equal(model.calls, 2);
-  assert.equal(result.errorCode, ERROR.BUDGET_EXCEEDED);
-  assert.equal(harness.recorded.traceSteps.length, 2);
-});
-
-test('budget exhaustion by duration is checked before the next decision', async () => {
-  const clock = new FakeClock(2_000);
-  const harness = makeHarness({ clock, assertionsPass: () => false });
-  const model = new FakeModel(tapScript(10));
-  const result = await run(
-    harness,
-    makeRequest({ budget: { maxSteps: 50, maxDurationMs: 5_000, maxTokens: 100_000 } }),
-    { model },
-  );
-
-  assert.equal(result.terminal, 'BudgetExhausted');
-  assert.equal(result.budget.exhaustedBy, 'duration');
-  assert.ok((result.budget.durationMs ?? 0) >= 5_000);
-});
-
-test('budget exhaustion by tokens counts every model call usage', async () => {
-  const harness = makeHarness({ assertionsPass: () => false });
-  const model = new FakeModel(tapScript(10), {
-    usage: { inputTokens: 80, outputTokens: 40, imageCount: 1, costUsd: null },
+  const resumedModel = new FakeModel([
+    { kind: 'action', action: tapAction(0.5, 0.5), usage: { ...priced, costUsd: null } },
+    { kind: 'action', action: doneAction(), usage: priced },
+    { kind: 'parse-failed' },
+  ]);
+  const stop = new AbortController();
+  const harness = makeHarness({
+    clock,
+    assertionsPass: goalWhen(() => resumedModel.calls >= 2),
+    onEvent: (event) => {
+      if (event.type === 'budget.updated') stop.abort();
+    },
   });
-  const result = await run(
-    harness,
-    makeRequest({ budget: { maxSteps: 50, maxDurationMs: 600_000, maxTokens: 200 } }),
-    { model },
-  );
+  const request = makeRequest();
+  const first = await run(harness, request, {
+    model: initialModel,
+    run: { runDir, runId },
+    signal: stop.signal,
+  });
+  assert.equal(first.terminal, 'Aborted');
+  const checkpoint = harness.recorded.checkpoints.at(-1);
+  assert.ok(checkpoint);
+  assert.deepEqual(checkpoint.budget, {
+    stepsUsed: 1_001,
+    durationMs: 610_000,
+    tokensUsed: 210_045,
+    costUsed: 2.5,
+  });
 
-  assert.equal(result.terminal, 'BudgetExhausted');
-  assert.equal(result.budget.exhaustedBy, 'tokens');
-  assert.ok(result.budget.tokensUsed >= 200);
-  // 120 tokens per call: the second call crosses 200, so no third call happens.
-  assert.equal(model.calls, 2);
+  const result = await run(harness, request, {
+    model: resumedModel,
+    run: { runDir, runId, resume: { checkpoint, budgetStartedAt: startedAt } },
+  });
+  const expected = { stepsUsed: 1_003, durationMs: 610_000, tokensUsed: 210_095, costUsed: null };
+  assert.equal(result.terminal, 'Done');
+  assert.equal(result.modelCalls, 3);
+  assert.equal(result.resumedFrom, checkpoint.traceSeq);
+  assert.deepEqual(harness.device.clicks, [
+    { x: 0.4, y: 0.4 },
+    { x: 0.5, y: 0.5 },
+  ]);
+  assert.deepEqual(result.budget, expected);
+  assert.deepEqual(harness.recorded.checkpoints.at(-1)?.budget, expected);
+  const update = eventsOfType(harness.recorded.events, 'budget.updated').at(-1);
+  assert.deepEqual(
+    {
+      stepsUsed: update?.stepsUsed,
+      durationMs: update?.durationMs,
+      tokensUsed: update?.tokensUsed,
+      costUsed: update?.costUsed,
+    },
+    expected,
+  );
+  const accounted = await ledger.snapshot();
+  assert.equal(accounted.settledAttempts, 5);
+  assert.equal(accounted.knownSubtotal, 3);
+  assert.equal(accounted.unknownCostAttempts, 1);
 });
 
-test('budget exhaustion by cost uses reported pricing only', async () => {
-  const harness = makeHarness({ assertionsPass: () => false });
-  const model = new FakeModel(tapScript(10), {
-    usage: { inputTokens: 1, outputTokens: 1, imageCount: 0, costUsd: 0.02 },
-  });
-  const result = await run(
-    harness,
-    makeRequest({
-      budget: {
-        maxSteps: 50,
-        maxDurationMs: 600_000,
-        maxTokens: 100_000,
-        maxCost: { amount: 0.05, currency: 'USD' },
-      },
-    }),
-    { model },
+test('resuming from an unpriced checkpoint without a ledger does not report a partial cost as known', async () => {
+  const stop = new AbortController();
+  const clock = new FakeClock();
+  const startedAt = clock.now();
+  const runId = 'transient-resume';
+  const model = new FakeModel(
+    [{ kind: 'action', action: doneAction() }, { kind: 'parse-failed' }],
+    { usage: { inputTokens: 20, outputTokens: 5, imageCount: 0, costUsd: 0.5 } },
   );
-
-  assert.equal(result.terminal, 'BudgetExhausted');
-  assert.equal(result.budget.exhaustedBy, 'cost');
-  assert.ok((result.budget.costUsed ?? 0) >= 0.05);
-});
-
-test('an unpriced endpoint never fakes a cost and never trips the cost cap', async () => {
-  const harness = makeHarness({ assertionsPass: () => false });
-  const model = new FakeModel(tapScript(2), {
-    usage: { inputTokens: 1, outputTokens: 1, imageCount: 0, costUsd: null },
+  const harness = makeHarness({
+    clock,
+    assertionsPass: goalWhen(() => model.calls > 0),
+    onEvent: (event) => {
+      if (event.type === 'budget.updated') stop.abort();
+    },
   });
-  const result = await run(
-    harness,
-    makeRequest({
-      budget: {
-        maxSteps: 2,
-        maxDurationMs: 600_000,
-        maxTokens: 100_000,
-        maxCost: { amount: 0.001, currency: 'USD' },
-      },
-    }),
-    { model },
-  );
+  const request = makeRequest();
+  await run(harness, request, {
+    model: new FakeModel([...tapScript(1), { kind: 'parse-failed' }]),
+    run: { runId },
+    signal: stop.signal,
+  });
+  const checkpoint = harness.recorded.checkpoints.at(-1);
+  assert.ok(checkpoint);
+  assert.equal(checkpoint.budget.tokensUsed, 15);
+  assert.equal(checkpoint.budget.costUsed, null);
 
+  const result = await run(harness, request, {
+    model,
+    run: { runId, resume: { checkpoint, budgetStartedAt: startedAt } },
+  });
+  assert.equal(result.terminal, 'Done');
+  assert.equal(result.budget.tokensUsed, 40);
   assert.equal(result.budget.costUsed, null);
-  assert.equal(result.budget.exhaustedBy, 'steps');
 });
 
 /* ---------------------------------------------------------------- cancel */
@@ -502,17 +646,16 @@ test('cancelling while the post-condition is verified aborts the run', async () 
 /* -------------------------------------------------------- verification */
 
 test('a failed verification re-enters Observing and never jumps back to Acting', async () => {
-  const harness = makeHarness({ assertionsPass: () => false });
   const model = new FakeModel([
     { kind: 'action', action: tapAction(0.5, 0.5) },
     { kind: 'action', action: tapAction(0.2, 0.2) },
     { kind: 'action', action: doneAction() },
+    { kind: 'parse-failed' },
   ]);
-  const result = await run(
-    harness,
-    makeRequest({ budget: { maxSteps: 3, maxDurationMs: 600_000, maxTokens: 100_000 } }),
-    { model },
-  );
+  const harness = makeHarness({
+    assertionsPass: (assertions, call) => model.calls >= 3 && passGoal(assertions, call),
+  });
+  const result = await run(harness, makeRequest(), { model });
 
   const sequence = stateSequence(harness.recorded.events);
   assert.deepEqual(sequence.slice(6, 12), [
@@ -531,7 +674,11 @@ test('a failed verification re-enters Observing and never jumps back to Acting',
   // Every retry round re-observes: 3 rounds -> 3 screenshots plus 2 verify frames.
   assert.ok(harness.device.screenshots >= 5);
   assert.equal(harness.device.clicks.length, 2);
-  assert.equal(result.terminal, 'BudgetExhausted');
+  assert.deepEqual(
+    harness.recorded.traceSteps.map((step) => step.status),
+    ['failed', 'failed', 'success'],
+  );
+  assert.equal(result.terminal, 'Done');
 });
 
 test('a dangerous action waits for authorization before input', async () => {
@@ -554,55 +701,51 @@ test('a dangerous action waits for authorization before input', async () => {
 });
 
 test('a refused authorization sends nothing and commits the refusal', async () => {
-  const harness = makeHarness({
-    assertionsPass: () => false,
-    authorization: () => ({ authId: 'auth-1', granted: false, reason: 'not now' }),
-  });
   const model = new FakeModel([
     { kind: 'action', action: tapAction(0.5, 0.5, { sideEffect: 'dangerous' }) },
+    { kind: 'action', action: doneAction() },
+    { kind: 'parse-failed' },
   ]);
-  const result = await run(
-    harness,
-    makeRequest({ budget: { maxSteps: 1, maxDurationMs: 600_000, maxTokens: 100_000 } }),
-    { model },
-  );
+  const harness = makeHarness({
+    assertionsPass: goalWhen(() => model.calls >= 2),
+    authorization: () => ({ authId: 'auth-1', granted: false, reason: 'not now' }),
+  });
+  const result = await run(harness, makeRequest(), { model });
 
   assert.equal(harness.device.clicks.length, 0);
   assert.equal(harness.recorded.traceSteps[0]?.status, 'failed');
   const rejected = eventsOfType(harness.recorded.events, 'guard.rejected');
+  assert.equal(rejected.length, 1);
   assert.equal(rejected[0]?.code, ERROR.AUTHORIZATION_REQUIRED);
   assert.equal(rejected[0]?.check, 'dangerous_authorization');
-  assert.equal(result.terminal, 'BudgetExhausted');
+  assert.equal(result.terminal, 'Done');
 });
 
 test('the guard rejects when the window is gone and commits the rejection', async () => {
   const device = new FakeDevice(new FakeClock(), { window: { windowExists: false } });
-  const harness = makeHarness({ device, assertionsPass: () => false });
-  const model = new FakeModel([{ kind: 'action', action: tapAction(0.5, 0.5) }]);
-  const result = await run(
-    harness,
-    makeRequest({ budget: { maxSteps: 1, maxDurationMs: 600_000, maxTokens: 100_000 } }),
-    { model },
-  );
+  const model = new FakeModel([
+    { kind: 'action', action: tapAction(0.5, 0.5) },
+    { kind: 'action', action: doneAction() },
+    { kind: 'parse-failed' },
+  ]);
+  const harness = makeHarness({ device, assertionsPass: goalWhen(() => model.calls >= 2) });
+  const result = await run(harness, makeRequest(), { model });
 
   assert.equal(harness.device.clicks.length, 0);
   const rejected = eventsOfType(harness.recorded.events, 'guard.rejected');
+  assert.equal(rejected.length, 1);
   assert.equal(rejected[0]?.check, 'window_state');
   assert.equal(rejected[0]?.code, ERROR.DEVICE_WINDOW_LOST);
   assert.equal(harness.recorded.traceSteps[0]?.status, 'failed');
-  assert.equal(result.terminal, 'BudgetExhausted');
+  assert.equal(result.terminal, 'Done');
 });
 
 /* ----------------------------------------------------------- no progress */
 
 test('exploration forces one strategy change, then fails when still stuck', async () => {
   const harness = makeHarness({ assertionsPass: () => false });
-  const model = new FakeModel(tapScript(20));
-  const result = await run(
-    harness,
-    makeRequest({ budget: { maxSteps: 20, maxDurationMs: 600_000, maxTokens: 100_000 } }),
-    { model, run: { noProgressWindowSteps: 3 } },
-  );
+  const model = new FakeModel([...tapScript(6), { kind: 'parse-failed' }]);
+  const result = await run(harness, makeRequest(), { model, run: { noProgressWindowSteps: 3 } });
 
   const detected = eventsOfType(harness.recorded.events, 'no_progress.detected');
   assert.equal(detected.length, 2, 'one forced strategy change, then the stop');
@@ -613,7 +756,10 @@ test('exploration forces one strategy change, then fails when still stuck', asyn
   assert.equal(model.calls, 6);
   // The correction reaches exactly the decision right after detection.
   assert.match(model.inputs[3]?.lastResult?.correction ?? '', /change strategy/);
-  assert.equal(model.inputs.at(-1)?.lastResult?.correction, undefined);
+  assert.deepEqual(
+    model.inputs.slice(4).map((input) => input.lastResult?.correction),
+    [undefined, undefined],
+  );
 });
 
 test('replay mode never calls the model and follows the recorded actions', async () => {
@@ -690,13 +836,13 @@ test('a probe failure ends the run before run.started', async () => {
 });
 
 test('every emitted transition is one the registered table allows', async () => {
-  const harness = makeHarness({ assertionsPass: () => false });
-  const model = new FakeModel([{ kind: 'action', action: screenshotAction() }]);
-  await run(
-    harness,
-    makeRequest({ budget: { maxSteps: 2, maxDurationMs: 600_000, maxTokens: 100_000 } }),
-    { model },
-  );
+  const model = new FakeModel([
+    { kind: 'action', action: screenshotAction() },
+    { kind: 'action', action: doneAction() },
+    { kind: 'parse-failed' },
+  ]);
+  const harness = makeHarness({ assertionsPass: goalWhen(() => model.calls >= 2) });
+  await run(harness, makeRequest(), { model });
 
   const states = harness.recorded.events.filter((event) => event.type === 'run.state');
   assert.ok(states.length > 0);

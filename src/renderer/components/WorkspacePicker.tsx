@@ -30,7 +30,7 @@ function statusText(props: WorkspacePickerProps): string {
         ? (props.message ?? T.workspace.checkFailed)
         : T.workspace.reasons[props.reason];
     case 'idle':
-      return props.path.trim().length === 0 ? T.workspace.required : T.workspace.notChecked;
+      return props.path.trim().length === 0 ? T.workspace.optional : T.workspace.notChecked;
   }
 }
 

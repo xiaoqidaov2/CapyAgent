@@ -101,7 +101,7 @@ function applyOne(state: RunViewState, seq: number, event: RunEvent): RunViewSta
     counters: { ...state.counters },
   };
 
-  if (event.state !== next.phase) {
+  if (event.type !== 'worker.updated' && event.state !== next.phase) {
     next.phase = event.state;
     next.barIndex = phaseIndexOf(event.state, next.barIndex);
   }
@@ -112,8 +112,6 @@ function applyOne(state: RunViewState, seq: number, event: RunEvent): RunViewSta
       next.workflowRef = event.workflowRef;
       next.workspaceRoot = event.workspace?.root;
       next.startedAt = event.timestamp;
-      next.budgetPolicy = event.budgetPolicy;
-      next.budget = { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null };
       // checkpoint 重建的新分段：记住续接点并收起恢复卡；之后的事件只属于新分段。
       next.resumedFrom = event.resumedFrom;
       next.recovery = undefined;
@@ -122,7 +120,15 @@ function applyOne(state: RunViewState, seq: number, event: RunEvent): RunViewSta
     case 'run.state':
     case 'workspace.ready':
     case 'probe.completed':
+      break;
+
     case 'context.assembled':
+      next.context = {
+        totalTokens: event.totalTokens,
+        contextWindowTokens: event.contextWindowTokens,
+        compressed: event.compressed,
+        degraded: event.degraded,
+      };
       break;
 
     case 'observe.completed':
@@ -144,6 +150,10 @@ function applyOne(state: RunViewState, seq: number, event: RunEvent): RunViewSta
       break;
 
     case 'authorization.required': {
+      const existing = next.authorizationCards[event.authId];
+      // A receipt already settled this card; a late duplicate event must not
+      // reset it to pending. A duplicate without a prompt keeps the original.
+      if (existing !== undefined && existing.status !== 'pending') break;
       if (!next.pendingAuthIds.includes(event.authId)) {
         next.pendingAuthIds = [...next.pendingAuthIds, event.authId];
       }
@@ -156,6 +166,11 @@ function applyOne(state: RunViewState, seq: number, event: RunEvent): RunViewSta
           actionDigest: event.actionDigest,
           sideEffect: event.sideEffect,
           workflowVersion: event.workflowVersion,
+          ...(event.prompt === undefined
+            ? existing?.prompt === undefined
+              ? {}
+              : { prompt: existing.prompt }
+            : { prompt: event.prompt }),
           status: 'pending',
           issuedAt: event.timestamp,
           recordedAt: undefined,
@@ -234,6 +249,13 @@ function applyOne(state: RunViewState, seq: number, event: RunEvent): RunViewSta
         durationMs: event.durationMs,
         tokensUsed: event.tokensUsed,
         costUsed: event.costUsed,
+      };
+      break;
+
+    case 'worker.updated':
+      next.workers = {
+        ...(next.workers ?? {}),
+        [event.worker.agentId]: event.worker,
       };
       break;
 
@@ -342,7 +364,7 @@ export function applyRunEvents(
 
 /**
  * `run:snapshot` 全量重建（TRD §7.8）：以报告与 `recent` 为准，卡片按 `runId` 原位替换。
- * 报告给出终态与待确认副作用，`recent` 负责补齐步骤、预算与授权卡。
+ * 报告给出终态与待确认副作用，`recent` 负责补齐步骤、用量与授权卡。
  */
 export function rebuildRunView(
   state: RunViewState,

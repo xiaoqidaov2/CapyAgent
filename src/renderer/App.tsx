@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import type {
+  ActivitySummary,
   AssetSummary,
   AssetVersionSummary,
   CandidateView,
@@ -14,12 +15,19 @@ import type {
   CapabilitySnapshot,
   GoalAcceptance,
   PublishedRef,
+  PolicyView,
   RecordStatusResponse,
   RecordStopResponse,
   RunSnapshot,
   RunEvidence,
   RuntimeConfigGetResponse,
   RuntimeConfigSaveResponse,
+  ModelChoiceView,
+  ModelDiscoverRequest,
+  ModelDiscoverResponse,
+  ModelSaveRequest,
+  ModelSaveResponse,
+  ModelStageResponse,
   ScheduleSummary,
   LogFileSummary,
   LogReadResponse,
@@ -29,9 +37,12 @@ import type {
   WorkspaceCheckResponse,
   WorkspaceChooseResponse,
 } from '../contracts/ipc.js';
-import type { WindowSummary } from '../contracts/device.js';
-import type { RunMode } from '../contracts/common.js';
-import { Badge, Button, StatusDot } from './components/ui.js';
+import { type RunMode, terminalStateSchema } from '../contracts/common.js';
+import type { MemoryFact } from '../contracts/memory.js';
+import type { EffectDecision, PolicyMode } from '../contracts/effect.js';
+import { V4_ICONS } from './brand-logo.js';
+import { Badge, BrandMark, Button, StatusDot } from './components/ui.js';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './components/ui/dialog.js';
 import { Conversation, roundOfSession, sessionHeading } from './components/Conversation.js';
 import type { GuiActions } from './components/actions.js';
 import {
@@ -47,9 +58,15 @@ import {
   type AssetLoadError,
 } from './components/AssetSheet.js';
 import { Composer } from './components/Composer.js';
+import { DataPage } from './components/DataPage.js';
+import { Dock } from './components/Dock.js';
+import { HomePage, type HomeView } from './components/HomePage.js';
+import { MemorySheet } from './components/MemorySheet.js';
+import { ModelPage } from './components/ModelPage.js';
+import { PlanCard } from './components/PlanCard.js';
 import { LeftRail, type RailEntry } from './components/LeftRail.js';
-import { LogsSheet, type LogsError } from './components/LogsSheet.js';
-import { OnboardingWizard } from './components/OnboardingWizard.js';
+import { LogsSheet, LogsView, type LogsError } from './components/LogsSheet.js';
+import { ProviderSetupDialog } from './components/ProviderSetupDialog.js';
 import { RecordingBar } from './components/RecordingBar.js';
 import { RightRail } from './components/RightRail.js';
 import {
@@ -63,7 +80,7 @@ import { errorText, fill, T } from './i18n/zh-CN.js';
 import { formatClock } from './format.js';
 import { intentForComposerKey } from './state/keyboard.js';
 import { readDeveloperMode, writeDeveloperMode } from './state/developer-mode.js';
-import { loadInitialState, type Snapshots } from './state/initial-load.js';
+import { loadInitialState, loadingResource, loadResource, type Snapshots } from './state/initial-load.js';
 import {
   IDLE_RECORDING,
   recordingAfterAcceptance,
@@ -84,42 +101,43 @@ import {
   type WorkflowVersionsOutcome,
   type WorkflowVersionsResults,
 } from './state/workflow-list.js';
-import {
-  bindTargetFor,
-  type WindowPickerError,
-  windowFilter,
-} from './state/window-picker.js';
+import { windowCapabilities, type WindowPickerError } from './state/window-picker.js';
 import {
   authorizationCardOf,
   dangerStepsOf,
 } from './state/gui-reducer.js';
 import type { AppAction } from './state/app-reducer.js';
+import type { Plan, PlanEvent } from '../contracts/plan.js';
+import type { PluginServerListing, ServerSpecInput } from '../contracts/plugin.js';
 import { revealCard } from './state/card-navigation.js';
 import {
-  readOnboardingComplete,
-  type OnboardingPath,
-  type OnboardingSaveRequest,
-  type OnboardingSaveResult,
+  discoveryErrorLabel,
+  isPendingModelRevision,
+  sameModelScope,
+  savedModelScope,
+  setPendingModelRevision,
+  type ModelCatalog,
+  type ModelProbeCheck,
+  type ModelProviderScope,
+  type ModelReadResult,
+  type SetupResult,
   writeOnboardingComplete,
 } from './state/onboarding.js';
+import { configuredModelFacts } from './state/runtime-config.js';
 import { layoutForWidth, type LayoutBreakpoint } from './state/responsive.js';
+import { readSavedPage, writeSavedPage, type AppPage } from './state/pages.js';
 import { useGuiStore } from './state/gui-store.js';
 import { deriveRunCard, latestRunIdOf, runCardStatus, type RunCardView } from './state/stores.js';
-import {
-  type BudgetView,
-  budgetViewOf,
-  composerBudgetLine,
-} from './state/budget-view.js';
 
 /**
- * 三栏壳（设计规范 §3）：左栏会话与 Workflow、中栏对话流与输入、右栏状态与预算。
+ * 三栏壳（设计规范 §3）：左栏会话与 Workflow、中栏对话流与输入、右栏状态与用量。
  *
- * 所有事实经 preload 的 `window.lingyi` 进来；组件不直接发请求，动作集中在 `actions`。
+ * 所有事实经 preload 的 `window.capyagent` 进来；组件不直接发请求，动作集中在 `actions`。
  * 静态渲染测试只挂初始状态（`App` 的副作用在浏览器里才跑）。
  */
 
 function initialSnapshot(): Snapshots {
-  return { capability: undefined, budget: undefined, schedules: [], activity: undefined };
+  return { capability: undefined, schedules: [], activity: undefined };
 }
 
 /** 探测在后台跑；没有事件时用有界轮询收尾（失败只写 lastError，不发事件）。 */
@@ -128,24 +146,15 @@ const PROBE_POLL_LIMIT_MS = 90_000;
 /** 快照里已经有错误且没有别的变化：超过这个时间就停止「探测中」，避免无限转圈。 */
 const PROBE_ERROR_GRACE_MS = 5000;
 
-type WindowPickerState = {
+type TargetDialogState = {
   open: boolean;
-  status: 'idle' | 'loading' | 'ready' | 'error';
-  windows: readonly WindowSummary[];
   error: WindowPickerError | undefined;
-  busyHwnd: string | undefined;
-  /** 本地选中的窗口事实：快照里的 binding 不带 PID 与句柄。 */
-  bound: { readonly pid: number; readonly hwndHex: string } | undefined;
   probing: boolean;
 };
 
-const INITIAL_WINDOW_PICKER: WindowPickerState = {
+const INITIAL_TARGET_DIALOG: TargetDialogState = {
   open: false,
-  status: 'idle',
-  windows: [],
   error: undefined,
-  busyHwnd: undefined,
-  bound: undefined,
   probing: false,
 };
 
@@ -214,9 +223,32 @@ const INITIAL_LOGS_SHEET: LogsSheetState = {
   readError: undefined,
 };
 
-type SheetKind = 'assets' | 'versions' | 'logs';
+type SheetKind = 'assets' | 'versions' | 'logs' | 'memory';
 
-const WORKSPACE_KEY = 'lingyi.workspace';
+function MemoryDirectory({ onClose }: { onClose: () => void }): ReactNode {
+  const [resource, setResource] = useState(loadingResource<MemoryFact[]>);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let closed = false;
+    void loadResource<MemoryFact[]>(window.capyagent, 'capyagent:memory:list', {}).then((next) => {
+      if (!closed) setResource(next);
+    });
+    return () => { closed = true; };
+  }, [attempt]);
+  const error = resource.error;
+  return (
+    <MemorySheet
+      readOnly
+      facts={resource.data ?? []}
+      status={resource.status}
+      {...(error ? { error: { code: error.code, message: errorText(error.code) ?? error.code } } : {})}
+      onReload={() => { setResource(loadingResource()); setAttempt((current) => current + 1); }}
+      onClose={onClose}
+    />
+  );
+}
+
+const WORKSPACE_KEY = 'capyagent.workspace';
 
 type WorkspaceState = {
   path: string;
@@ -240,22 +272,43 @@ export function App(): ReactNode {
   const [layout, setLayout] = useState<LayoutBreakpoint>(() =>
     typeof window === 'undefined' ? 'wide' : layoutForWidth(window.innerWidth),
   );
-  const [leftOpen, setLeftOpen] = useState(false);
-  const [onboardingOpen, setOnboardingOpen] = useState(
-    () => typeof window !== 'undefined' && !readOnboardingComplete(),
+  const [leftOpen, setLeftOpen] = useState(
+    () =>
+      typeof window === 'undefined' || layoutForWidth(window.innerWidth) !== 'narrow',
   );
+  const [page, setPage] = useState<AppPage>(() => readSavedPage());
+  const [homeView, setHomeView] = useState<HomeView>('status');
+  const [setup, setSetup] = useState<{ address: string | undefined }>();
+  const [switchRequest, setSwitchRequest] = useState<ModelProbeCheck>();
+  const [modelSwitching, setModelSwitching] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [workWindow, setWorkWindow] = useState<{ sessionId: string; capability: CapabilitySnapshot }>();
+  const [modelSwitchError, setModelSwitchError] = useState<string | undefined>(undefined);
   const flowRef = useRef<HTMLDivElement | null>(null);
   const previousLayout = useRef<LayoutBreakpoint | undefined>(undefined);
   const [snapshot, setSnapshot] = useState<Snapshots>(initialSnapshot);
+  const [activityError, setActivityError] = useState<string>();
+  const [refreshingData, setRefreshingData] = useState(false);
+  const activityRead = useRef(0);
+  const scheduleRead = useRef(0);
   /** 已在途的 checkpoint 重建；按钮禁用之外再加一道去重，绝不重复发 resume。 */
   const rebuilds = useRef<Set<string>>(new Set());
-  const [mode, setMode] = useState<RunMode>('explore');
+  const [selectedMode, setMode] = useState<RunMode | undefined>(undefined);
+  const [planMode, setPlanMode] = useState(false);
+  const [activePlan, setActivePlan] = useState<Plan | undefined>(undefined);
+  const [planEvents, setPlanEvents] = useState<readonly PlanEvent[]>([]);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [plugins, setPlugins] = useState<readonly PluginServerListing[] | undefined>(undefined);
+  const [pluginsError, setPluginsError] = useState<string | undefined>(undefined);
+  const [pluginsBusy, setPluginsBusy] = useState(false);
+  const workspaceRevision = useRef(0);
   const [workspace, setWorkspace] = useState<WorkspaceState>(() => ({
     path: savedWorkspacePath(),
     status: 'idle',
     reason: undefined,
     message: undefined,
   }));
+  const workReady = workspace.path.trim() === '' || workspace.status === 'ready';
   const [recording, setRecording] = useState<RecordingState>(IDLE_RECORDING);
   const [workflows, setWorkflows] = useState<WorkflowListState>(INITIAL_WORKFLOWS);
   /** 正在重试版本状态的条目；同一时间只保留一次在途请求。 */
@@ -273,6 +326,8 @@ export function App(): ReactNode {
   const [scheduleError, setScheduleError] = useState<string | undefined>(undefined);
   const [settingsPane, setSettingsPane] = useState<SettingsPane | undefined>(undefined);
   const [developerMode, setDeveloperMode] = useState(() => readDeveloperMode());
+  const [policy, setPolicy] = useState<PolicyView | undefined>(undefined);
+  const [policyError, setPolicyError] = useState<string | undefined>(undefined);
   const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfigGetResponse | undefined>(undefined);
   const [runtimeConfigLoadError, setRuntimeConfigLoadError] = useState<string | undefined>(undefined);
   const [runtimeConfigBusy, setRuntimeConfigBusy] = useState(false);
@@ -284,8 +339,39 @@ export function App(): ReactNode {
   const [publishingId, setPublishingId] = useState<string | undefined>(undefined);
   const [openConfigError, setOpenConfigError] = useState<string | undefined>(undefined);
 
-  const bridge = typeof window === 'undefined' ? undefined : window.lingyi;
-  const [picker, setPicker] = useState<WindowPickerState>(INITIAL_WINDOW_PICKER);
+  const changePage = useCallback((next: AppPage): void => {
+    setPage(next);
+    writeSavedPage(next);
+    if (next !== 'chat') setLeftOpen(false);
+  }, []);
+
+  const bridge = typeof window === 'undefined' ? undefined : window.capyagent;
+  const [targetDialog, setTargetDialog] = useState<TargetDialogState>(INITIAL_TARGET_DIALOG);
+  const [stagedModelScope, setStagedModelScope] = useState<ModelProviderScope | undefined>(undefined);
+  const [modelCatalog, setModelCatalog] = useState<ModelCatalog | undefined>(undefined);
+  const [modelProbe, setModelProbe] = useState<ModelProbeCheck | undefined>(undefined);
+  const modelRevision = useRef(0);
+  const runtimeRead = useRef(0);
+  const catalogRequest = useRef<ModelCatalog | undefined>(undefined);
+  const verificationRequest = useRef<ModelProbeCheck | undefined>(undefined);
+  const savedProviderScope = useMemo(
+    () => stagedModelScope === undefined ? savedModelScope(runtimeConfig) : undefined,
+    [runtimeConfig, stagedModelScope],
+  );
+  const providerScope = stagedModelScope ?? savedProviderScope;
+  const demoRuntimeConfig = runtimeConfig?.path === 'demo/gui-runtime.json';
+  const session = state.gui.session.sessions.find(
+    (entry) => entry.sessionId === state.gui.session.currentSessionId,
+  );
+  const mode = selectedMode ?? (session?.mode === 'work' || snapshot.capability?.binding === undefined ? 'work' : 'explore');
+  const windowError: WindowPickerError | undefined = mode === 'work' ? undefined : targetDialog.error ??
+    (snapshot.capability?.lastError?.code === 'DEVICE_WINDOW_LOST'
+      ? { kind: 'lost', code: snapshot.capability.lastError.code }
+      : undefined);
+  const currentCapability = mode === 'work'
+    ? workWindow && workWindow.sessionId === session?.sessionId ? workWindow.capability : undefined
+    : windowError?.kind === 'lost' ? undefined : snapshot.capability;
+  const windowBinding = currentCapability?.binding;
   const probeBaseline = useRef<string | undefined>(undefined);
   const probeErrorBaseline = useRef<string | undefined>(undefined);
 
@@ -306,38 +392,94 @@ export function App(): ReactNode {
     }
     if (layout === previous) return;
     dispatch({ kind: 'rightRailCollapsed', collapsed: layout !== 'wide' });
-    if (layout !== 'narrow') setLeftOpen(false);
+    if (layout === 'narrow') setLeftOpen(false);
+    else if (previous === 'narrow') setLeftOpen(true);
   }, [layout, dispatch]);
 
   const refreshCapability = useCallback(async (): Promise<CapabilitySnapshot | undefined> => {
     if (bridge === undefined) return undefined;
-    const got = await bridge.invoke('lingyi:capability:get', {});
+    const got = await bridge.invoke('capyagent:capability:get', {});
     if (!got.ok) return undefined;
     const next = got.data as CapabilitySnapshot;
     setSnapshot((previous) => ({ ...previous, capability: next }));
     return next;
   }, [bridge]);
 
-  const refreshRuntimeConfig = useCallback(async (): Promise<void> => {
-    if (bridge === undefined) return;
-    const got = await bridge.invoke('lingyi:runtime-config:get', {});
-    if (!got.ok) {
-      setRuntimeConfig(undefined);
-      setRuntimeConfigLoadError(fill(T.runtimeConfig.loadFailed, { message: got.message }));
-      return;
+  const readModels = useCallback(async (request: ModelDiscoverRequest): Promise<ModelReadResult> => {
+    if (bridge === undefined) return { ok: false, message: T.runtimeConfig.model.discoverUnavailable };
+    try {
+      const response = await bridge.invoke('capyagent:model:discover', request);
+      if (!response.ok) {
+        if (response.code === 'STORE_VERSION_NOT_FOUND') {
+          return { ok: false, message: T.runtimeConfig.staleRevision, stale: true };
+        }
+        return { ok: false, message: fill(T.onboarding.discover.retryFailed, { code: response.code }) };
+      }
+      const data = response.data as ModelDiscoverResponse;
+      if (data.revision !== request.revision || data.errorCode === 'credential_stale') {
+        return { ok: false, message: T.runtimeConfig.staleRevision, stale: true };
+      }
+      return { ok: true, data };
+    } catch {
+      return { ok: false, message: T.runtimeConfig.model.discoverUnavailable };
     }
-    setRuntimeConfig(got.data as RuntimeConfigGetResponse);
-    setRuntimeConfigLoadError(undefined);
   }, [bridge]);
 
-  useEffect(() => {
-    void refreshRuntimeConfig();
-  }, [refreshRuntimeConfig]);
+  const discoverCatalog = useCallback(async (
+    scope: ModelProviderScope,
+    options?: { readonly credentialId?: string },
+  ): Promise<void> => {
+    const cached = catalogRequest.current;
+    if (cached && sameModelScope(cached.scope, scope) &&
+        (!cached.result || (cached.result.ok && cached.result.data.status === 'ok'))) return;
+    const pending: ModelCatalog = { scope };
+    catalogRequest.current = pending;
+    setModelCatalog(pending);
+    const result = await readModels({
+      ...scope,
+      ...(options?.credentialId === undefined ? {} : { credentialId: options.credentialId }),
+    });
+    if (catalogRequest.current === pending && modelRevision.current === scope.revision) {
+      catalogRequest.current = { scope, result };
+      setModelCatalog(catalogRequest.current);
+    }
+  }, [readModels]);
+
+  const applyRuntimeConfig = useCallback((next: RuntimeConfigGetResponse): void => {
+    const revision = next.modelRevision ?? 0;
+    if (revision < modelRevision.current) return;
+    modelRevision.current = revision;
+    setRuntimeConfig(next);
+    setRuntimeConfigLoadError(undefined);
+    const scope = savedModelScope(next);
+    const pending = isPendingModelRevision(revision);
+    setStagedModelScope((staged) => staged?.revision === revision ? staged : pending ? scope : undefined);
+    if (scope !== undefined) void discoverCatalog(scope);
+  }, [discoverCatalog]);
+
+  const refreshRuntimeConfig = useCallback(async (): Promise<void> => {
+    if (bridge === undefined) return;
+    const request = ++runtimeRead.current;
+    try {
+      const got = await bridge.invoke('capyagent:runtime-config:get', {});
+      if (runtimeRead.current !== request) return;
+      if (!got.ok) {
+        setRuntimeConfigLoadError(fill(T.runtimeConfig.loadFailed, { message: errorText(got.code) ?? got.code }));
+        return;
+      }
+      applyRuntimeConfig(got.data as RuntimeConfigGetResponse);
+    } catch {
+      if (runtimeRead.current === request) {
+        setRuntimeConfigLoadError(T.runtimeConfig.model.discoverUnavailable);
+      }
+    }
+  }, [applyRuntimeConfig, bridge]);
 
   /** 工作区校验：主进程按运行期同一套围栏回答；失败是数据，不是异常。 */
   const checkWorkspace = useCallback(
     async (raw: string): Promise<void> => {
       if (bridge === undefined) return;
+      const revision = ++workspaceRevision.current;
       const value = raw.trim();
       if (value.length === 0) {
         setWorkspace({
@@ -349,7 +491,8 @@ export function App(): ReactNode {
         return;
       }
       setWorkspace({ path: raw, status: 'checking', reason: undefined, message: undefined });
-      const result = await bridge.invoke('lingyi:workspace:check', { path: value });
+      const result = await bridge.invoke('capyagent:workspace:check', { path: value });
+      if (revision !== workspaceRevision.current) return;
       if (!result.ok) {
         setWorkspace({
           path: raw,
@@ -382,7 +525,7 @@ export function App(): ReactNode {
   const chooseWorkspace = useCallback((): void => {
     if (bridge === undefined) return;
     void (async () => {
-      const chosen = await bridge.invoke('lingyi:workspace:choose', {});
+      const chosen = await bridge.invoke('capyagent:workspace:choose', {});
       if (!chosen.ok) {
         dispatch({
           kind: 'notice',
@@ -414,7 +557,7 @@ export function App(): ReactNode {
           error: { code: 'BRIDGE_UNAVAILABLE', message: T.rail.workflowBridgeUnavailable },
         };
       }
-      const rows = await bridge.invoke('lingyi:asset:versions', { assetId });
+      const rows = await bridge.invoke('capyagent:asset:versions', { assetId });
       if (!rows.ok) {
         return { ok: false, error: { code: rows.code, message: rows.message } };
       }
@@ -428,7 +571,7 @@ export function App(): ReactNode {
     if (bridge === undefined) return;
     setWorkflows({ status: 'loading', choices: [], unknown: [], error: undefined });
     void (async () => {
-      const listed = await bridge.invoke('lingyi:asset:list', { kind: 'workflow' });
+      const listed = await bridge.invoke('capyagent:asset:list', { kind: 'workflow' });
       if (!listed.ok) {
         workflowLoad.current = undefined;
         setWorkflows({
@@ -527,44 +670,188 @@ export function App(): ReactNode {
     if (bridge === undefined) return;
     let cancelled = false;
     void (async () => {
-      const status = await bridge.invoke('lingyi:record:status', {});
+      const status = await bridge.invoke('capyagent:record:status', {});
       if (cancelled || !status.ok) return;
       const next = recordingFromStatus(status.data as RecordStatusResponse);
       if (next.status !== 'active') return;
       setRecording(next);
-      setMode('record');
+      setMode((previous) => previous ?? 'record');
     })();
     return () => {
       cancelled = true;
     };
   }, [bridge]);
 
+  const refreshPolicy = useCallback(async (): Promise<void> => {
+    if (bridge === undefined) return;
+    const result = await bridge.invoke('capyagent:policy:get', {});
+    if (!result.ok) {
+      setPolicyError(errorText(result.code) ?? result.message);
+      return;
+    }
+    setPolicy(result.data as PolicyView);
+    setPolicyError(undefined);
+  }, [bridge]);
+
+  const refreshPlugins = useCallback(async (): Promise<void> => {
+    if (bridge === undefined) return;
+    setPluginsBusy(true);
+    try {
+      const result = await bridge.invoke('capyagent:plugin:list', {});
+      if (!result.ok) {
+        setPluginsError(result.message);
+        return;
+      }
+      setPlugins(result.data as readonly PluginServerListing[]);
+      setPluginsError(undefined);
+    } finally {
+      setPluginsBusy(false);
+    }
+  }, [bridge]);
+
+  const setPluginEnabled = useCallback(
+    async (serverId: string, enabled: boolean): Promise<void> => {
+      if (bridge === undefined) return;
+      setPluginsBusy(true);
+      try {
+        const result = await bridge.invoke(
+          enabled ? 'capyagent:plugin:enable' : 'capyagent:plugin:disable',
+          { serverId },
+        );
+        if (!result.ok) {
+          setPluginsError(result.message);
+          return;
+        }
+        setPluginsError(undefined);
+      } finally {
+        setPluginsBusy(false);
+      }
+      await refreshPlugins();
+    },
+    [bridge, refreshPlugins],
+  );
+
+  const removePlugin = useCallback(
+    async (serverId: string): Promise<void> => {
+      if (bridge === undefined) return;
+      setPluginsBusy(true);
+      try {
+        const result = await bridge.invoke('capyagent:plugin:remove', { serverId });
+        if (!result.ok) {
+          setPluginsError(result.message);
+          return;
+        }
+        setPluginsError(undefined);
+      } finally {
+        setPluginsBusy(false);
+      }
+      await refreshPlugins();
+    },
+    [bridge, refreshPlugins],
+  );
+
   const openSettings = useCallback(
     (pane: SettingsPane): void => {
       setSettingsPane(pane);
-      setRuntimeConfig(undefined);
-      setRuntimeConfigLoadError(undefined);
+      setPolicy(undefined);
+      setPolicyError(undefined);
       setRuntimeConfigSaveError(undefined);
       setRuntimeConfigSaved(undefined);
       setOpenConfigError(undefined);
       void refreshRuntimeConfig();
+      void refreshPolicy();
+      void refreshPlugins();
     },
-    [refreshRuntimeConfig],
+    [refreshPolicy, refreshPlugins, refreshRuntimeConfig],
   );
 
   const closeSettings = useCallback((): void => {
     setSettingsPane(undefined);
   }, []);
+  const registerPlugin = useCallback(
+    (spec: ServerSpecInput) => {
+      if (bridge === undefined) return;
+      setPluginsBusy(true);
+      setPluginsError(undefined);
+      void (async () => {
+        const result = await bridge.invoke('capyagent:plugin:register', spec);
+        if (!result.ok) {
+          setPluginsError(result.message);
+          setPluginsBusy(false);
+          return;
+        }
+        await refreshPlugins();
+      })();
+    },
+    [bridge, refreshPlugins],
+  );
 
   const changeDeveloperMode = useCallback((enabled: boolean): void => {
     writeDeveloperMode(enabled);
     setDeveloperMode(enabled);
   }, []);
 
+  const changePolicyMode = useCallback(
+    (mode: PolicyMode): void => {
+      if (bridge === undefined) return;
+      void bridge.invoke('capyagent:policy:setMode', { mode }).then((result) => {
+        if (!result.ok) {
+          setPolicyError(errorText(result.code) ?? result.message);
+          return;
+        }
+        setPolicy(result.data as PolicyView);
+        setPolicyError(undefined);
+      });
+    },
+    [bridge],
+  );
+
+  const togglePolicyRule = useCallback(
+    (ruleId: string, disabled: boolean): void => {
+      if (bridge === undefined) return;
+      void bridge.invoke('capyagent:policy:toggleRule', { ruleId, disabled }).then((result) => {
+        if (!result.ok) {
+          setPolicyError(errorText(result.code) ?? result.message);
+          return;
+        }
+        setPolicy(result.data as PolicyView);
+        setPolicyError(undefined);
+      });
+    },
+    [bridge],
+  );
+
+  const deletePolicyRule = useCallback(
+    (ruleId: string): void => {
+      if (bridge === undefined) return;
+      void bridge.invoke('capyagent:policy:deleteRule', { ruleId }).then((result) => {
+        if (!result.ok) {
+          setPolicyError(errorText(result.code) ?? result.message);
+          return;
+        }
+        setPolicy(result.data as PolicyView);
+        setPolicyError(undefined);
+      });
+    },
+    [bridge],
+  );
+
+  const revokeAllPolicyRules = useCallback((): void => {
+    if (bridge === undefined) return;
+    void bridge.invoke('capyagent:policy:revokeAll', {}).then((result) => {
+      if (!result.ok) {
+        setPolicyError(errorText(result.code) ?? result.message);
+        return;
+      }
+      setPolicy(result.data as PolicyView);
+      setPolicyError(undefined);
+    });
+  }, [bridge]);
+
   const choosePath = useCallback(
     async (kind: 'file' | 'directory', title: string): Promise<string | undefined> => {
       if (bridge === undefined) return undefined;
-      const chosen = await bridge.invoke('lingyi:path:choose', { kind, title });
+      const chosen = await bridge.invoke('capyagent:path:choose', { kind, title });
       if (!chosen.ok) {
         dispatch({
           kind: 'notice',
@@ -585,7 +872,7 @@ export function App(): ReactNode {
     if (bridge === undefined) return;
     setOpenConfigError(undefined);
     void (async () => {
-      const opened = await bridge.invoke('lingyi:runtime-config:open', {});
+      const opened = await bridge.invoke('capyagent:runtime-config:open', {});
       if (opened.ok) return;
       setOpenConfigError(
         fill(T.settingsSheet.general.openConfigFailed, {
@@ -596,19 +883,13 @@ export function App(): ReactNode {
   }, [bridge]);
 
   const persistRuntimeConfig = useCallback(
-    async (
-      config: Record<string, unknown>,
-      apiKey?: string,
-    ): Promise<
+    async (config: Record<string, unknown>): Promise<
       { ok: true; data: RuntimeConfigSaveResponse } | { ok: false; message: string }
     > => {
       if (bridge === undefined) {
         return { ok: false, message: T.rail.workflowBridgeUnavailable };
       }
-      const saved = await bridge.invoke('lingyi:runtime-config:save', {
-        config,
-        ...(apiKey === undefined ? {} : { apiKey }),
-      });
+      const saved = await bridge.invoke('capyagent:runtime-config:save', { config });
       if (!saved.ok) {
         if (saved.detail !== undefined) {
           return {
@@ -634,11 +915,11 @@ export function App(): ReactNode {
   );
 
   const submitRuntimeConfig = useCallback(
-    (config: Record<string, unknown>, apiKey?: string): void => {
+    (config: Record<string, unknown>): void => {
       setRuntimeConfigBusy(true);
       setRuntimeConfigSaveError(undefined);
       setRuntimeConfigSaved(undefined);
-      void persistRuntimeConfig(config, apiKey)
+      void persistRuntimeConfig(config)
         .then((result) => {
           if (result.ok) setRuntimeConfigSaved(result.data);
           else setRuntimeConfigSaveError(result.message);
@@ -648,49 +929,122 @@ export function App(): ReactNode {
     [persistRuntimeConfig],
   );
 
-  const openOnboarding = useCallback((): void => {
+  const openOnboarding = useCallback((address?: string): void => {
     setSettingsPane(undefined);
-    setRuntimeConfigSaveError(undefined);
-    setRuntimeConfigSaved(undefined);
-    setOnboardingOpen(true);
+    setSetup({ address });
   }, []);
 
-  const completeOnboarding = useCallback(
-    (path: OnboardingPath): void => {
-      writeOnboardingComplete(true);
-      setOnboardingOpen(false);
-      setMode(path === 'work' ? 'work' : 'explore');
-      if (path === 'work' && workspace.path.trim().length > 0) {
-        void checkWorkspace(workspace.path);
-      }
-    },
-    [checkWorkspace, workspace.path],
-  );
+  const completeOnboarding = (): void => {
+    writeOnboardingComplete(true);
+    setSetup(undefined);
+    changePage('chat');
+  };
 
-  const demoRuntimeConfig = runtimeConfig?.path === 'demo/gui-runtime.json';
+  const connectModelProvider = async (baseUrl: string, apiKey: string): Promise<SetupResult> => {
+    if (bridge === undefined) return { ok: false, message: T.runtimeConfig.model.discoverUnavailable };
+    if (apiKey.length === 0) {
+      if (providerScope?.baseUrl !== baseUrl) return { ok: false, message: T.onboarding.key.keyError };
+      await discoverCatalog(providerScope);
+      return { ok: true };
+    }
+    try {
+      const stage = await bridge.invoke('capyagent:model:stage', {
+        apiKey,
+        baseUrl,
+        revision: modelRevision.current,
+      });
+      if (!stage.ok) {
+        if (stage.code === 'STORE_VERSION_NOT_FOUND') {
+          return { ok: false, message: T.runtimeConfig.staleRevision, stale: true };
+        }
+        return { ok: false, message: fill(T.onboarding.key.connectFailed, { code: stage.code }) };
+      }
+      const staged = stage.data as ModelStageResponse;
+      const scope = { baseUrl, revision: staged.revision };
+      modelRevision.current = scope.revision;
+      setPendingModelRevision(scope.revision);
+      setStagedModelScope(scope);
+      verificationRequest.current = undefined;
+      setModelProbe(undefined);
+      void discoverCatalog(scope, { credentialId: staged.credentialId });
+      return { ok: true };
+    } catch {
+      return { ok: false, message: T.runtimeConfig.model.discoverUnavailable };
+    }
+  };
 
-  const saveOnboarding = useCallback(
-    async (request: OnboardingSaveRequest): Promise<OnboardingSaveResult> => {
-      if (demoRuntimeConfig) {
-        // 演示服务明确不写 gui-runtime.json；向导只完成本地首次使用状态。
-        return { ok: true };
-      }
-      if (request.config === null) {
-        if (request.path === 'work' && request.apiKey === undefined) {
-          // 本地任务不要求窗口配置；已有环境凭据时可以不写入窗口配置直接进入主界面。
-          return { ok: true };
+  const probeModel = async (scope: ModelProviderScope, modelId: string): Promise<NonNullable<ModelProbeCheck['result']>> => {
+    const response = await readModels({ ...scope, probe: true, probeModelId: modelId });
+    if (!response.ok) return response;
+    if (modelRevision.current !== scope.revision) return { ok: false, message: T.runtimeConfig.staleRevision, stale: true };
+    const { probe, errorCode, models } = response.data;
+    if (!probe?.ok || probe.modelId !== modelId) {
+      return { ok: false, message: discoveryErrorLabel(probe?.errorCode ?? errorCode, T.discovery.errors.model_not_usable) };
+    }
+    const previous = sameModelScope(modelCatalog?.scope, scope) && modelCatalog?.result?.ok
+      ? modelCatalog.result.data.models.find((choice) => choice.id === modelId) : undefined;
+    const choice = models.find((entry) => entry.id === modelId) ?? previous ?? configuredModelFacts({ id: modelId });
+    const { requestId, at, imageInput, tools, reasoning, costEstimate } = probe;
+    const model: ModelChoiceView = {
+      ...choice,
+      status: 'verified',
+      verification: { ok: true, requestId, requestedModelId: modelId, at, imageInput, tools, reasoning, costEstimate },
+      imageInput: imageInput.value === null ? choice.imageInput : imageInput,
+      tools: tools.value === null ? choice.tools : tools,
+    };
+    setModelCatalog((catalog) => {
+      if (!catalog || !sameModelScope(catalog.scope, scope)) return catalog;
+      const data = catalog.result?.ok ? catalog.result.data : response.data;
+      const choices = data.models.some((entry) => entry.id === modelId)
+        ? data.models.map((entry) => entry.id === modelId ? model : entry)
+        : [...data.models, model];
+      return { scope, result: { ok: true, data: { ...data, models: choices } } };
+    });
+    return { ok: true, costUsd: costEstimate.costUsd, model };
+  };
+
+  const verifyModel = (scope: ModelProviderScope, modelId: string): void => {
+    const pending: ModelProbeCheck = { scope, modelId };
+    verificationRequest.current = pending;
+    setModelProbe(pending);
+    void probeModel(scope, modelId).then((result) => {
+      if (verificationRequest.current === pending) setModelProbe({ ...pending, result });
+    });
+  };
+
+  const saveModelSelection = async (request: ModelSaveRequest & ModelProviderScope): Promise<SetupResult> => {
+    if (bridge === undefined) return { ok: false, message: T.runtimeConfig.model.discoverUnavailable };
+    try {
+      const saved = await bridge.invoke('capyagent:model:save', request);
+      if (!saved.ok) {
+        if (saved.code === 'STORE_VERSION_NOT_FOUND') {
+          return { ok: false, message: T.runtimeConfig.staleRevision, stale: true };
         }
-        if (request.path === 'work') {
-          return { ok: false, message: T.onboarding.workConfigAdvancedRequired };
-        }
-        const firstError = Object.values(request.errors)[0];
-        return { ok: false, message: firstError ?? T.runtimeConfig.saveRejected };
+        return { ok: false, message: fill(T.onboarding.saveFailed, { code: saved.code }) };
       }
-      const saved = await persistRuntimeConfig(request.config, request.apiKey);
-      return saved.ok ? { ok: true } : { ok: false, message: saved.message };
-    },
-    [demoRuntimeConfig, persistRuntimeConfig],
-  );
+      const receipt = saved.data as ModelSaveResponse;
+      modelRevision.current = receipt.revision;
+      setRuntimeConfig((previous) => previous === undefined ? previous : {
+        ...previous,
+        credential: receipt.credential,
+        modelSettings: receipt.settings,
+        modelRevision: receipt.revision,
+      });
+      // Saving the selection advances the revision, but does not change the catalog's credential or address.
+      if (catalogRequest.current && sameModelScope(catalogRequest.current.scope, request)) {
+        const savedScope = { baseUrl: request.baseUrl, revision: receipt.revision };
+        catalogRequest.current = { ...catalogRequest.current, scope: savedScope };
+        setModelCatalog((previous) => previous === undefined ? previous : { ...previous, scope: savedScope });
+      }
+      setPendingModelRevision(undefined);
+      setStagedModelScope(undefined);
+      verificationRequest.current = undefined;
+      setModelProbe(undefined);
+      return { ok: true };
+    } catch {
+      return { ok: false, message: T.runtimeConfig.model.discoverUnavailable };
+    }
+  };
 
   const closeSheet = useCallback((): void => setSheet(undefined), []);
 
@@ -698,7 +1052,7 @@ export function App(): ReactNode {
     (sessionId: string): void => {
       if (bridge === undefined) return;
       void (async () => {
-        const opened = await bridge.invoke('lingyi:session:open', { sessionId });
+        const opened = await bridge.invoke('capyagent:session:open', { sessionId });
         if (!opened.ok) {
           dispatch({
             kind: 'notice',
@@ -728,7 +1082,7 @@ export function App(): ReactNode {
         versionsError: undefined,
       }));
       void (async () => {
-        const rows = await bridge.invoke('lingyi:asset:versions', { assetId });
+        const rows = await bridge.invoke('capyagent:asset:versions', { assetId });
         setAssetSheet((previous) => {
           if (previous.versionsAssetId !== assetId) return previous;
           if (!rows.ok) {
@@ -774,7 +1128,7 @@ export function App(): ReactNode {
         versionsError: undefined,
       }));
       void (async () => {
-        const listed = await bridge.invoke('lingyi:asset:list', { kind });
+        const listed = await bridge.invoke('capyagent:asset:list', { kind });
         if (!listed.ok) {
           setAssetSheet((previous) =>
             previous.kind !== kind
@@ -855,7 +1209,7 @@ export function App(): ReactNode {
         readError: undefined,
       }));
       void (async () => {
-        const got = await bridge.invoke('lingyi:logs:read', { fileId, maxLines: 200 });
+        const got = await bridge.invoke('capyagent:logs:read', { fileId, maxLines: 200 });
         setLogsSheet((previous) => {
           if (previous.selectedId !== fileId) return previous;
           if (!got.ok) {
@@ -889,7 +1243,7 @@ export function App(): ReactNode {
       readError: undefined,
     }));
     void (async () => {
-      const got = await bridge.invoke('lingyi:logs:list', {});
+      const got = await bridge.invoke('capyagent:logs:list', {});
       if (!got.ok) {
         setLogsSheet((previous) => ({
           ...previous,
@@ -924,8 +1278,17 @@ export function App(): ReactNode {
     })();
   }, [bridge, readLogFile]);
 
+  useEffect(() => {
+    if (page === 'home' && logsSheet.status === 'idle') refreshLogs();
+  }, [page, logsSheet.status, refreshLogs]);
+
   const openRailEntry = useCallback(
-    (entry: RailEntry): void => {
+    (entry: RailEntry | 'memory'): void => {
+      if (layout === 'narrow') setLeftOpen(false);
+      if (entry === 'memory') {
+        setSheet(entry);
+        return;
+      }
       if (entry === 'assets' || entry === 'versions') {
         setSheet(entry);
         refreshAssets();
@@ -938,7 +1301,7 @@ export function App(): ReactNode {
       setSheet('logs');
       refreshLogs();
     },
-    [openSettings, refreshAssets, refreshLogs],
+    [layout, openSettings, refreshAssets, refreshLogs],
   );
 
   const markProbeBaseline = useCallback((): void => {
@@ -956,7 +1319,7 @@ export function App(): ReactNode {
       if (bridge === undefined) return;
       dispatch({ kind: 'evidenceStart', runId });
       void (async () => {
-        const result = await bridge.invoke('lingyi:run:evidence', { runId });
+        const result = await bridge.invoke('capyagent:run:evidence', { runId });
         if (!result.ok) {
           dispatch({ kind: 'evidenceFailed', runId, message: result.message });
           return;
@@ -975,7 +1338,7 @@ export function App(): ReactNode {
   const refreshSessionList = useCallback((): void => {
     if (bridge === undefined) return;
     void (async () => {
-      const listed = await bridge.invoke('lingyi:session:list', {});
+      const listed = await bridge.invoke('capyagent:session:list', {});
       if (listed.ok) {
         dispatch({ kind: 'sessions', sessions: listed.data as SessionSummary[] });
       }
@@ -986,44 +1349,73 @@ export function App(): ReactNode {
     if (bridge === undefined) return;
     let cancelled = false;
     void (async () => {
-      const loaded = await loadInitialState(bridge);
+      const runtimeReadAtMount = runtimeRead.current;
+      const activityAtMount = activityRead.current;
+      const schedulesAtMount = scheduleRead.current;
+      const loaded = await loadInitialState(bridge, {
+        onResource: (key, resource) => {
+          if (cancelled || key !== 'model' || runtimeRead.current !== runtimeReadAtMount) return;
+          if (resource.data !== undefined) {
+            applyRuntimeConfig(resource.data as RuntimeConfigGetResponse);
+          } else if (resource.error !== undefined) {
+            const { code } = resource.error;
+            setRuntimeConfigLoadError(fill(T.runtimeConfig.loadFailed, { message: errorText(code) ?? code }));
+          }
+        },
+      });
       if (loaded === undefined || cancelled) return;
       dispatch({ kind: 'sessions', sessions: [...loaded.sessions] });
       if (loaded.sessionView !== undefined) {
         dispatch({ kind: 'session', view: loaded.sessionView });
       }
-      setSnapshot(loaded.snapshot);
-      if (loaded.scheduleError !== undefined) {
+      const initialActivity = activityRead.current === activityAtMount;
+      const initialSchedules = scheduleRead.current === schedulesAtMount;
+      setSnapshot((previous) => ({
+        capability: loaded.snapshot.capability,
+        activity: initialActivity ? loaded.snapshot.activity : previous.activity,
+        schedules: initialSchedules ? loaded.snapshot.schedules : previous.schedules,
+      }));
+      if (initialActivity && loaded.resources?.activity.error) setActivityError(T.dataPage.activityFailed);
+      if (initialSchedules && loaded.scheduleError !== undefined) {
         setScheduleError(
           fill(T.scheduleDialog.loadFailed, { message: loaded.scheduleError }),
         );
       }
       if (loaded.lastRunId !== undefined) {
-        await bridge.invoke('lingyi:run:subscribe', {
+        // 重连时从已应用的最后 seq 继续；没有快照起点才从 0 开始。渲染层仍按
+        // seq 去重（applyRunEvent），重复批次不会二次推进状态。
+        const active = loaded.sessionView?.activeRun;
+        const knownLastSeq =
+          active !== undefined && active.report.runId === loaded.lastRunId
+            ? (active.recent.at(-1)?.seq ?? 0)
+            : 0;
+        await bridge.invoke('capyagent:run:subscribe', {
           runId: loaded.lastRunId,
-          fromSeq: 0,
+          fromSeq: knownLastSeq,
         });
       }
     })();
 
-    const offRun = bridge.on('lingyi:run:event', (payload) => {
+    const offRun = bridge.on('capyagent:run:event', (payload) => {
       const batch = payload as Extract<AppAction, { kind: 'runBatch' }>['batch'];
       dispatch({ kind: 'runBatch', batch });
       if (batch.events.some((entry) => entry.event.type === 'run.ended')) {
-        // run.ended 先于 finishRun 的会话落盘到达；立即刷一次，再补一次拿到终止摘要。
         refreshSessionList();
-        window.setTimeout(refreshSessionList, 600);
       }
     });
-    const offCapability = bridge.on('lingyi:capability:event', (payload) => {
+    const offCapability = bridge.on('capyagent:capability:event', (payload) => {
       const event = payload as CapabilityEvent;
       dispatch({ kind: 'capability', event });
       if (event.type === 'probe.completed') {
-        setPicker((previous) => (previous.probing ? { ...previous, probing: false } : previous));
+        setTargetDialog((previous) =>
+          previous.probing || previous.error !== undefined
+            ? { ...previous, probing: false, error: undefined }
+            : previous,
+        );
         void refreshCapability();
       }
       if (event.type === 'window.lost') {
-        setPicker((previous) => ({
+        setTargetDialog((previous) => ({
           ...previous,
           probing: false,
           error: { kind: 'lost', code: event.code },
@@ -1036,28 +1428,11 @@ export function App(): ReactNode {
       offRun();
       offCapability();
     };
-  }, [bridge, refreshCapability, refreshSessionList]);
-
-  /**
-   * 输入区预算随模式读取：work 用工作配置（运行时的同一 `loadGuiWorkConfig`），
-   * rerun 用默认复跑预算，其余用窗口配置。避免「输入区 0/12、运行卡 /16」两套来源。
-   */
-  useEffect(() => {
-    if (bridge === undefined) return;
-    let cancelled = false;
-    void (async () => {
-      const result = await bridge.invoke('lingyi:budget:get', { mode });
-      if (cancelled || !result.ok) return;
-      setSnapshot((previous) => ({ ...previous, budget: result.data as BudgetView }));
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [bridge, mode]);
+  }, [applyRuntimeConfig, bridge, dispatch, refreshCapability, refreshSessionList]);
 
   // 绑定/重新探测后没有事件可等时，用有界轮询收尾；探测结果一出现就停。
   useEffect(() => {
-    if (bridge === undefined || !picker.probing) return;
+    if (bridge === undefined || !targetDialog.probing) return;
     const startedAt = Date.now();
     const timer = window.setInterval(() => {
       void (async () => {
@@ -1073,11 +1448,11 @@ export function App(): ReactNode {
           (errorKey !== undefined && errorKey !== probeErrorBaseline.current) ||
           (next.lastError !== undefined && Date.now() - startedAt > PROBE_ERROR_GRACE_MS) ||
           Date.now() - startedAt > PROBE_POLL_LIMIT_MS;
-        if (settled) setPicker((previous) => ({ ...previous, probing: false }));
+        if (settled) setTargetDialog((previous) => ({ ...previous, probing: false }));
       })();
     }, PROBE_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [bridge, picker.probing, refreshCapability]);
+  }, [bridge, targetDialog.probing, refreshCapability]);
 
   const run = useMemo(() => {
     const scopedId = latestRunIdOf(state.gui.session.items);
@@ -1087,8 +1462,32 @@ export function App(): ReactNode {
     return Object.values(state.gui.run.runs).at(-1);
   }, [state.gui.session.currentSessionId, state.gui.session.items, state.gui.run.runs]);
 
+  // 终态只在落盘后发布。切换会话或开始下一轮后，旧请求不得抢回当前会话。
+  const finishedRunId = run?.terminal === undefined ? undefined : run.runId;
+  const currentSessionId = state.gui.session.currentSessionId;
+  useEffect(() => {
+    if (!bridge || mode !== 'work' || !currentSessionId) return;
+    let stale = false;
+    void bridge.invoke('capyagent:capability:get', { sessionId: currentSessionId }).then((result) => {
+      if (!stale) setWorkWindow(result.ok ? { sessionId: currentSessionId, capability: result.data as CapabilitySnapshot } : undefined);
+    });
+    return () => { stale = true; };
+  }, [bridge, currentSessionId, mode, finishedRunId, targetDialog.open]);
+  const needsConclusion = finishedRunId !== undefined && !state.gui.session.items.some(
+    (item) => item.kind === 'agent_conclusion' && item.runId === finishedRunId,
+  );
+  useEffect(() => {
+    if (bridge === undefined || currentSessionId === undefined || !needsConclusion) return;
+    let stale = false;
+    void bridge.invoke('capyagent:session:open', { sessionId: currentSessionId }).then((result) => {
+      if (stale || !result.ok) return;
+      const view = result.data as SessionView;
+      if (view.session.lastRun?.runId === finishedRunId) dispatch({ kind: 'session', view });
+    });
+    return () => { stale = true; };
+  }, [bridge, currentSessionId, dispatch, finishedRunId, needsConclusion]);
+
   const round = roundOfSession(state.gui.session.items);
-  const budgetView = budgetViewOf(run, snapshot.budget);
 
   const runCard: RunCardView | undefined = run === undefined ? undefined : deriveRunCard(run);
   const pendingAuth = run?.pendingAuthIds[0];
@@ -1097,6 +1496,7 @@ export function App(): ReactNode {
       ? 0
       : run.pendingSideEffects.length + (run.recovery?.pendingSideEffects.length ?? 0);
   const running = runCard !== undefined && runCardStatus(run as never) !== undefined && runCard.canStop;
+  const finalizing = run !== undefined && !run.terminal && terminalStateSchema.safeParse(run.phase).success;
 
   const jumpToCard = useCallback((): void => {
     const target =
@@ -1148,12 +1548,14 @@ export function App(): ReactNode {
         dispatch({ kind: 'toggle', id });
         if (expanding) loadEvidence(card.runId);
       },
-      stopRun: (runId) => send('lingyi:run:stop', { runId }),
-      pauseRun: (runId) => send('lingyi:run:pause', { runId }),
+      stopRun: (runId) => send('capyagent:run:stop', { runId }),
+      cancelWorker: (runId, agentId) =>
+        send('capyagent:run:cancelWorker', { runId, agentId }),
+      pauseRun: (runId) => send('capyagent:run:pause', { runId }),
       resumeRun: (runId) => {
         if (bridge === undefined) return;
         void (async () => {
-          const receipt = await bridge.invoke('lingyi:run:resume', { runId });
+          const receipt = await bridge.invoke('capyagent:run:resume', { runId });
           if (!receipt.ok) {
             dispatch({ kind: 'notice', severity: 'error', text: receipt.message });
             return;
@@ -1178,7 +1580,7 @@ export function App(): ReactNode {
         dispatch({ kind: 'rebuildStart', runId });
         void (async () => {
           try {
-            const receipt = await bridge.invoke('lingyi:run:resume', {
+            const receipt = await bridge.invoke('capyagent:run:resume', {
               runId,
               fromCheckpoint: true,
             });
@@ -1213,7 +1615,7 @@ export function App(): ReactNode {
               resumedFrom: value.kind === 'rebuilt' ? value.resumedFrom : undefined,
             });
             // 新进程的 broker 从头编号；重建后重新订阅，重放已产生的新分段事件。
-            const subscribed = await bridge.invoke('lingyi:run:subscribe', {
+            const subscribed = await bridge.invoke('capyagent:run:subscribe', {
               runId,
               fromSeq: 0,
             });
@@ -1255,11 +1657,11 @@ export function App(): ReactNode {
         dispatch({ kind: 'dialog', dialog: { kind: 'edit', candidateId } }),
       rejectCandidate: (candidateId) =>
         dispatch({ kind: 'dialog', dialog: { kind: 'reject', candidateId } }),
-      respondAuthorization: (authId, decision) => {
+      respondAuthorization: async (authId, decision) => {
         const card = authorizationCardOf(state, authId);
         if (card === undefined) return;
-        const at = new Date().toISOString();
-        send('lingyi:auth:respond', {
+        if (bridge === undefined) throw new Error(T.notice.channelUnavailable);
+        const result = await bridge.invoke('capyagent:auth:respond', {
           authId,
           scope: {
             runId: card.runId,
@@ -1270,14 +1672,29 @@ export function App(): ReactNode {
           },
           decision,
         });
-        dispatch({ kind: 'auth', runId: card.runId, authId, decision, at });
+        if (!result.ok) {
+          const message = fill(T.notice.submitFailedWithCode, {
+            code: result.code,
+            message: result.message,
+          });
+          dispatch({ kind: 'notice', severity: 'error', text: message });
+          throw new Error(message);
+        }
+        const receipt = result.data as {
+          readonly authId: string;
+          readonly decision: EffectDecision;
+          readonly recordedAt: string;
+        };
+        dispatch({
+          kind: 'auth',
+          runId: card.runId,
+          authId,
+          decision: receipt.decision,
+          at: receipt.recordedAt,
+        });
       },
     };
   }, [bridge, state, loadEvidence]);
-
-  const session = state.gui.session.sessions.find(
-    (entry) => entry.sessionId === state.gui.session.currentSessionId,
-  );
 
   const rerunBlockedHint =
     mode !== 'rerun' || selectedWorkflow !== undefined
@@ -1288,9 +1705,49 @@ export function App(): ReactNode {
           : T.workflowPicker.empty
         : T.workflowPicker.selectFirst;
 
+  const respondPlan = (decision: 'accept' | 'reject'): void => {
+    if (bridge === undefined || activePlan === undefined) return;
+    setPlanBusy(true);
+    void (async () => {
+      const response = await bridge.invoke(
+        decision === 'accept' ? 'capyagent:plan:accept' : 'capyagent:plan:reject',
+        { planId: activePlan.id, rev: activePlan.rev, hash: activePlan.hash },
+      );
+      if (!response.ok) {
+        dispatch({
+          kind: 'notice',
+          severity: 'error',
+          text: fill(T.notice.submitFailedWithCode, {
+            code: response.code,
+            message: response.message,
+          }),
+        });
+        return;
+      }
+      const got = await bridge.invoke('capyagent:plan:get', { planId: activePlan.id });
+      if (got.ok) {
+        const view = got.data as { plan: Plan; events: PlanEvent[] };
+        setActivePlan(view.plan);
+        setPlanEvents(view.events);
+      }
+    })().finally(() => setPlanBusy(false));
+  };
+
+  const clearAcknowledged = (text: string): void => {
+    const latest = useGuiStore.getState().app;
+    if (latest.gui.session.draft === text && latest.gui.session.currentSessionId === currentSessionId) {
+      dispatch({ kind: 'draft', text: '' });
+    }
+  };
+
+  const sendPending = sending || finalizing || (modelSwitching && !running);
   const submit = (text: string): void => {
-    if (bridge === undefined) return;
-    if (mode === 'work' && workspace.status !== 'ready') {
+    if (bridge === undefined || sendPending) return;
+    if (stagedModelScope !== undefined) {
+      openOnboarding();
+      return;
+    }
+    if (mode === 'work' && !workReady) {
       dispatch({ kind: 'notice', severity: 'error', text: T.notice.workspaceRequired });
       return;
     }
@@ -1312,20 +1769,17 @@ export function App(): ReactNode {
     // one-session-per-goal behaviour.
     const workSessionId =
       mode === 'work' && session?.mode === 'work' ? session.sessionId : undefined;
-    dispatch({ kind: 'draft', text: '' });
+    setSending(true);
     void (async () => {
       const submitted = await bridge.invoke(
-        'lingyi:goal:submit',
+        'capyagent:goal:submit',
         buildGoalSubmitRequest({
           text: goalText,
           mode,
-          ...(mode === 'work'
-            ? { workspaceRoot: workspace.path }
-            : mode === 'explore' && snapshot.budget !== undefined
-              ? { budget: snapshot.budget.policy }
-              : {}),
+          ...(mode === 'work' && workspace.status === 'ready' ? { workspaceRoot: workspace.path } : {}),
           ...(workflowRef === undefined ? {} : { workflowRef }),
           ...(workSessionId === undefined ? {} : { sessionId: workSessionId }),
+          ...(planMode && (mode === 'explore' || mode === 'work') ? { planMode: true } : {}),
         }),
       );
       if (!submitted.ok) {
@@ -1370,9 +1824,10 @@ export function App(): ReactNode {
         });
         return;
       }
+      clearAcknowledged(text);
       if (mode === 'record') {
         // 录制不是运行：受理结果没有 runId，录制标识与 Trace 路径来自 record:status。
-        const status = await bridge.invoke('lingyi:record:status', {});
+        const status = await bridge.invoke('capyagent:record:status', {});
         if (!status.ok) {
           dispatch({
             kind: 'notice',
@@ -1391,16 +1846,28 @@ export function App(): ReactNode {
           );
         }
       } else if (acceptance.runId !== undefined) {
-        await bridge.invoke('lingyi:run:subscribe', {
+        await bridge.invoke('capyagent:run:subscribe', {
           runId: acceptance.runId,
           fromSeq: 0,
         });
       }
-      const opened = await bridge.invoke('lingyi:session:open', {
+      if (acceptance.planId !== undefined) {
+        const planResp = await bridge.invoke('capyagent:plan:get', {
+          planId: acceptance.planId,
+        });
+        if (planResp.ok) {
+          const view = planResp.data as { plan: Plan; events: PlanEvent[] };
+          setActivePlan(view.plan);
+          setPlanEvents(view.events);
+        }
+      }
+      const opened = await bridge.invoke('capyagent:session:open', {
         sessionId: acceptance.sessionId,
       });
       if (opened.ok) dispatch({ kind: 'session', view: opened.data as SessionView });
-    })();
+    })().catch(() => {
+      dispatch({ kind: 'notice', severity: 'error', text: T.notice.goalRejected });
+    }).finally(() => setSending(false));
   };
 
   /** 停止录制并等 Trace 落盘；失败保留 recordingId，控制条可重试。 */
@@ -1426,7 +1893,7 @@ export function App(): ReactNode {
       });
     }
     void (async () => {
-      const stopped = await bridge.invoke('lingyi:record:stop', { recordingId });
+      const stopped = await bridge.invoke('capyagent:record:stop', { recordingId });
       if (!stopped.ok) {
         setRecording((previous) =>
           recordingFailure(previous, { code: stopped.code, message: stopped.message }),
@@ -1444,84 +1911,36 @@ export function App(): ReactNode {
   }, [bridge, recording]);
 
   const sendCorrection = (text: string): void => {
-    if (bridge === undefined || run === undefined || text.trim().length === 0) return;
-    void bridge.invoke('lingyi:run:correct', { runId: run.runId, text });
-    dispatch({ kind: 'draft', text: '' });
+    if (bridge === undefined || !run || sending || finalizing || text.trim().length === 0) return;
+    setSending(true);
+    const rejected = () => dispatch({ kind: 'notice', severity: 'warning', text: T.notice.correctionRejected });
+    void bridge.invoke('capyagent:run:correct', { runId: run.runId, text }).then((result) => {
+      if (result.ok && (result.data as { accepted: boolean }).accepted) clearAcknowledged(text);
+      else rejected();
+    }, rejected).finally(() => setSending(false));
   };
 
-  const refreshWindows = useCallback((): void => {
-    if (bridge === undefined) return;
-    setPicker((previous) => ({ ...previous, status: 'loading', error: undefined }));
-    void (async () => {
-      const listed = await bridge.invoke('lingyi:capability:listWindows', windowFilter());
-      if (!listed.ok) {
-        setPicker((previous) => ({
-          ...previous,
-          status: 'error',
-          windows: [],
-          error: { kind: 'list', code: listed.code },
-        }));
-        return;
-      }
-      setPicker((previous) => ({
-        ...previous,
-        status: 'ready',
-        windows: listed.data as WindowSummary[],
-        error: undefined,
-      }));
-    })();
-  }, [bridge]);
+  const openWindowInfo = useCallback((): void => {
+    setTargetDialog((previous) => ({ ...previous, open: true }));
+    if (mode !== 'work') void refreshCapability();
+  }, [mode, refreshCapability]);
 
-  const openWindowPicker = useCallback((): void => {
-    setPicker((previous) => ({ ...previous, open: true, error: undefined }));
-    refreshWindows();
-    void refreshCapability();
-  }, [refreshCapability, refreshWindows]);
-
-  const closeWindowPicker = useCallback((): void => {
-    // 关闭时结束「探测中」指示，连带有界轮询一起停掉；结果仍由 capability 事件/快照刷新。
-    setPicker((previous) => ({ ...previous, open: false, probing: false }));
+  const closeWindowInfo = useCallback((): void => {
+    setTargetDialog((previous) => ({ ...previous, open: false }));
   }, []);
-
-  const bindWindow = useCallback(
-    (window: WindowSummary): void => {
-      if (bridge === undefined) return;
-      markProbeBaseline();
-      setPicker((previous) => ({ ...previous, busyHwnd: window.hwndHex, error: undefined }));
-      void (async () => {
-        const bound = await bridge.invoke('lingyi:capability:bind', bindTargetFor(window));
-        if (!bound.ok) {
-          setPicker((previous) => ({
-            ...previous,
-            busyHwnd: undefined,
-            error: { kind: 'bind', code: bound.code },
-          }));
-          return;
-        }
-        setPicker((previous) => ({
-          ...previous,
-          busyHwnd: undefined,
-          bound: { pid: window.pid, hwndHex: window.hwndHex },
-          probing: true,
-        }));
-        await refreshCapability();
-      })();
-    },
-    [bridge, markProbeBaseline, refreshCapability],
-  );
 
   const reprobe = useCallback(
     (reason: 'user_request' | 'input_anomaly'): void => {
       if (bridge === undefined) return;
       markProbeBaseline();
-      setPicker((previous) => ({ ...previous, probing: true, error: undefined }));
+      setTargetDialog((previous) => ({ ...previous, probing: true, error: undefined }));
       void (async () => {
-        const started = await bridge.invoke('lingyi:capability:reprobe', { reason });
+        const started = await bridge.invoke('capyagent:capability:reprobe', { reason });
         if (!started.ok) {
-          setPicker((previous) => ({
+          setTargetDialog((previous) => ({
             ...previous,
             probing: false,
-            error: { kind: 'reprobe', code: started.code },
+            error: { kind: 'probe', code: started.code },
           }));
         }
       })();
@@ -1529,27 +1948,49 @@ export function App(): ReactNode {
     [bridge, markProbeBaseline],
   );
 
-  const refreshSchedules = async (): Promise<void> => {
+  const refreshSchedules = useCallback(async (): Promise<void> => {
     if (bridge === undefined) return;
-    const listed = await bridge.invoke('lingyi:schedule:list', {});
-    if (!listed.ok) {
-      setScheduleError(
-        fill(T.scheduleDialog.loadFailed, { message: listed.message }),
-      );
+    const serial = ++scheduleRead.current;
+    const listed = await loadResource<ScheduleSummary[]>(bridge, 'capyagent:schedule:list', {});
+    if (serial !== scheduleRead.current) return;
+    if (listed.error) {
+      setScheduleError(fill(T.scheduleDialog.loadFailed, { message: errorText(listed.error.code) ?? listed.error.code }));
       return;
     }
-    setSnapshot((previous) => ({
-      ...previous,
-      schedules: listed.data as ScheduleSummary[],
-    }));
-  };
+    setScheduleError(undefined);
+    setSnapshot((previous) => ({ ...previous, schedules: listed.data ?? [] }));
+  }, [bridge]);
+
+  const refreshData = useCallback(async (): Promise<void> => {
+    if (bridge === undefined) return;
+    const serial = ++activityRead.current;
+    setRefreshingData(true);
+    const [activity] = await Promise.all([
+      loadResource<ActivitySummary>(bridge, 'capyagent:activity:today', {}),
+      refreshSchedules(),
+    ]);
+    if (serial !== activityRead.current) return;
+    setRefreshingData(false);
+    setActivityError(activity.error ? T.dataPage.activityFailed : undefined);
+    if (activity.data) setSnapshot((previous) => ({ ...previous, activity: activity.data }));
+  }, [bridge, refreshSchedules]);
+
+  const previousPage = useRef(page);
+  const wasRunning = useRef(running);
+  useEffect(() => {
+    if (page === 'data' && (previousPage.current !== page || (wasRunning.current && !running))) {
+      void refreshData();
+    }
+    previousPage.current = page;
+    wasRunning.current = running;
+  }, [page, running, refreshData]);
 
   const createSchedule = (draft: ScheduleDraft): void => {
     if (bridge === undefined) return;
     setScheduleBusy(true);
     setScheduleError(undefined);
     void (async () => {
-      const created = await bridge.invoke('lingyi:schedule:create', draft);
+      const created = await bridge.invoke('capyagent:schedule:create', draft);
       if (!created.ok) {
         setScheduleError(
           fill(T.scheduleDialog.createFailed, { message: created.message }),
@@ -1565,7 +2006,7 @@ export function App(): ReactNode {
     setScheduleBusy(true);
     setScheduleError(undefined);
     void (async () => {
-      const cancelled = await bridge.invoke('lingyi:schedule:cancel', { scheduleId });
+      const cancelled = await bridge.invoke('capyagent:schedule:cancel', { scheduleId });
       if (!cancelled.ok) {
         setScheduleError(
           fill(T.scheduleDialog.cancelFailed, { message: cancelled.message }),
@@ -1592,14 +2033,12 @@ export function App(): ReactNode {
       if (intent.kind === 'escape') {
         dispatch({ kind: 'dialog', dialog: undefined });
         closeSheet();
-        setPicker((previous) =>
-          previous.open ? { ...previous, open: false, probing: false } : previous,
-        );
+        setLeftOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [actions, bridge, closeSheet, run]);
+  }, [actions, bridge, closeSheet, leftOpen, run]);
 
   // 事件流出现无法补齐的缺口时，用主进程快照全量重建这张运行卡（TRD §7.8）。
   useEffect(() => {
@@ -1612,7 +2051,7 @@ export function App(): ReactNode {
     }
     let cancelled = false;
     void (async () => {
-      const snapshot = await bridge.invoke('lingyi:run:snapshot', { runId });
+      const snapshot = await bridge.invoke('capyagent:run:snapshot', { runId });
       if (cancelled) {
         return;
       }
@@ -1636,231 +2075,492 @@ export function App(): ReactNode {
     (asset) => asset.assetId === assetSheet.selectedAssetId,
   );
 
+  const visibleConfig: RuntimeConfigGetResponse | undefined = stagedModelScope && runtimeConfig
+    ? { ...runtimeConfig, modelSettings: { baseUrl: stagedModelScope.baseUrl, modelId: 'auto' } }
+    : runtimeConfig;
+  const modelSettingsNow = visibleConfig?.modelSettings ?? undefined;
+  const activeCatalog = sameModelScope(modelCatalog?.scope, savedProviderScope) && modelCatalog?.result?.ok === true
+    ? modelCatalog.result.data : undefined;
+  const activeModelId = stagedModelScope === undefined && modelSettingsNow?.modelId !== 'auto'
+    ? modelSettingsNow?.modelId : undefined;
+  let runtimeModelFacts: readonly ModelChoiceView[] | undefined = activeCatalog?.models;
+  if (activeModelId !== undefined && !runtimeModelFacts?.some((model) => model.id === activeModelId)) {
+    runtimeModelFacts = [
+      ...(runtimeModelFacts ?? []),
+      configuredModelFacts({
+        id: activeModelId,
+        contextWindowTokens: modelSettingsNow?.contextWindowTokens,
+        maxOutputTokens: modelSettingsNow?.maxOutputTokens,
+      }),
+    ];
+  }
+
+  const chatSelectedModel =
+    savedProviderScope === undefined ? undefined : activeModelId ?? activeCatalog?.recommendedId;
+  const chatModelOptions: { id: string; recommended?: boolean }[] = [];
+  for (const model of runtimeModelFacts ?? []) {
+    chatModelOptions.push({
+      id: model.id,
+      recommended: model.id === activeCatalog?.recommendedId,
+    });
+  }
+  if (
+    chatSelectedModel !== undefined &&
+    !chatModelOptions.some((option) => option.id === chatSelectedModel)
+  ) {
+    chatModelOptions.push({ id: chatSelectedModel });
+  }
+  const switchChatModel = (modelId: string): void => {
+    if (bridge === undefined) {
+      setModelSwitchError(T.runtimeConfig.model.discoverUnavailable);
+      return;
+    }
+    if (modelId.length === 0 || modelId === activeModelId) return;
+    if (savedProviderScope === undefined) {
+      setModelSwitchError(T.composer.modelNoProvider);
+      return;
+    }
+    setSwitchRequest({ scope: savedProviderScope, modelId });
+  };
+
+  const confirmSwitch = async ({ scope, modelId }: ModelProbeCheck): Promise<void> => {
+    setSwitchRequest(undefined);
+    setModelSwitchError(undefined);
+    if (!sameModelScope(scope, savedProviderScope)) {
+      setModelSwitchError(T.runtimeConfig.staleRevision);
+      return;
+    }
+    setModelSwitching(true);
+    try {
+      const check = await probeModel(scope, modelId);
+      const found = check.ok ? check.model : undefined;
+      const result = check.ok ? await saveModelSelection({
+        ...scope,
+        modelId,
+        selection: 'pinned',
+        ...(found?.contextWindow.value != null || modelSettingsNow?.contextWindowTokens !== undefined
+          ? { contextWindowTokens: found?.contextWindow.value ?? null } : {}),
+        ...(found?.maxOutputTokens.value != null || modelSettingsNow?.maxOutputTokens !== undefined
+          ? { maxOutputTokens: found?.maxOutputTokens.value ?? null } : {}),
+      }) : check;
+      if (!result.ok) setModelSwitchError(fill(T.composer.modelSwitchFailed, { message: result.message }));
+    } finally {
+      setModelSwitching(false);
+    }
+  };
+
+  const pageTitle =
+    page === 'home'
+      ? T.pages.home
+      : page === 'model'
+        ? T.pages.model
+        : page === 'data'
+          ? T.pages.data
+          : T.pages.chat;
+  const jumpAfterMount = useRef(false);
+  const jumpToCardAnywhere = useCallback((): void => {
+    if (page === 'chat') {
+      jumpToCard();
+      return;
+    }
+    jumpAfterMount.current = true;
+    changePage('chat');
+  }, [changePage, jumpToCard, page]);
+  useEffect(() => {
+    if (!jumpAfterMount.current) return;
+    jumpAfterMount.current = false;
+    if (page === 'chat') jumpToCard();
+  }, [page, jumpToCard]);
+
   return (
     <div
-      className="shell"
-      data-right-collapsed={state.gui.ui.rightCollapsed}
+      className="app-shell"
+      data-page={page}
       data-left-open={leftOpen}
       data-layout={layout}
     >
-      <LeftRail
-        sessions={state.gui.session.sessions}
-        currentSessionId={state.gui.session.currentSessionId}
-        workflows={workflows}
-        selectedWorkflow={selectedWorkflow}
-        retryingWorkflows={retryingWorkflows}
-        query={railQuery}
-        onQuery={setRailQuery}
-        onSelectSession={openSession}
-        onSelectWorkflow={chooseWorkflow}
-        onRefreshWorkflows={loadWorkflows}
-        onRetryWorkflow={retryWorkflow}
-        onOpenEntry={openRailEntry}
-        onClose={layout === 'narrow' ? () => setLeftOpen(false) : undefined}
-      />
-
-      <main className="center">
-        <header className="titlebar">
-          <Button
-            variant="quiet"
-            className="narrow-entry"
-            onClick={() => setLeftOpen((open) => !open)}
-            ariaLabel={leftOpen ? T.app.closeNavigation : T.app.openNavigation}
-            aria-expanded={leftOpen}
-          >
-            {T.app.sessions}
-          </Button>
-          <Button
-            variant="quiet"
-            className="narrow-entry"
-            onClick={() =>
-              dispatch({
-                kind: 'rightRailCollapsed',
-                collapsed: !state.gui.ui.rightCollapsed,
-              })
+      <header className="topbar">
+        <Button
+          variant="quiet"
+          className="topbar-sessions"
+          onClick={() => {
+            if (page !== 'chat') {
+              changePage('chat');
+              setLeftOpen(true);
+            } else {
+              setLeftOpen((open) => !open);
             }
-            ariaLabel={state.gui.ui.rightCollapsed ? T.rightRail.expand : T.rightRail.collapse}
-            aria-expanded={!state.gui.ui.rightCollapsed}
-          >
-            {T.rightRail.status}
-          </Button>
-          <h1 title={sessionHeading(session, round)}>
-            {session?.title ?? sessionHeading(session, round)}
-          </h1>
-          {session === undefined ? null : <Badge tone="accent">{T.modes[session.mode]}</Badge>}
+          }}
+          ariaLabel={page === 'chat' && leftOpen ? T.app.closeNavigation : T.app.openNavigation}
+          aria-expanded={page === 'chat' && leftOpen}
+        >
+          <img src={V4_ICONS.talk} width="20" height="20" alt="" />
+          {T.app.sessions}
+        </Button>
+        <span className="topbar-brand">
+          <BrandMark size={36} />
+          <span className="topbar-brand-name" aria-hidden="true">{T.app.name}</span>
+        </span>
+        <h1 title={page === 'chat' ? sessionHeading(session, round) : pageTitle}>
+          {page === 'chat' ? (session?.title ?? sessionHeading(session, round)) : pageTitle}
+        </h1>
+        {page === 'chat' && session !== undefined ? (
+          <Badge tone="accent">{T.modes[session.mode]}</Badge>
+        ) : null}
+        {page === 'chat' ? (
           <span className="titlebar-meta">
             {run?.startedAt === undefined
               ? null
               : `${T.titlebar.round} ${round} · ${formatClock(run.startedAt)}`}
           </span>
-          <span className="titlebar-spacer" />
-          {mode === 'work' ? (
-            <Badge tone="info">{T.rightRail.workMode}</Badge>
-          ) : snapshot.capability?.binding === undefined ? (
-            <Button variant="primary" onClick={openWindowPicker}>
-              {T.titlebar.chooseWindow}
-            </Button>
-          ) : (
-            <button
-              type="button"
-              className="binding-chip"
-              aria-haspopup="dialog"
-              title={T.titlebar.openPicker}
-              onClick={openWindowPicker}
-            >
-              <span className="binding-chip-title">
-                {snapshot.capability.binding.windowTitle}
-              </span>
-              {picker.bound === undefined ? null : (
-                <span className="titlebar-meta">
-                  {fill(T.titlebar.boundPid, { pid: picker.bound.pid })}
-                </span>
-              )}
-              {picker.probing ? (
-                <span className="titlebar-meta">{T.windowPicker.probing}</span>
-              ) : null}
-            </button>
-          )}
-          <Button
-            variant="quiet"
-            onClick={() => openSettings('runtime')}
-            title={T.runtimeConfig.entry}
-            ariaLabel={T.runtimeConfig.entry}
-          >
-            {T.runtimeConfig.entry}
+        ) : null}
+        <span className="titlebar-spacer" />
+        {mode === 'work' ? <Badge tone="info">{T.rightRail.workMode}</Badge> : null}
+        {windowBinding === undefined ? (
+          <Button aria-haspopup="dialog" variant="quiet" onClick={openWindowInfo}>
+            <img src={V4_ICONS.devices} width="20" height="20" alt="" />
+            {T.titlebar.windowInfo}
           </Button>
-        </header>
+        ) : (
+          <button
+            type="button"
+            className="binding-chip"
+            aria-haspopup="dialog"
+            title={T.titlebar.windowInfo}
+            onClick={openWindowInfo}
+          >
+            <img src={V4_ICONS.devices} width="20" height="20" alt="" />
+            <span className="binding-chip-title">
+              {windowBinding.windowTitle || T.windowPicker.untitled}
+            </span>
+            {targetDialog.probing ? (
+              <span className="titlebar-meta">{T.windowPicker.probing}</span>
+            ) : null}
+          </button>
+        )}
+        <button
+          type="button"
+          className="topbar-model"
+          onClick={() => changePage('model')}
+          aria-label={T.topbar.modelEntry}
+          title={T.topbar.modelEntry}
+        >
+          {activeModelId ?? T.topbar.modelUnset}
+        </button>
+        <Button
+          variant="quiet"
+          onClick={() => openSettings('general')}
+          ariaLabel={T.topbar.settings}
+          title={T.topbar.settings}
+        >
+          <img src={V4_ICONS.settings} width="20" height="20" alt="" />
+          {T.topbar.settings}
+        </Button>
+      </header>
 
-        <Conversation
-          items={state.gui.session.items}
-          runs={state.gui.run.runs}
-          candidates={state.gui.candidate.cards}
-          candidateViews={state.candidateViews}
-          actions={actions}
-          expandedCards={state.expanded}
-          empty={state.gui.session.items.length === 0}
-          unbound={mode !== 'work' && snapshot.capability?.binding === undefined}
-          mode={mode}
-          streamNotice={state.streamNotice}
-          runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
-          onOpenRuntimeConfig={() => openSettings('runtime')}
-          flowRef={flowRef}
-          onOpenOnboarding={openOnboarding}
-        />
-
-        <RecordingBar
-          state={recording}
-          onStop={stopRecording}
-          onDismiss={() => setRecording(IDLE_RECORDING)}
-        />
-
-        <Composer
-          mode={mode}
-          onModeChange={changeMode}
-          locked={running}
-          running={running}
-          recording={recording.status === 'active'}
-          unbound={mode !== 'work' && snapshot.capability?.binding === undefined}
-          workReady={workspace.status === 'ready'}
-          workspacePath={mode === 'work' ? workspace.path : undefined}
-          draft={state.gui.session.draft}
-          onDraft={(text) => dispatch({ kind: 'draft', text })}
-          onSubmit={running ? sendCorrection : submit}
-          rerunSelected={selectedWorkflow !== undefined}
-          blockedHint={rerunBlockedHint}
-          picker={
-            mode === 'rerun' ? (
-              <WorkflowPicker
-                status={
-                  workflows.status === 'error'
-                    ? 'error'
-                    : workflows.status === 'ready'
-                      ? 'ready'
-                      : 'loading'
-                }
-                choices={workflows.choices}
-                unknownCount={workflows.unknown.length}
-                selected={selectedWorkflow}
-                error={workflows.error}
-                onSelect={setSelectedWorkflow}
-                onRefresh={loadWorkflows}
+      <main className="page-host">
+        {page === 'chat' ? (
+          <section className="page chat-page" aria-label={T.pages.chat} data-page="chat">
+            {layout === 'narrow' && leftOpen ? (
+              <div
+                className="drawer-backdrop"
+                role="presentation"
+                onClick={() => setLeftOpen(false)}
               />
-            ) : mode === 'work' ? (
-              <WorkspacePicker
-                path={workspace.path}
-                status={workspace.status}
-                reason={workspace.reason}
-                message={workspace.message}
-                onPath={(path) =>
-                  setWorkspace({
-                    path,
-                    status: 'idle',
-                    reason: undefined,
-                    message: undefined,
+            ) : null}
+            <div className="chat-layout">
+              {leftOpen ? (
+                <aside className="chat-sidebar">
+                  <LeftRail
+                    sessions={state.gui.session.sessions}
+                    currentSessionId={state.gui.session.currentSessionId}
+                    workflows={workflows}
+                    selectedWorkflow={selectedWorkflow}
+                    retryingWorkflows={retryingWorkflows}
+                    query={railQuery}
+                    onQuery={setRailQuery}
+                    onSelectSession={(sessionId) => {
+                      if (layout === 'narrow') setLeftOpen(false);
+                      openSession(sessionId);
+                    }}
+                    onSelectWorkflow={(choice) => {
+                      if (layout === 'narrow') setLeftOpen(false);
+                      chooseWorkflow(choice);
+                    }}
+                    onRefreshWorkflows={loadWorkflows}
+                    onRetryWorkflow={retryWorkflow}
+                    onOpenEntry={openRailEntry}
+                    onClose={() => setLeftOpen(false)}
+                  />
+                </aside>
+              ) : null}
+              <div className="chat-main">
+            <Conversation
+              items={state.gui.session.items}
+              runs={state.gui.run.runs}
+              candidates={state.gui.candidate.cards}
+              candidateViews={state.candidateViews}
+              actions={actions}
+              expandedCards={state.expanded}
+              empty={state.gui.session.items.length === 0}
+              unbound={mode !== 'work' && windowBinding === undefined}
+              mode={mode}
+              streamNotice={state.streamNotice}
+              runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
+              onOpenRuntimeConfig={() => openSettings('runtime')}
+              flowRef={flowRef}
+              onOpenOnboarding={() => changePage('model')}
+              onUseExample={(text) => dispatch({ kind: 'draft', text })}
+              modelMissing={chatSelectedModel === undefined}
+            />
+
+            <RecordingBar
+              state={recording}
+              onStop={stopRecording}
+              onDismiss={() => setRecording(IDLE_RECORDING)}
+            />
+
+            {activePlan === undefined ? null : (
+              <div className="plan-slot">
+                <PlanCard
+                  plan={activePlan}
+                  events={planEvents}
+                  busy={planBusy}
+                  onReview={() => respondPlan('accept')}
+                  onAccept={() => respondPlan('accept')}
+                  onReject={() => respondPlan('reject')}
+                  onCancel={() => respondPlan('reject')}
+                />
+              </div>
+            )}
+
+            <Composer
+              mode={mode}
+              onModeChange={changeMode}
+              locked={running}
+              running={running}
+              recording={recording.status === 'active'}
+              unbound={mode !== 'work' && windowBinding === undefined}
+              workReady={workReady}
+              workspacePath={mode === 'work' ? workspace.path : undefined}
+              draft={state.gui.session.draft}
+              onDraft={(text) => dispatch({ kind: 'draft', text })}
+              sendPending={sendPending}
+              onSubmit={running ? sendCorrection : submit}
+              rerunSelected={selectedWorkflow !== undefined}
+              blockedHint={rerunBlockedHint}
+              picker={
+                mode === 'rerun' ? (
+                  <WorkflowPicker
+                    status={
+                      workflows.status === 'error'
+                        ? 'error'
+                        : workflows.status === 'ready'
+                          ? 'ready'
+                          : 'loading'
+                    }
+                    choices={workflows.choices}
+                    unknownCount={workflows.unknown.length}
+                    selected={selectedWorkflow}
+                    error={workflows.error}
+                    onSelect={setSelectedWorkflow}
+                    onRefresh={loadWorkflows}
+                  />
+                ) : mode === 'work' ? (
+                  <WorkspacePicker
+                    path={workspace.path}
+                    status={workspace.status}
+                    reason={workspace.reason}
+                    message={workspace.message}
+                    onPath={(path) => {
+                      workspaceRevision.current += 1;
+                      if (!path.trim()) {
+                        try {
+                          window.localStorage.removeItem(WORKSPACE_KEY);
+                        } catch {
+                          // Storage may be disabled.
+                        }
+                      }
+                      setWorkspace({ path, status: 'idle', reason: undefined, message: undefined });
+                    }}
+                    onCheck={() => void checkWorkspace(workspace.path)}
+                    onChoose={chooseWorkspace}
+                  />
+                ) : undefined
+              }
+              planMode={planMode}
+              onPlanModeChange={setPlanMode}
+              onStop={() => {
+                if (run !== undefined) actions.stopRun(run.runId);
+              }}
+              modelOptions={chatModelOptions.length > 0 ? chatModelOptions : undefined}
+              selectedModelId={chatSelectedModel}
+              onModelChange={switchChatModel}
+              modelBusy={modelSwitching}
+              modelError={modelSwitchError}
+              onOpenModelPage={() => changePage('model')}
+            />
+              </div>
+            </div>
+          </section>
+        ) : null}
+
+        {page === 'home' ? (
+          <HomePage
+            mode={mode}
+            workspacePath={workspace.path.trim().length === 0 ? undefined : workspace.path}
+            capability={currentCapability}
+            run={runCard}
+            stepLabel={
+              run?.currentStep === undefined
+                ? undefined
+                : actions.stepLabel(run.currentStep.stepId)
+            }
+            pendingAuthCount={run?.pendingAuthIds.length ?? 0}
+            pendingSideEffectCount={pendingSideEffects}
+            view={homeView}
+            onView={setHomeView}
+            onOpenWindowInfo={openWindowInfo}
+            onOpenLogs={() => openRailEntry('logs')}
+            onOpenAssets={() => openRailEntry('assets')}
+            onGoChat={() => changePage('chat')}
+            onJumpToCard={jumpToCardAnywhere}
+            logs={
+              <LogsView
+                status={logsSheet.status}
+                files={logsSheet.files}
+                listError={logsSheet.listError}
+                selectedId={logsSheet.selectedId}
+                readStatus={logsSheet.readStatus}
+                read={logsSheet.read}
+                readError={logsSheet.readError}
+                onReload={refreshLogs}
+                onSelect={readLogFile}
+                onRetryRead={() => {
+                  if (logsSheet.selectedId !== undefined) readLogFile(logsSheet.selectedId);
+                }}
+              />
+            }
+            rail={
+              <RightRail
+                embedded
+                only={['connection', 'currentRun']}
+                collapsed={false}
+                sectionsCollapsed={state.gui.ui.collapsedSections}
+                mode={mode}
+                workspacePath={workspace.path.trim().length === 0 ? undefined : workspace.path}
+                capability={currentCapability}
+                run={runCard}
+                modelFacts={runtimeModelFacts}
+                selectedModelId={activeModelId}
+                modelReasons={activeCatalog?.reasons}
+                onOpenOnboarding={() => changePage('model')}
+                schedules={snapshot.schedules}
+                activity={snapshot.activity}
+                probing={targetDialog.probing}
+                pendingAuthCount={run?.pendingAuthIds.length ?? 0}
+                pendingSideEffectCount={pendingSideEffects}
+                onExpand={() => undefined}
+                onCollapse={() => undefined}
+                onToggleSection={(section) =>
+                  dispatch({
+                    kind: 'sectionCollapsed',
+                    section,
+                    collapsed: !state.gui.ui.collapsedSections[section],
                   })
                 }
-                onCheck={() => void checkWorkspace(workspace.path)}
-                onChoose={chooseWorkspace}
+                onOpenWindowInfo={openWindowInfo}
+                onReprobe={() => reprobe('user_request')}
+                onMarkAnomaly={() => reprobe('input_anomaly')}
+                onJumpToCard={jumpToCardAnywhere}
+                onManageSchedules={() => openSettings('schedule')}
+                runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
+                onOpenRuntimeConfig={() => openSettings('runtime')}
               />
-            ) : undefined
-          }
-          budget={composerBudgetLine(budgetView)}
-          onStop={() => {
-            if (run !== undefined) actions.stopRun(run.runId);
-          }}
-        />
+            }
+          />
+        ) : null}
+
+        {page === 'model' ? (
+          <ModelPage
+            runtimeConfig={visibleConfig}
+            pendingSelection={stagedModelScope !== undefined}
+            loadError={runtimeConfigLoadError}
+            modelFacts={runtimeModelFacts}
+            selectedModelId={chatSelectedModel}
+            modelReasons={activeCatalog?.reasons}
+            onOpenSetup={openOnboarding}
+            onOpenSettings={() => openSettings('model')}
+          />
+        ) : null}
+
+        {page === 'data' ? (
+          <DataPage
+            onOpenEntry={openRailEntry}
+            budget={runCard?.budget}
+            refreshing={refreshingData}
+            onRefresh={refreshData}
+            rail={
+              <RightRail
+                embedded
+                only={['schedules', 'activity']}
+                activityError={activityError}
+                scheduleError={scheduleError}
+                collapsed={false}
+                sectionsCollapsed={state.gui.ui.collapsedSections}
+                mode={mode}
+                workspacePath={workspace.path.trim().length === 0 ? undefined : workspace.path}
+                capability={currentCapability}
+                run={runCard}
+                modelFacts={runtimeModelFacts}
+                selectedModelId={activeModelId}
+                modelReasons={activeCatalog?.reasons}
+                onOpenOnboarding={() => changePage('model')}
+                schedules={snapshot.schedules}
+                activity={snapshot.activity}
+                probing={targetDialog.probing}
+                pendingAuthCount={run?.pendingAuthIds.length ?? 0}
+                pendingSideEffectCount={pendingSideEffects}
+                onExpand={() => undefined}
+                onCollapse={() => undefined}
+                onToggleSection={(section) =>
+                  dispatch({
+                    kind: 'sectionCollapsed',
+                    section,
+                    collapsed: !state.gui.ui.collapsedSections[section],
+                  })
+                }
+                onOpenWindowInfo={openWindowInfo}
+                onReprobe={() => reprobe('user_request')}
+                onMarkAnomaly={() => reprobe('input_anomaly')}
+                onJumpToCard={jumpToCardAnywhere}
+                onManageSchedules={() => openSettings('schedule')}
+                runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
+                onOpenRuntimeConfig={() => openSettings('runtime')}
+              />
+            }
+          />
+        ) : null}
       </main>
 
-      <RightRail
-        collapsed={state.gui.ui.rightCollapsed}
-        sectionsCollapsed={state.gui.ui.collapsedSections}
-        mode={mode}
-        workspacePath={workspace.path.trim().length === 0 ? undefined : workspace.path}
-        capability={snapshot.capability}
-        run={runCard}
-        budget={budgetView}
-        schedules={snapshot.schedules}
-        activity={snapshot.activity}
-        probing={picker.probing}
-        pendingAuthCount={run?.pendingAuthIds.length ?? 0}
-        pendingSideEffectCount={pendingSideEffects}
-        onExpand={() => dispatch({ kind: 'rightRailCollapsed', collapsed: false })}
-        onCollapse={() => dispatch({ kind: 'rightRailCollapsed', collapsed: true })}
-        onToggleSection={(section) =>
-          dispatch({
-            kind: 'sectionCollapsed',
-            section,
-            collapsed: !state.gui.ui.collapsedSections[section],
-          })
-        }
-        onChooseWindow={openWindowPicker}
-        onReprobe={() => reprobe('user_request')}
-        onMarkAnomaly={() => reprobe('input_anomaly')}
-        onJumpToCard={jumpToCard}
-        onManageSchedules={() => {
-          setScheduleError(undefined);
-          openSettings('schedule');
+      <Dock
+        page={page}
+        onPage={(next) => {
+          if (next === 'chat' && pendingAuth !== undefined) jumpToCardAnywhere();
+          else changePage(next);
         }}
-        runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
-        onOpenRuntimeConfig={() => openSettings('runtime')}
+        onSettings={() => openSettings('general')}
+        pendingAuthCount={run?.pendingAuthIds.length ?? 0}
+        running={running}
       />
 
-      {picker.open ? (
+      {targetDialog.open ? (
         <WindowPicker
-          windows={picker.windows}
-          status={picker.status}
-          error={picker.error}
-          binding={snapshot.capability?.binding}
-          bound={picker.bound}
-          probe={snapshot.capability?.probe}
-          lastError={snapshot.capability?.lastError}
-          probing={picker.probing}
-          busyHwnd={picker.busyHwnd}
-          onRefresh={refreshWindows}
-          onBind={bindWindow}
-          onReprobe={() => reprobe('user_request')}
-          onMarkAnomaly={() => reprobe('input_anomaly')}
-          onClose={closeWindowPicker}
+          binding={windowBinding}
+          error={windowError}
+          probing={targetDialog.probing}
+          capabilities={windowCapabilities(currentCapability)}
+          onClose={closeWindowInfo}
         />
       ) : null}
 
@@ -1886,7 +2586,7 @@ export function App(): ReactNode {
           busy={publishingId === dialog.candidateId}
           onCancel={() => {
             if (publishingId === dialog.candidateId && bridge !== undefined) {
-              void bridge.invoke('lingyi:candidate:validate:cancel', {
+              void bridge.invoke('capyagent:candidate:validate:cancel', {
                 candidateId: dialog.candidateId,
               });
             }
@@ -1900,14 +2600,14 @@ export function App(): ReactNode {
             setPublishingId(candidateId);
             void (async () => {
               try {
-                const published = await bridge.invoke('lingyi:candidate:publish', {
+                const published = await bridge.invoke('capyagent:candidate:publish', {
                   candidateId,
                   acknowledgedBadges: [...candidate.badges],
                 });
                 if (!published.ok) {
                   dispatch({ kind: 'notice', severity: 'error', text: published.message });
                   // 失败也要刷新卡片：验证证据与阻塞项可能已经更新。
-                  const view = await bridge.invoke('lingyi:candidate:get', { candidateId });
+                  const view = await bridge.invoke('capyagent:candidate:get', { candidateId });
                   if (view.ok) {
                     dispatch({ kind: 'candidate', view: view.data as CandidateView });
                   }
@@ -1940,7 +2640,7 @@ export function App(): ReactNode {
             }
             const from = dialog.candidateId;
             void (async () => {
-              const edited = await bridge.invoke('lingyi:candidate:edit', {
+              const edited = await bridge.invoke('capyagent:candidate:edit', {
                 candidateId: from,
                 edits: [...edits],
               });
@@ -1959,7 +2659,7 @@ export function App(): ReactNode {
                 return;
               }
               dispatch({ kind: 'candidateEdit', from, to: created.candidateId });
-              const view = await bridge.invoke('lingyi:candidate:get', {
+              const view = await bridge.invoke('capyagent:candidate:get', {
                 candidateId: created.candidateId,
               });
               if (view.ok) {
@@ -1967,7 +2667,7 @@ export function App(): ReactNode {
               }
               const sessionId = state.gui.session.currentSessionId;
               if (sessionId !== undefined) {
-                const opened = await bridge.invoke('lingyi:session:open', { sessionId });
+                const opened = await bridge.invoke('capyagent:session:open', { sessionId });
                 if (opened.ok) {
                   dispatch({ kind: 'session', view: opened.data as SessionView });
                 }
@@ -1988,7 +2688,7 @@ export function App(): ReactNode {
             if (bridge === undefined) return;
             void (async () => {
               const reason = T.candidateCard.rejectReason;
-              const rejected = await bridge.invoke('lingyi:candidate:reject', {
+              const rejected = await bridge.invoke('capyagent:candidate:reject', {
                 candidateId,
                 reason,
               });
@@ -2009,7 +2709,7 @@ export function App(): ReactNode {
           onCancel={() => dispatch({ kind: 'dialog', dialog: undefined })}
           onConfirm={() => {
             if (bridge !== undefined) {
-              void bridge.invoke('lingyi:run:interruptStep', { runId: dialog.runId });
+              void bridge.invoke('capyagent:run:interruptStep', { runId: dialog.runId });
             }
             dispatch({ kind: 'dialog', dialog: undefined });
           }}
@@ -2039,6 +2739,7 @@ export function App(): ReactNode {
         />
       ) : null}
 
+      {sheet === 'memory' ? <MemoryDirectory onClose={closeSheet} /> : null}
       {sheet === 'logs' ? (
         <LogsSheet
           status={logsSheet.status}
@@ -2060,7 +2761,7 @@ export function App(): ReactNode {
       {settingsPane === undefined ? null : (
         <SettingsPanel
           initialPane={settingsPane}
-          runtime={runtimeConfig}
+          runtime={visibleConfig}
           runtimeLoadError={runtimeConfigLoadError}
           runtimeBusy={runtimeConfigBusy}
           runtimeSaveError={runtimeConfigSaveError}
@@ -2076,48 +2777,70 @@ export function App(): ReactNode {
           onSaveRuntime={submitRuntimeConfig}
           onOpenConfigFile={openRuntimeConfigFile}
           onChoosePath={choosePath}
-          onRerunOnboarding={openOnboarding}
+          onRerunOnboarding={() => openOnboarding()}
+          modelFacts={runtimeModelFacts}
+          selectedModelId={activeModelId}
+          modelSelection={modelSettingsNow?.selection}
           schedules={snapshot.schedules}
           scheduleBusy={scheduleBusy}
           scheduleError={scheduleError}
           onCreateSchedule={createSchedule}
           onCancelSchedule={cancelSchedule}
+          plugins={plugins}
+          pluginsError={pluginsError}
+          pluginsBusy={pluginsBusy}
+          onRefreshPlugins={() => void refreshPlugins()}
+          onSetPluginEnabled={(serverId, enabled) => void setPluginEnabled(serverId, enabled)}
+          onRemovePlugin={(serverId) => void removePlugin(serverId)}
+          onRegisterPlugin={registerPlugin}
           onClose={closeSettings}
+          policyRulesError={policyError}
+          {...(policy === undefined
+            ? {}
+            : {
+                policyMode: policy.mode,
+                onPolicyModeChange: changePolicyMode,
+                policyRules: policy.rules,
+                onToggleRule: togglePolicyRule,
+                onDeleteRule: deletePolicyRule,
+                onRevokeAllRules: revokeAllPolicyRules,
+              })}
         />
       )}
 
-      {onboardingOpen ? (
-        <OnboardingWizard
-          runtime={runtimeConfig}
-          runtimeLoadError={runtimeConfigLoadError}
-          runtimeBusy={runtimeConfigBusy}
-          runtimeSaveError={runtimeConfigSaveError}
-          initialPath={mode === 'work' ? 'work' : 'window'}
-          windows={picker.windows}
-          windowsStatus={picker.status}
-          windowsError={picker.error}
-          capability={snapshot.capability}
-          probing={picker.probing}
-          bound={picker.bound}
-          busyHwnd={picker.busyHwnd}
-          workspace={workspace}
-          onWorkspacePath={(path) =>
-            setWorkspace({
-              path,
-              status: 'idle',
-              reason: undefined,
-              message: undefined,
-            })
-          }
-          onCheckWorkspace={() => void checkWorkspace(workspace.path)}
-          onChooseWorkspace={chooseWorkspace}
-          onRefreshWindows={refreshWindows}
-          onBindWindow={bindWindow}
-          onReprobe={() => reprobe('user_request')}
-          onChoosePath={choosePath}
-          onSave={saveOnboarding}
+      {switchRequest && (
+        <Dialog open onOpenChange={(open) => { if (!open) setSwitchRequest(undefined); }}>
+          <DialogContent data-dialog="switch-model">
+            <DialogTitle>{fill(T.composer.switchTitle, { model: switchRequest.modelId })}</DialogTitle>
+            <DialogDescription>{T.onboarding.discover.verifyHint}</DialogDescription>
+            <div className="button-row">
+              <Button onClick={() => setSwitchRequest(undefined)}>{T.composer.switchCancel}</Button>
+              <Button variant="primary" onClick={() => void confirmSwitch(switchRequest)}>{T.composer.switchConfirm}</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+      {setup ? (
+        <ProviderSetupDialog
+          initialAddress={setup.address}
+          key={runtimeConfig?.modelRevision ?? (runtimeConfig === undefined ? 'loading' : 'ready')}
+          available={runtimeConfig !== undefined && !demoRuntimeConfig}
+          unavailable={demoRuntimeConfig || bridge === undefined}
+          loadError={runtimeConfigLoadError}
+          providerScope={providerScope}
+          savedScope={savedProviderScope}
+          settings={modelSettingsNow}
+          catalog={modelCatalog}
+          probe={modelProbe}
+          onReload={() => void refreshRuntimeConfig()}
+          onConnect={connectModelProvider}
+          onVerify={verifyModel}
+          onSave={saveModelSelection}
           onComplete={completeOnboarding}
-          onReloadRuntime={() => void refreshRuntimeConfig()}
+          onDismiss={() => {
+            setSetup(undefined);
+            if (stagedModelScope !== undefined) void refreshRuntimeConfig();
+          }}
         />
       ) : null}
     </div>

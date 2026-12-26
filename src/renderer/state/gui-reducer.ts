@@ -1,3 +1,4 @@
+import type { EffectDecision } from '../../contracts/effect.js';
 import type {
   CandidateView,
   CapabilityEvent,
@@ -79,7 +80,8 @@ export function applySessionView(state: GuiAppState, view: SessionView): GuiAppS
   let actionLabels: Record<string, ActionDescriptor> = { ...state.actionLabels };
 
   const active = view.activeRun;
-  if (active !== undefined) {
+  // session:open 的快照可能比已收到的最后一批事件旧，不能把终态回滚为运行中。
+  if (active !== undefined && (runs[active.report.runId]?.lastSeq ?? -1) < active.lastSeq) {
     const rebuilt = rebuildRunView(
       initialRunView(active.report.runId),
       active.report,
@@ -88,16 +90,6 @@ export function applySessionView(state: GuiAppState, view: SessionView): GuiAppS
     runs[active.report.runId] = rebuilt;
     for (const entry of active.recent) {
       actionLabels = { ...recordActionLabel(actionLabels, entry.event) };
-    }
-    if (!items.some((item) => item.kind === 'card' && item.cardRef.cardType === 'run')) {
-      items = [
-        ...items,
-        {
-          kind: 'card',
-          itemId: `card-run-${active.report.runId}`,
-          cardRef: { cardType: 'run', id: active.report.runId },
-        },
-      ];
     }
   }
 
@@ -120,23 +112,6 @@ export function applySessionView(state: GuiAppState, view: SessionView): GuiAppS
           reportRef: summary.reportRef,
         },
       };
-      if (
-        !items.some(
-          (item) =>
-            item.kind === 'card' &&
-            item.cardRef.cardType === 'run' &&
-            item.cardRef.id === summary.runId,
-        )
-      ) {
-        items = [
-          ...items,
-          {
-            kind: 'card',
-            itemId: `card-run-${summary.runId}`,
-            cardRef: { cardType: 'run', id: summary.runId },
-          },
-        ];
-      }
       continue;
     }
     if (summary.recovery === undefined) continue;
@@ -156,23 +131,36 @@ export function applySessionView(state: GuiAppState, view: SessionView): GuiAppS
       startedAt: summary.startedAt,
       recovery,
     };
-    if (
-      !items.some(
-        (item) =>
-          item.kind === 'card' &&
-          item.cardRef.cardType === 'run' &&
-          item.cardRef.id === summary.runId,
-      )
-    ) {
-      items = [
-        ...items,
-        {
-          kind: 'card',
-          itemId: `card-run-${summary.runId}`,
-          cardRef: { cardType: 'run', id: summary.runId },
-        },
-      ];
+  }
+
+  // 对话流最后一张运行卡决定用量和待授权。补出的旧卡应在当前卡之前，
+  // 即使缓存已包含该运行，重新打开会话仍须补齐它的卡片。
+  const currentId = active?.report.runId ?? view.session.lastRun?.runId;
+  const present = new Set<string>();
+  let currentIndex = items.length;
+  for (const [index, item] of items.entries()) {
+    if (item.kind !== 'card' || item.cardRef.cardType !== 'run') continue;
+    present.add(item.cardRef.id);
+    if (item.cardRef.id === currentId) currentIndex = index;
+  }
+  for (const { runId } of view.runs) {
+    if (runId === currentId || present.has(runId) || runs[runId] === undefined) continue;
+    items.splice(currentIndex++, 0, {
+      kind: 'card',
+      itemId: `card-run-${runId}`,
+      cardRef: { cardType: 'run', id: runId },
+    });
+    present.add(runId);
+  }
+  if (currentId !== undefined && runs[currentId] !== undefined) {
+    if (!present.has(currentId)) {
+      items.push({
+        kind: 'card',
+        itemId: `card-run-${currentId}`,
+        cardRef: { cardType: 'run', id: currentId },
+      });
     }
+    items = withAuthorizationCards(items, runs[currentId]);
   }
 
   for (const candidate of view.candidates) {
@@ -279,19 +267,17 @@ export function applyRunBatch(state: GuiAppState, batch: RunEventBatch): RunBatc
 }
 
 /** 授权卡按 `authId` 唯一；版本变化/运行结束时状态层已置为 invalid，卡片仍在原位。 */
-function withAuthorizationCards(
-  items: readonly ConversationItem[],
-  run: RunViewState,
-): ConversationItem[] {
-  const next = [...items];
+function withAuthorizationCards(items: ConversationItem[], run: RunViewState): ConversationItem[] {
+  let next: ConversationItem[] | undefined;
   for (const authId of Object.keys(run.authorizationCards)) {
-    const exists = next.some(
+    const exists = items.some(
       (item) =>
         item.kind === 'card' &&
         item.cardRef.cardType === 'authorization' &&
         item.cardRef.id === authId,
     );
     if (!exists) {
+      next ??= [...items];
       next.push({
         kind: 'card',
         itemId: `card-auth-${authId}`,
@@ -299,7 +285,7 @@ function withAuthorizationCards(
       });
     }
   }
-  return next;
+  return next ?? items;
 }
 
 export function applyCapability(state: GuiAppState, event: CapabilityEvent): GuiAppState {
@@ -359,7 +345,7 @@ export function applyAuth(
   state: GuiAppState,
   runId: string,
   authId: string,
-  decision: 'approve_once' | 'deny',
+  decision: EffectDecision,
   recordedAt: string,
 ): GuiAppState {
   const run = state.gui.run.runs[runId];

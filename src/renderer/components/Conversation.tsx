@@ -12,7 +12,7 @@ import { CandidateCard } from './CandidateCard.js';
 import { RunCard } from './RunCard.js';
 import { ConfirmCard } from './ConfirmCard.js';
 import type { GuiActions } from './actions.js';
-import { Badge, Button } from './ui.js';
+import { Badge, BrandMark, Button } from './ui.js';
 
 /**
  * 对话流（TRD §7.4）：按 `ConversationItem` 顺序渲染，卡片按 `cardRef` 原位更新。
@@ -36,8 +36,12 @@ export type ConversationProps = {
   onOpenRuntimeConfig: () => void;
   /** 对话流滚动容器；右栏定位卡片时用它查找目标。 */
   flowRef?: RefObject<HTMLDivElement | null>;
-  /** 空态重新进入首次使用向导。 */
+  /** 空态重新进入首次使用向导（0.3 指向模型接入页）。 */
   onOpenOnboarding?: (() => void) | undefined;
+  /** 空态示例句：点一下填进输入框，不自动发送。 */
+  onUseExample?: ((text: string) => void) | undefined;
+  /** 还没有可用模型：给出模型接入引导，不拦聊天页打开。 */
+  modelMissing?: boolean | undefined;
 };
 
 export function Conversation(props: ConversationProps): ReactNode {
@@ -45,13 +49,25 @@ export function Conversation(props: ConversationProps): ReactNode {
     return (
       <div className="flow" data-empty="true" ref={props.flowRef}>
         <div className="empty-state">
+          <BrandMark size={88} mascot />
           <h2>{T.empty.title}</h2>
           <p>{T.empty.body}</p>
-          <div className="button-row">
-            <Badge tone="accent">{T.modes.explore}</Badge>
-            <Badge>{T.modes.record}</Badge>
-            <Badge>{T.modes.rerun}</Badge>
-            <Badge tone="info">{T.modes.work}</Badge>
+          <div className="empty-examples">
+            <span className="empty-examples-title">{T.empty.examplesTitle}</span>
+            <div className="empty-example-list">
+              {[T.empty.exampleHello, T.empty.exampleBind, T.empty.exampleUnbind].map(
+                (example) => (
+                  <button
+                    key={example}
+                    type="button"
+                    className="empty-example"
+                    onClick={() => props.onUseExample?.(example)}
+                  >
+                    {example}
+                  </button>
+                ),
+              )}
+            </div>
           </div>
           {props.unbound ? (
             <div className="banner" data-severity="warning" role="status">
@@ -70,9 +86,16 @@ export function Conversation(props: ConversationProps): ReactNode {
               </Button>
             </div>
           ) : null}
-          {props.onOpenOnboarding === undefined ? null : (
+          {props.modelMissing === true && props.onOpenOnboarding !== undefined ? (
+            <div className="banner" data-severity="warning" role="status">
+              <span>{T.empty.modelMissing}</span>
+              <Button variant="primary" onClick={props.onOpenOnboarding}>
+                {T.empty.goModel}
+              </Button>
+            </div>
+          ) : props.onOpenOnboarding === undefined ? null : (
             <Button variant="quiet" onClick={props.onOpenOnboarding}>
-              {T.onboarding.rerun}
+              {T.empty.goModel}
             </Button>
           )}
         </div>
@@ -161,7 +184,6 @@ function CardItem(
     return (
       <RunCard
         view={card}
-        budgetPolicy={run.budgetPolicy}
         stepLabel={run.currentStep === undefined ? undefined : props.actions.stepLabel(run.currentStep.stepId)}
         expanded={props.expandedCards[cardRef.id] === true}
         onToggleEvidence={() => props.actions.toggleCard(cardRef.id)}
@@ -170,6 +192,7 @@ function CardItem(
         onResume={() => props.actions.resumeRun(cardRef.id)}
         onRebuild={() => props.actions.rebuildRun(cardRef.id)}
         onInterrupt={() => props.actions.requestInterrupt(cardRef.id)}
+        onCancelWorker={(agentId) => props.actions.cancelWorker?.(cardRef.id, agentId)}
       />
     );
   }
@@ -204,13 +227,26 @@ function CardItem(
       anchorLabel={props.actions.authorizationAnchorLabel(cardRef.id)}
       riskRule={T.confirmCard.riskRule}
       blockingRun={auth.status === 'pending'}
-      onApprove={() => props.actions.respondAuthorization(cardRef.id, 'approve_once')}
-      onDeny={() => props.actions.respondAuthorization(cardRef.id, 'deny')}
+      onApprove={() => {
+        void props.actions
+          .respondAuthorization(cardRef.id, 'approve_once')
+          .catch(() => undefined);
+      }}
+      onDeny={() => {
+        void props.actions.respondAuthorization(cardRef.id, 'deny').catch(() => undefined);
+      }}
       evidence={authRun?.evidence}
       evidenceLoading={authRun?.evidenceLoading === true}
       evidenceError={authRun?.evidenceError}
       evidenceExpanded={props.expandedCards[`auth-evidence:${cardRef.id}`] === true}
       onToggleEvidence={() => props.actions.toggleAuthorizationEvidence(cardRef.id)}
+      {...(auth.prompt === undefined
+        ? {}
+        : {
+            prompt: auth.prompt,
+            onRespond: (decision, rulePreview) =>
+              props.actions.respondAuthorization(cardRef.id, decision, rulePreview),
+          })}
     />
   );
 }

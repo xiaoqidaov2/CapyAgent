@@ -2,7 +2,7 @@
  * 开发者视图总开关：只影响渲染层展示（断言 JSON、窗口句柄/类名、缓存哈希、
  * 配置文件路径与审计说明）。默认关闭；存 localStorage，不改运行配置。
  */
-const DEVELOPER_MODE_KEY = 'lingyi.developer-mode';
+const DEVELOPER_MODE_KEY = 'capyagent.developer-mode';
 
 export function readDeveloperMode(): boolean {
   if (typeof window === 'undefined') return false;

@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react';
 import type { SessionSummary } from '../../contracts/ipc.js';
+import { V4_ICONS } from '../brand-logo.js';
 import { formatClock } from '../format.js';
 import { fill, T } from '../i18n/zh-CN.js';
 import type { WorkflowChoice } from '../state/rerun-workflows.js';
 import type { UnknownWorkflow } from '../state/workflow-list.js';
 import { filterSessions, filterWorkflows } from '../state/rail-filter.js';
-import { Badge, Button, StatusDot } from './ui.js';
+import { Badge, BrandMark, Button, StatusDot } from './ui.js';
 
 /**
  * 左栏（设计规范 §3.1）：搜索同时过滤会话与已发布 Workflow；
@@ -66,13 +67,8 @@ export function LeftRail(props: LeftRailProps): ReactNode {
   return (
     <aside className="rail-left" aria-label={T.app.sessions}>
       <div className="brand">
-        <span className="brand-mark" aria-hidden="true">
-          {T.app.mark}
-        </span>
-        <span>
-          {T.app.name}{' '}
-          <span style={{ color: 'var(--rail-faint)', fontWeight: 400 }}>{T.app.subtitle}</span>
-        </span>
+        <BrandMark size={32} />
+        <span aria-hidden="true">{T.app.name}</span>
         {props.onClose === undefined ? null : (
           <Button
             variant="quiet"
@@ -91,7 +87,7 @@ export function LeftRail(props: LeftRailProps): ReactNode {
         <span>{sessions.length}</span>
       </div>
       <label className="search">
-        <span aria-hidden="true">⌕</span>
+        <img src={V4_ICONS.search} width="18" height="18" alt="" />
         <input
           type="search"
           value={props.query}

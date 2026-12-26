@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { shortHash } from '../format.js';
 import { fill, T } from '../i18n/zh-CN.js';
 import type { WorkflowChoice } from '../state/rerun-workflows.js';
-import { Badge } from './ui.js';
+import { Badge, BrandMark } from './ui.js';
 
 /**
  * 复跑 Workflow 选择器（设计规范 §6.3）：只显示已发布且为当前版本的 Workflow。
@@ -61,7 +61,7 @@ export function WorkflowPicker(props: WorkflowPickerProps): ReactNode {
 
       {props.status === 'ready' && props.choices.length === 0 && props.unknownCount === 0 ? (
         <div className="banner" data-severity="warning" role="status">
-          {T.workflowPicker.empty}
+          <BrandMark size={28} mascot label={T.workflowPicker.empty} />
         </div>
       ) : null}
 

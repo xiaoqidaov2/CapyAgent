@@ -427,6 +427,7 @@ public static class CapyProcessJob {
     return sb.ToString();
   }
   public static string QuoteArgs(string[] args) {
+    if (args == null) return "";
     string[] quoted = new string[args.Length];
     for (int i = 0; i < args.Length; i++) quoted[i] = QuoteArg(args[i]);
     return string.Join(" ", quoted);
@@ -437,70 +438,102 @@ public static class CapyProcessJob {
 # dominant cost of runProcess on Windows (seconds, worse under parallel CI
 # load, where it can exceed the caller's timeout before the target even
 # starts). Cache the compiled assembly under the per-user TEMP directory,
-# keyed by the source hash, and serialize the first compile across
-# processes with a named mutex so parallel callers wait for one compile
-# instead of stampeding csc.exe. Any cache failure falls back to the
-# original in-memory compile.
+# keyed by the source hash. The cache is strictly an optimization: every
+# step is guarded, nothing here may write to stdout (the target inherits
+# it) or stop the target from running, and any failure falls back to the
+# original in-memory compile. In particular do not queue behind another
+# process's compile: the caller's timeout covers this whole wrapper, so
+# waiting on a mutex turns one slow first compile into many timed-out
+# targets that never start. Whoever gets the mutex populates the cache;
+# everyone else compiles in memory in parallel.
+$ProgressPreference = 'SilentlyContinue'
+$WarningPreference = 'SilentlyContinue'
 function Test-JobType {
   try { return $null -ne ([CapyProcessJob] -as [type]) } catch { return $false }
 }
-$sha = [Security.Cryptography.SHA256]::Create()
-$hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($code))).Replace('-', '').Substring(0, 16).ToLower()
-$tempRoot = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
-$cacheDir = Join-Path $tempRoot 'capyagent-process-job'
-$dll = Join-Path $cacheDir "CapyProcessJob-$hash.dll"
-function Load-JobType {
+function Load-JobDll([string]$path) {
   if (Test-JobType) { return $true }
-  if (Test-Path -LiteralPath $dll) {
-    try { Add-Type -Path $dll; return $true } catch { return $false }
-  }
-  return $false
+  if (-not (Test-Path -LiteralPath $path)) { return $false }
+  try { Add-Type -Path $path -ErrorAction Stop | Out-Null } catch { return $false }
+  return (Test-JobType)
 }
-if (-not (Load-JobType)) {
-  $mutex = New-Object System.Threading.Mutex($false, "Local\CapyAgentProcessJob-$hash")
-  $locked = $false
-  try {
-    try { $locked = $mutex.WaitOne(60000) }
-    catch [System.Threading.AbandonedMutexException] { $locked = $true }
-    if (-not (Load-JobType)) {
-      try {
-        New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
-        # A dll that failed to load above is corrupt or stale; clear it so
-        # the freshly compiled assembly can take its place.
-        Remove-Item -LiteralPath $dll -Force -ErrorAction SilentlyContinue
-        $tmpDll = Join-Path $cacheDir ("tmp-" + [Guid]::NewGuid().ToString('N') + '.dll')
-        Add-Type -TypeDefinition $code -OutputAssembly $tmpDll -OutputType Library
-        try { Move-Item -LiteralPath $tmpDll -Destination $dll -ErrorAction Stop }
-        catch { Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue }
-        if (-not (Test-JobType)) { Add-Type -Path $dll }
-      } catch {
-        if (-not (Test-JobType)) { Add-Type -TypeDefinition $code }
+$jobTypeReady = $false
+try {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $hash = [BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($code))).Replace('-', '').Substring(0, 16).ToLower()
+  $tempRoot = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
+  $cacheDir = Join-Path $tempRoot 'capyagent-process-job'
+  $dll = Join-Path $cacheDir "CapyProcessJob-$hash.dll"
+  if (Load-JobDll $dll) {
+    $jobTypeReady = $true
+  } else {
+    $mutex = $null
+    $locked = $false
+    try {
+      try { $mutex = New-Object System.Threading.Mutex($false, "Local\CapyAgentProcessJob-$hash") } catch { $mutex = $null }
+      if ($null -ne $mutex) {
+        try { $locked = $mutex.WaitOne(0) }
+        catch [System.Threading.AbandonedMutexException] { $locked = $true }
+        catch { $locked = $false }
       }
+      if ($locked) {
+        try {
+          if (Load-JobDll $dll) {
+            $jobTypeReady = $true
+          } else {
+            New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+            $tmpDll = Join-Path $cacheDir ("tmp-" + [Guid]::NewGuid().ToString('N') + '.dll')
+            Add-Type -TypeDefinition $code -OutputAssembly $tmpDll -OutputType Library -ErrorAction Stop | Out-Null
+            # Copy, not move: depending on the PowerShell version the
+            # compile may already have loaded (and locked) the tmp file.
+            # Publishing must not fail just because the source is locked,
+            # and a destination another process has loaded stays as is.
+            try { Copy-Item -LiteralPath $tmpDll -Destination $dll -Force -ErrorAction Stop | Out-Null } catch { }
+            if (Test-JobType) { $jobTypeReady = $true }
+            elseif (Load-JobDll $dll) { $jobTypeReady = $true }
+            elseif (Load-JobDll $tmpDll) { $jobTypeReady = $true }
+            Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue
+          }
+        } catch {
+          $jobTypeReady = Test-JobType
+        }
+      }
+    } finally {
+      if ($locked -and $null -ne $mutex) { try { $mutex.ReleaseMutex() } catch { } }
+      if ($null -ne $mutex) { $mutex.Dispose() }
     }
-  } finally {
-    if ($locked) { $mutex.ReleaseMutex() }
-    $mutex.Dispose()
   }
+} catch {
+  $jobTypeReady = Test-JobType
 }
+if (-not $jobTypeReady) { Add-Type -TypeDefinition $code -ErrorAction Stop | Out-Null }
 # The job is cleanup insurance (kill-on-close), not a correctness gate: if
 # this process already sits in a restrictive job and assignment is refused,
 # still run the target; timeout/cancel reclaims the tree via taskkill /T.
 $job = $null
 try { $job = [CapyProcessJob]::Setup() } catch { $job = $null }
-$payloadJson = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CAPY_PROCESS_SPEC))
-$payload = $payloadJson | ConvertFrom-Json
-$psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = [string]$payload.exe
-$argv = @()
-foreach ($a in $payload.argv) { $argv += [string]$a }
-$psi.Arguments = [CapyProcessJob]::QuoteArgs($argv)
-if ($null -ne $payload.cwd -and [string]$payload.cwd -ne '') { $psi.WorkingDirectory = [string]$payload.cwd }
-$psi.UseShellExecute = $false
-$psi.CreateNoWindow = $true
-$p = [System.Diagnostics.Process]::Start($psi)
-$p.WaitForExit()
-$exitCode = $p.ExitCode
+try {
+  $payloadJson = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CAPY_PROCESS_SPEC))
+  $payload = $payloadJson | ConvertFrom-Json
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = [string]$payload.exe
+  $argv = @()
+  foreach ($a in $payload.argv) { $argv += [string]$a }
+  $psi.Arguments = [CapyProcessJob]::QuoteArgs([string[]]$argv)
+  if ($null -ne $payload.cwd -and [string]$payload.cwd -ne '') { $psi.WorkingDirectory = [string]$payload.cwd }
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $p.WaitForExit()
+  $exitCode = $p.ExitCode
+} catch {
+  # Never exit 0 with empty output when the target never started: say why
+  # on stderr (stdout belongs to the target) and fail.
+  [Console]::Error.WriteLine('capy process wrapper: ' + $_.Exception.Message)
+  exit 1
+}
 if ($null -ne $job) { [GC]::KeepAlive($job) }
+[Console]::Out.Flush()
 exit $exitCode
 `;
 
@@ -514,8 +547,16 @@ function spawnCommand(
     const payload: WindowsPayload = { exe, argv, cwd };
     const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
     const script = Buffer.from(POWERSHELL_JOB_SCRIPT, 'utf16le').toString('base64');
+    // Absolute path: the child env is sanitized and callers may narrow PATH
+    // (toolchain discovery does), which must not make the wrapper itself
+    // unfindable. SystemRoot comes from our own environment, not the child's.
+    const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? process.env.windir;
+    const powershell =
+      systemRoot === undefined
+        ? 'powershell.exe'
+        : path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     return {
-      file: 'powershell.exe',
+      file: powershell,
       args: [
         '-NoLogo',
         '-NoProfile',
@@ -622,6 +663,22 @@ export async function runProcess(options: ProcessJobOptions): Promise<ProcessRes
     stderrPreview.push(chunk);
     stderrFull.push(chunk);
   });
+  // 'close' normally implies both pipes ended, but the terminate grace
+  // timer can finish first while buffered output is still in flight;
+  // returning then would report empty stdout for a target that did run.
+  const streamsEnded = Promise.all(
+    [child.stdout, child.stderr].map(
+      (stream) =>
+        new Promise<void>((resolveStream) => {
+          if (stream === null || stream.readableEnded || stream.destroyed) resolveStream();
+          else {
+            stream.once('end', resolveStream);
+            stream.once('close', resolveStream);
+            stream.once('error', resolveStream);
+          }
+        }),
+    ),
+  );
 
   let timedOut = false;
   let cancelled = false;
@@ -670,6 +727,8 @@ export async function runProcess(options: ProcessJobOptions): Promise<ProcessRes
   await closed;
   if (options.signal !== undefined) options.signal.removeEventListener('abort', onAbort);
   if (killPromise !== undefined) await killPromise;
+  // Bounded drain: a grandchild holding the pipe open must not hang us.
+  await Promise.race([streamsEnded, delay(1_000)]);
   const rootPid = child.pid;
   if (rootPid !== undefined) {
     cleanupOwnedGroup(rootPid);

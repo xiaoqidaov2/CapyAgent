@@ -756,7 +756,7 @@ export async function discoverToolchain(options: {
         env,
         // Generous: on Windows the first structured process may cold-start
         // powershell.exe and compile the JobObject helper before node runs.
-        timeoutMs: 30_000,
+        timeoutMs: 60_000,
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       });
       if (!result.cancelled && !result.timedOut && result.exitCode === 0) {

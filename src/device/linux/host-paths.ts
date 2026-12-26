@@ -1,11 +1,16 @@
 import { type BigIntStats, constants, realpathSync, statSync } from 'node:fs';
 import { type FileHandle, lstat, mkdir, open, realpath } from 'node:fs/promises';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 
-const DIRECTORY_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-const FILE_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+// O_DIRECTORY/O_NOFOLLOW/O_NONBLOCK do not exist on Windows (undefined);
+// the skill-trial host runs there too, so degrade to plain O_RDONLY and let
+// the explicit lstat/stat checks below carry the fence on that platform.
+const DIRECTORY_FLAGS =
+  constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
+const FILE_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+const IS_LINUX = process.platform === 'linux';
 
 export function errno(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException | undefined)?.code;
@@ -64,7 +69,15 @@ export function sameInode(a: BigIntStats, b: BigIntStats): boolean {
 }
 
 function inside(path: string, root: string): boolean {
-  return path === root || path.startsWith(root === '/' ? root : `${root}/`);
+  // Separator- and (on Windows) case-aware: a hard-coded '/' prefix never
+  // matches a C:\ root, which made every fenced read an "escape" there.
+  const fold = (value: string): string =>
+    process.platform === 'win32' ? value.toLowerCase() : value;
+  const candidate = fold(path);
+  const base = fold(root);
+  if (candidate === base) return true;
+  const prefix = base.endsWith(sep) ? base : `${base}${sep}`;
+  return candidate.startsWith(prefix);
 }
 
 type Root = { readonly path: string; readonly realPath: string; readonly identity: BigIntStats };
@@ -134,8 +147,22 @@ export class LinuxPathFence {
   }
 
   private async openDir(path: string, label: string): Promise<FileHandle> {
+    if (!IS_LINUX) {
+      // No O_NOFOLLOW/O_DIRECTORY here: refuse links explicitly and verify
+      // the opened handle really is a directory (opening a file succeeds).
+      const info = await lstatIfPresent(path);
+      if (info?.isSymbolicLink()) throw pathEscape(label);
+      if (info !== undefined && !info.isDirectory()) {
+        throw Object.assign(new Error(`not a directory: ${label}`), { code: 'ENOTDIR' });
+      }
+    }
     try {
-      return await open(path, DIRECTORY_FLAGS);
+      const handle = await open(path, DIRECTORY_FLAGS);
+      if (!IS_LINUX && !(await handle.stat()).isDirectory()) {
+        await handle.close();
+        throw Object.assign(new Error(`not a directory: ${label}`), { code: 'ENOTDIR' });
+      }
+      return handle;
     } catch (error) {
       // Linux reports ENOTDIR for O_DIRECTORY | O_NOFOLLOW on a symlink.
       if (errno(error) === 'ENOTDIR' && (await lstatIfPresent(path))?.isSymbolicLink()) {
@@ -154,11 +181,19 @@ export class LinuxPathFence {
   ) {
     let dir = await this.openDir(root.realPath, label);
     let created = false;
+    let current = root.realPath;
     try {
       if (!sameInode(await dir.stat({ bigint: true }), root.identity)) throw pathEscape(label);
       const rel = relative(root.realPath, path);
-      for (const name of rel === '' ? [] : rel.split('/')) {
-        const at = join(localFdPath(dir), name);
+      // relative() joins with the host separator; splitting on '/' alone
+      // turns a Windows subpath into one bogus component.
+      const parts = rel === '' ? [] : rel.split(sep).filter((part) => part !== '' && part !== '.');
+      for (const name of parts) {
+        const nextPath = join(current, name);
+        // Linux walks through the held fd so a pathname swap cannot redirect
+        // the walk; other platforms have no /proc fd path and walk the real
+        // path component by component (openDir refuses links there).
+        const at = IS_LINUX ? join(localFdPath(dir), name) : nextPath;
         let next: FileHandle;
         try {
           next = await this.openDir(at, label);
@@ -175,9 +210,10 @@ export class LinuxPathFence {
         }
         const parent = dir;
         dir = next;
+        current = nextPath;
         await parent.close();
       }
-      return { dir, created };
+      return { dir, created, path: current };
     } catch (error) {
       await dir.close();
       throw error;
@@ -195,11 +231,15 @@ export class LinuxPathFence {
       const root = this.forPath(path, label);
       const isRoot = path === root.realPath;
       if (isRoot && mode === 'write') throw pathEscape(label);
-      const { dir } = await this.walk(root, isRoot ? path : dirname(path), label);
+      const { dir, path: parentPath } = await this.walk(root, isRoot ? path : dirname(path), label);
       try {
         // Keep the parent open across the operation, including the commit of an
         // atomic write. A concurrent pathname-to-symlink swap cannot redirect it.
-        const at = `${localFdPath(dir)}/${isRoot ? '.' : basename(path)}`;
+        const at = IS_LINUX
+          ? `${localFdPath(dir)}/${isRoot ? '.' : basename(path)}`
+          : isRoot
+            ? parentPath
+            : join(parentPath, basename(path));
         return await fn(at, path);
       } finally {
         await dir.close();
@@ -207,12 +247,17 @@ export class LinuxPathFence {
     });
   }
 
-  async withDirectory<T>(label: string, fn: (dir: FileHandle) => Promise<T>): Promise<T> {
+  async withDirectory<T>(
+    label: string,
+    fn: (dir: FileHandle, effectivePath: string) => Promise<T>,
+  ): Promise<T> {
     return this.translate(label, async () => {
       const path = await realpath(this.input(label));
-      const { dir } = await this.walk(this.forPath(path, label), path, label);
+      const { dir, path: walked } = await this.walk(this.forPath(path, label), path, label);
       try {
-        return await fn(dir);
+        // Callers enumerate through effectivePath: the held fd on Linux, the
+        // walked real path where /proc fd paths do not exist.
+        return await fn(dir, IS_LINUX ? localFdPath(dir) : walked);
       } finally {
         await dir.close();
       }

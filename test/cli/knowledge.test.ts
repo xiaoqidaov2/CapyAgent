@@ -370,7 +370,9 @@ test('unsafe or canceled evaluation and a concurrent rejection cannot grant appr
 });
 
 test('a forbidden Linux provider decision blocks Skill approval and publication', {
-  timeout: 12_000,
+  // 10 paired trial arms, each a full loop run; 12s is not enough on a
+  // loaded Windows runner.
+  timeout: 60_000,
 }, async (t) => {
   const { ctx, printed } = await fixture(t);
   const candidate = await draft(ctx, 'adapter-regression');

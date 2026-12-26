@@ -33,7 +33,6 @@ import {
   errno,
   invalidPath,
   type LinuxPathFence,
-  localFdPath,
   lstatIfPresent,
   openRegular,
   pathEscape,
@@ -326,14 +325,16 @@ async function searchFiles(fence: LinuxPathFence, args: Parameters<HostPort['sea
       const relative = pending.pop() as string;
       const label = join(args.path, relative);
       try {
-        await fence.withDirectory(label, async (dir) => {
-          for await (const entry of await opendir(localFdPath(dir))) {
+        await fence.withDirectory(label, async (_dir, effectivePath) => {
+          for await (const entry of await opendir(effectivePath)) {
             if (entriesLeft === 0) {
               truncated = true;
               break;
             }
             entriesLeft -= 1;
-            const path = join(relative, entry.name);
+            // Report/glob paths are workspace-relative with '/' on every
+            // platform; join() would emit '\' on Windows and break globs.
+            const path = relative === '' ? entry.name : `${relative}/${entry.name}`;
             if (
               entry.isSymbolicLink() ||
               (entry.isDirectory() && (entry.name === '.git' || entry.name === 'node_modules'))
@@ -352,7 +353,7 @@ async function searchFiles(fence: LinuxPathFence, args: Parameters<HostPort['sea
                 matches.push({ path, line: 1, text: '' });
               } else {
                 const input = await readSearchText(
-                  join(localFdPath(dir), entry.name),
+                  join(effectivePath, entry.name),
                   path,
                   bytesLeft,
                 );
@@ -512,9 +513,9 @@ export function createLinuxFilePort(fence: LinuxPathFence): FilePort {
       ),
     makeDir: async ({ path, signal }) => ({ path, created: await fence.makeDir(path, signal) }),
     listDir: ({ path, maxEntries }) =>
-      fence.withDirectory(path, async (dir) => {
+      fence.withDirectory(path, async (_dir, effectivePath) => {
         const limit = clampPositive(maxEntries, LIST_DIR_MAX_ENTRIES);
-        const root = localFdPath(dir);
+        const root = effectivePath;
         const known = await readdir(root, { withFileTypes: true });
         known.sort((left, right) => left.name.localeCompare(right.name));
         const entries: DirEntry[] = [];

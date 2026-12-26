@@ -15,6 +15,7 @@ import {
   inputModeSchema,
   probeRecoveryResultSchema,
 } from './device.js';
+import { authorizationPromptSchema } from './effect.js';
 import { errorCodeSchema } from './errors.js';
 import { gameProfileRefSchema } from './game.js';
 import {
@@ -23,6 +24,7 @@ import {
   tokenEstimateSchema,
   usageSchema,
 } from './model.js';
+import { workerNodeSchema } from './worker.js';
 import { assertionResultSchema, assertionSchema, workflowRefSchema } from './workflow.js';
 
 // Run contract (TRD §3.9, §4.2–§4.7). State machine, events and checkpoints are
@@ -145,7 +147,6 @@ export const GUARD_CHECKS = [
   'command_policy',
   'coordinate_bounds',
   'dangerous_authorization',
-  'budget',
   'window_state',
 ] as const;
 
@@ -203,47 +204,18 @@ export type AuthorizationRecord = z.infer<typeof authorizationRecordSchema>;
 
 /* ------------------------------------------------------------------ budget */
 
-export const budgetPolicySchema = z.strictObject({
-  maxSteps: z.number().int().positive(),
-  maxDurationMs: z.number().int().positive(),
-  maxTokens: z.number().int().positive(),
-  /** Optional cost cap; inactive while pricing is unknown (TRD §4.7). */
-  maxCost: z
-    .strictObject({
-      amount: z.number().nonnegative(),
-      currency: z.literal('USD'),
-    })
-    .optional(),
-});
-
-export type BudgetPolicy = z.infer<typeof budgetPolicySchema>;
-
-export const BUDGET_EXHAUSTED_BY = ['steps', 'duration', 'tokens', 'cost'] as const;
-
+/** Usage only. The historical name is part of the on-disk checkpoint format. */
 export const budgetSnapshotSchema = z.strictObject({
   stepsUsed: z.number().int().nonnegative(),
   durationMs: z.number().int().nonnegative(),
   tokensUsed: z.number().int().nonnegative(),
   /** `null` while pricing is unknown; never faked as 0. */
   costUsed: z.number().nonnegative().nullable(),
-  exhaustedBy: z.enum(BUDGET_EXHAUSTED_BY).optional(),
+  /** Only present in historical terminal records. */
+  exhaustedBy: z.enum(['steps', 'duration', 'tokens', 'cost']).optional(),
 });
 
 export type BudgetSnapshot = z.infer<typeof budgetSnapshotSchema>;
-
-/**
- * What is still available in each budget dimension (TRD §4.7). Deliberately a
- * separate type from `BudgetSnapshot`: "remaining" values must never be stored
- * in `*Used` fields, where the next subtraction would count them twice.
- */
-export type BudgetRemaining = {
-  stepsLeft: number;
-  durationLeftMs: number;
-  tokensLeft: number;
-  /** `null` while pricing is unknown or no cost cap is set. */
-  costLeft: number | null;
-  exhaustedBy?: (typeof BUDGET_EXHAUSTED_BY)[number];
-};
 
 /* ------------------------------------------------------- cancel / correct */
 
@@ -325,7 +297,6 @@ export const runRequestSchema = z
     /** Window modes require ≥1 assertion; absent in `work`. */
     goalAssertions: z.array(assertionSchema).optional(),
     authorizationRefs: z.array(z.string().min(1)),
-    budget: budgetPolicySchema,
     /** Local profile id only; never a vendor or model name (TRD §3.11). */
     modelProfileId: z.string().min(1).optional(),
     foregroundConsent: foregroundConsentSchema.optional(),
@@ -418,6 +389,24 @@ export type RunRequest = z.infer<typeof runRequestSchema>;
 
 /* ---------------------------------------------------------- RunCheckpoint */
 
+/**
+ * Durable continuity metadata (T16): the committed Trace offset/integrity,
+ * the configuration revision and asset versions the checkpoint was taken
+ * under, plus the confirmed ledger hash. Older checkpoints omit it; recovery
+ * falls back to the legacy traceSeq/ledgerHash comparison.
+ */
+export const runCheckpointContinuitySchema = z.strictObject({
+  traceSeq: z.number().int().nonnegative(),
+  traceBytes: z.number().int().nonnegative(),
+  traceSha256: contentHashSchema,
+  configRev: z.number().int().nonnegative(),
+  assetVersions: z.record(z.string().min(1), z.string().min(1)),
+  confirmedLedgerHash: contentHashSchema,
+  /** Highest folded action-journal sequence reflected by this checkpoint. */
+  journalSeq: z.number().int().nonnegative().optional(),
+});
+export type RunCheckpointContinuity = z.infer<typeof runCheckpointContinuitySchema>;
+
 export const runCheckpointSchema = z.strictObject({
   runId: z.string().min(1),
   seq: z.number().int().nonnegative(),
@@ -437,6 +426,8 @@ export const runCheckpointSchema = z.strictObject({
   /** Fingerprint digest; recovery compares it and re-probes on mismatch (§4.6). */
   envFingerprint: z.string().min(1),
   traceSeq: z.number().int().nonnegative(),
+  /** T16 durable continuity metadata; optional for legacy checkpoints. */
+  continuity: runCheckpointContinuitySchema.optional(),
   createdAt: z.iso.datetime(),
 });
 
@@ -497,7 +488,6 @@ export const runStartedEventSchema = z.strictObject({
   mode: runModeSchema,
   workflowRef: workflowRefSchema.optional(),
   modelProfileId: z.string().min(1).optional(),
-  budgetPolicy: budgetPolicySchema,
   /** Window modes only; `work` carries `workspace` instead (TRD §3.9A). */
   envFingerprint: envFingerprintSchema.optional(),
   /** Present on a `work` run (TRD §3.9A rule 2). */
@@ -579,6 +569,10 @@ export const decisionReadyEventSchema = z.strictObject({
   action: agentActionSchema,
   callId: z.string().min(1).optional(),
   usage: usageSchema.optional(),
+  /** Attempt ledger id for the provider send that produced this decision (T08). */
+  attemptId: z.string().min(1).optional(),
+  /** Provider response id when the endpoint reports one (T08). */
+  providerRequestId: z.string().min(1).nullable().optional(),
 });
 
 export const guardRejectedEventSchema = z.strictObject({
@@ -597,6 +591,8 @@ export const authorizationRequiredEventSchema = z.strictObject({
   actionDigest: z.string().min(1),
   sideEffect: sideEffectLevelSchema,
   workflowVersion: z.string().min(1).optional(),
+  /** Exact-effect prompt shown by the Radix modal (presentation only; never authority). */
+  prompt: authorizationPromptSchema.optional(),
 });
 
 export const actionDispatchedEventSchema = z.strictObject({
@@ -654,6 +650,8 @@ export const contextAssembledEventSchema = z.strictObject({
   totalTokens: z.number().int().nonnegative(),
   compressed: z.boolean(),
   degraded: z.boolean(),
+  /** The selected model's usable context window (for UI used/window display). */
+  contextWindowTokens: z.number().int().positive().optional(),
 });
 
 export const modelCalledEventSchema = z.strictObject({
@@ -668,6 +666,10 @@ export const modelCalledEventSchema = z.strictObject({
   cache: cacheObservationSchema.optional(),
   /** Request-token estimate recorded before the call (Issue #47). */
   estimate: tokenEstimateSchema.optional(),
+  /** Attempt ledger id for the provider send that produced this result (T08). */
+  attemptId: z.string().min(1).optional(),
+  /** Provider response id when the endpoint reports one (T08). */
+  providerRequestId: z.string().min(1).nullable().optional(),
 });
 
 export const budgetUpdatedEventSchema = z.strictObject({
@@ -685,6 +687,12 @@ export const runEndedEventSchema = z.strictObject({
   terminal: terminalStateSchema,
   reason: z.string().min(1).optional(),
   reportRef: reportRefSchema.optional(),
+});
+
+export const workerUpdatedEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('worker.updated'),
+  worker: workerNodeSchema,
 });
 
 /**
@@ -710,6 +718,7 @@ export const runEventSchema = z.discriminatedUnion('type', [
   modelCalledEventSchema,
   budgetUpdatedEventSchema,
   runEndedEventSchema,
+  workerUpdatedEventSchema,
 ]);
 
 export type RunEvent = z.infer<typeof runEventSchema>;

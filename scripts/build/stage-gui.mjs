@@ -30,6 +30,15 @@ async function main() {
     dereference: true,
   });
 
+  // The executable is built into dist/src/shared. Ship its matching native sources too.
+  await cp(
+    path.join(repoRoot, 'src/device/windows/native'),
+    path.join(stage, 'dist/sources/windows'),
+    {
+      recursive: true,
+    },
+  );
+
   for (const name of PACKAGES) {
     const from = path.join(repoRoot, 'node_modules', ...name.split('/'));
     // 放在 dist/node_modules：Node 的模块解析会从 dist/src/main 逐级向上找到它；
@@ -39,18 +48,26 @@ async function main() {
   }
 
   const meta = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
+  if (meta.name !== 'capyagent') {
+    throw new Error(`package.json name must be capyagent, got ${String(meta.name)}`);
+  }
+  if (typeof meta.version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(meta.version)) {
+    throw new Error(`package.json version is not SemVer: ${String(meta.version)}`);
+  }
   const staged = {
     name: meta.name,
     version: meta.version,
     private: true,
     type: meta.type,
     main: meta.main,
-    productName: '灵弈',
+    productName: 'CapyAgent',
     dependencies: {},
   };
   await writeFile(path.join(stage, 'package.json'), `${JSON.stringify(staged, null, 2)}\n`, 'utf8');
 
-  console.log(`[stage-gui] ${PACKAGES.length} packages → ${path.relative(repoRoot, stage)}`);
+  console.log(
+    `[stage-gui] CapyAgent ${meta.version}: ${PACKAGES.length} packages → ${path.relative(repoRoot, stage)}`,
+  );
 }
 
 try {

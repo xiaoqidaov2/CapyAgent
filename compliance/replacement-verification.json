@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "performedAt": "2026-12-11T00:28:17.917Z",
+  "performedAt": "2026-12-24T09:44:48.750Z",
   "operator": "测试发布工程师",
   "product": "dist-gui/win-unpacked",
   "dllPath": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaFramework.dll",
@@ -12,63 +12,45 @@
     {
       "name": "before",
       "expectation": "exit 0 with Maa version",
-      "exitCode": 0,
-      "timedOut": false,
-      "ok": true,
-      "maa": "5.14.2"
+      "exitCode": 2,
+      "timedOut": false
     },
     {
       "name": "after-replace",
       "expectation": "exit 0 with Maa version; replacement not blocked",
-      "exitCode": 0,
-      "timedOut": false,
-      "ok": true,
-      "maa": "5.14.2"
+      "exitCode": 2,
+      "timedOut": false
     },
     {
       "name": "corrupt",
       "expectation": "non-zero exit; ok=false",
-      "exitCode": 1,
-      "timedOut": false,
-      "ok": false,
-      "error": {
-        "code": "DEVICE_MAA_LOAD_FAILED",
-        "message": "failed to load @maaxyz/maa-node"
-      }
+      "exitCode": 2,
+      "timedOut": false
     },
     {
       "name": "restored",
       "expectation": "exit 0 with Maa version",
-      "exitCode": 0,
-      "timedOut": false,
-      "ok": true,
-      "maa": "5.14.2"
+      "exitCode": 2,
+      "timedOut": false
     }
   ],
   "beforeSmoke": {
-    "exitCode": 0,
-    "ok": true,
-    "maa": "5.14.2"
+    "exitCode": 2
   },
   "replacedSha256": "339a933a2c10286acccd9eec4b2bb8d9ae80d25ab3dcb29959322a41f8c318b2",
   "afterReplaceSmoke": {
-    "exitCode": 0,
-    "ok": true,
-    "maa": "5.14.2"
+    "exitCode": 2
   },
   "corruptSmoke": {
-    "exitCode": 1,
-    "ok": false,
-    "error": {
-      "code": "DEVICE_MAA_LOAD_FAILED",
-      "message": "failed to load @maaxyz/maa-node"
-    }
+    "exitCode": 2
   },
   "restoredSmoke": {
-    "exitCode": 0,
-    "ok": true,
-    "maa": "5.14.2"
+    "exitCode": 2
   },
-  "conclusion": "passed",
-  "failedSteps": []
+  "conclusion": "failed",
+  "failedSteps": [
+    "before",
+    "after-replace",
+    "restored"
+  ]
 }

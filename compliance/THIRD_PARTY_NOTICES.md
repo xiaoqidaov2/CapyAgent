@@ -1,34 +1,34 @@
 # 第三方声明（THIRD_PARTY_NOTICES）
 
 本文件由 `scripts/build/compliance.mjs` 从实际打包暂存目录生成；不要手工编辑。
-生成时间：2026-12-11T00:28:22.189Z；源码提交：`dae527e8d30c80ea484490015dafdfb2cff0d39f`。
+生成时间：2026-12-26T08:18:46.965Z；源码提交：`a389b58dbe20ee8416d8dc0fbe1db075273b63f1`。
 
-## 灵弈使用 MaaFramework（LGPL-3.0）
+## CapyAgent使用 MaaFramework（LGPL-3.0）
 
-灵弈（LingYi）v0.1.0 随包分发 **MaaFramework v5.14.2** 的未修改二进制
+CapyAgent（CapyAgent）v0.3.0-preview.1 随包分发 **MaaFramework v5.14.2** 的未修改二进制
 （`MaaFramework.dll`、`MaaToolkit.dll`、`MaaUtils.dll`、各控制单元、`MaaNode.node` 等，
 完整清单见 `LGPL-COMPLIANCE.json` 的 `distributedFiles`）。
 MaaFramework 受 **GNU Lesser General Public License v3.0** 约束；许可证全文见
 `LICENSES/LGPL-3.0.txt`，GPL-3.0 全文见 `LICENSES/GPL-3.0.txt`。
-灵弈未修改 MaaFramework 源码或二进制；通过其公开 N-API 绑定动态加载 DLL。
+CapyAgent未修改 MaaFramework 源码或二进制；通过其公开 N-API 绑定动态加载 DLL。
 
 ### 对应源码的书面要约（LGPL-3.0 §4(d)）
 
-因分发 MaaFramework 二进制，灵弈承担提供对应源码的义务。依据 LGPL-3.0 §4(d)，
+因分发 MaaFramework 二进制，CapyAgent承担提供对应源码的义务。依据 LGPL-3.0 §4(d)，
 在此向任何接收者提供 MaaFramework **v5.14.2** 精确版本的完整对应源码：
 
 - 源码归档：<https://github.com/MaaXYZ/MaaFramework/archive/refs/tags/v5.14.2.tar.gz>
 - 源码标签：<https://github.com/MaaXYZ/MaaFramework/tree/v5.14.2>
 - 绑定包源码：同一仓库的 `@maaxyz/maa-node` 工程（版本 5.14.2）
-- 构建说明：上游仓库该标签下的 CMake 工程与 `docs/` 构建文档；灵弈不附加补丁
+- 构建说明：上游仓库该标签下的 CMake 工程与 `docs/` 构建文档；CapyAgent不附加补丁
 
 该要约不指向“最新版”，只指向 v5.14.2。获取源码如遇困难，可在项目仓库
-<https://github.com/xiaoqidaov2/lingyi/issues> 提出，由维护者提供同版本归档。
+<https://github.com/xiaoqidaov2/capyagent/issues> 提出，由维护者提供同版本归档。
 
 ### 替换与重新链接
 
 随包 DLL 位于安装目录 `resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/`，
-是可单独替换的共享库；灵弈不做哈希或签名校验来阻止替换。替换步骤与验证证据见
+是可单独替换的共享库；CapyAgent不做哈希或签名校验来阻止替换。替换步骤与验证证据见
 `LGPL-COMPLIANCE.md` 与 `LGPL-COMPLIANCE.json` 的 `replacementVerification`。
 
 ## npm 运行时依赖
@@ -43,6 +43,25 @@ MaaFramework 受 **GNU Lesser General Public License v3.0** 约束；许可证�
 | `@earendil-works/pi-ai` | 1.8.0 | MIT | pkg:npm/%40earendil-works/pi-ai@1.8.0 |
 | `@earendil-works/pi-schema` | 1.8.0 | MIT | pkg:npm/%40earendil-works/pi-schema@1.8.0 |
 | `@earendil-works/pi-telemetry` | 1.8.0 | MIT | pkg:npm/%40earendil-works/pi-telemetry@1.8.0 |
+| `@modelcontextprotocol/sdk` | 1.32.3 | MIT | pkg:npm/%40modelcontextprotocol/sdk@1.32.3 |
+| `ajv` | 8.20.0 | MIT | pkg:npm/ajv@8.20.0 |
+| `ajv-formats` | 3.0.1 | MIT | pkg:npm/ajv-formats@3.0.1 |
+| `content-type` | 1.0.5 | MIT | pkg:npm/content-type@1.0.5 |
+| `cross-spawn` | 7.1.2 | MIT | pkg:npm/cross-spawn@7.1.2 |
+| `eventsource` | 3.0.7 | MIT | pkg:npm/eventsource@3.0.7 |
+| `eventsource-parser` | 3.1.1 | MIT | pkg:npm/eventsource-parser@3.1.1 |
+| `pkce-challenge` | 5.0.2 | MIT | pkg:npm/pkce-challenge@5.0.2 |
+| `zod-to-json-schema` | 3.25.2 | ISC | pkg:npm/zod-to-json-schema@3.25.2 |
+| `fast-deep-equal` | 3.1.3 | MIT | pkg:npm/fast-deep-equal@3.1.3 |
+| `fast-uri` | 3.1.9 | BSD-3-Clause | pkg:npm/fast-uri@3.1.9 |
+| `json-schema-traverse` | 1.0.0 | MIT | pkg:npm/json-schema-traverse@1.0.0 |
+| `require-from-string` | 2.0.2 | MIT | pkg:npm/require-from-string@2.0.2 |
+| `path-key` | 3.1.1 | MIT | pkg:npm/path-key@3.1.1 |
+| `shebang-command` | 2.0.0 | MIT | pkg:npm/shebang-command@2.0.0 |
+| `shebang-regex` | 3.0.0 | MIT | pkg:npm/shebang-regex@3.0.0 |
+| `@babel/parser` | 7.29.18 | MIT | pkg:npm/%40babel/parser@7.29.18 |
+| `@napi-rs/keyring` | 2.1.3 | MIT | pkg:npm/%40napi-rs/keyring@2.1.3 |
+| `@napi-rs/keyring-win32-x64-msvc` | 2.1.3 | MIT | pkg:npm/%40napi-rs/keyring-win32-x64-msvc@2.1.3 |
 
 Electron 45.6.1（MIT）随包分发；其 Chromium/Node 第三方许可证见安装目录
 `LICENSES.chromium.html` 与 `LICENSE.electron.txt`。
@@ -51,8 +70,8 @@ Electron 45.6.1（MIT）随包分发；其 Chromium/Node 第三方许可证见�
 
 以下 npm 包由 Rollup 编译进 `dist/renderer/app.js`（单文件，安装包内不保留独立
 包目录）。清单来自构建期模块图，bundle sha256 为
-`242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5`；逐项版本、许可证与哈希见 `SBOM.json`
-中带 `lingyi:bundledInto` 属性的组件。
+`d4c8f089024e4f169c10edba077a2b8107ca0d26a13be670c9b8cc1959d2acc9`；逐项版本、许可证与哈希见 `SBOM.json`
+中带 `capyagent:bundledInto` 属性的组件。
 
 | 包 | 版本 | 许可证 | purl |
 |---|---|---|---|
@@ -103,6 +122,7 @@ Electron 45.6.1（MIT）随包分发；其 Chromium/Node 第三方许可证见�
 | `tslib` | 2.9.1 | 0BSD | pkg:npm/tslib@2.9.1 |
 | `use-callback-ref` | 1.3.3 | MIT | pkg:npm/use-callback-ref@1.3.3 |
 | `use-sidecar` | 1.1.3 | MIT | pkg:npm/use-sidecar@1.1.3 |
+| `zod` | 4.6.7 | MIT | pkg:npm/zod@4.6.7 |
 | `zustand` | 5.1.0 | MIT | pkg:npm/zustand@5.1.0 |
 
 ## 原生组件
@@ -150,5 +170,5 @@ OpenCV（Apache-2.0），`fastdeploy_ppocr_maa.dll` 来自 FastDeploy/PaddleOCR�
 
 ## 自有代码
 
-灵弈自有代码暂定 Apache-2.0（PRD §17：最终许可证在首次公开发布前确认）。
+CapyAgent自有代码暂定 Apache-2.0（PRD §17：最终许可证在首次公开发布前确认）。
 本声明不改变该待决项。

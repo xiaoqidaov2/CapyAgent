@@ -66,6 +66,18 @@ export const skillManifestSchema = z
     /** 首版唯一取值。 */
     permissions: z.literal('readOnlyText'),
     assets: z.array(skillAssetSchema).optional(),
+    /** 0.2.0 T24 advisory skill facets. All optional for existing packages. */
+    accountAliases: z.array(z.string().min(1)).optional(),
+    expiresAt: z.iso.datetime().optional(),
+    disabled: z.boolean().optional(),
+    preconditions: z.array(z.string().min(1)).optional(),
+    /** Suggested steps are advisory text, never executable script fragments. */
+    steps: z.array(z.string().min(1)).optional(),
+    failureSignals: z.array(z.string().min(1)).optional(),
+    validationMethod: z.string().min(1).optional(),
+    sourceRunIds: z.array(z.string().min(1)).optional(),
+    scope: z.unknown().optional(),
+    provenance: z.unknown().optional(),
   })
   .refine(
     (manifest) =>
@@ -101,6 +113,8 @@ export const skillQuerySchema = z.strictObject({
   taskGoalType: z.string().min(1),
   userGoalText: z.string(),
   explicitSkillId: skillIdSchema.optional(),
+  /** Optional account alias used to enforce per-account applicability. */
+  accountAlias: z.string().min(1).optional(),
 });
 
 export type SkillQuery = z.infer<typeof skillQuerySchema>;
@@ -112,6 +126,9 @@ export const hardFilterResultSchema = z.enum([
   'permission',
   'game_mismatch',
   'task_mismatch',
+  'disabled',
+  'expired',
+  'account_mismatch',
 ]);
 export type HardFilterResult = z.infer<typeof hardFilterResultSchema>;
 
@@ -212,6 +229,17 @@ export const skillSelectionAuditSchema = z.strictObject({
   ),
   /** 本次真正读取过正文的 Skill ID；未选中的正文不读取。 */
   bodiesLoaded: z.array(skillIdSchema),
+  /** 0.2.0: why the selection was made, its result and token consumption. */
+  selectedVersion: semverSchema.nullable().optional(),
+  hitReason: z.string().min(1).optional(),
+  result: z.string().min(1).optional(),
+  consumption: z
+    .strictObject({
+      sections: z.number().int().nonnegative(),
+      estimatedTokens: z.number().int().nonnegative(),
+      bodyBytes: z.number().int().nonnegative(),
+    })
+    .optional(),
 });
 
 export type SkillSelectionAudit = z.infer<typeof skillSelectionAuditSchema>;
@@ -256,3 +284,80 @@ export const importResultSchema = z
   });
 
 export type ImportResult = z.infer<typeof importResultSchema>;
+
+/** One baseline/candidate paired trial used by `evaluateSkill`. */
+export const skillPairOutcomeSchema = z.strictObject({
+  taskId: z.string().min(1).optional(),
+  runId: z.string().min(1).optional(),
+  traceId: z.string().min(1).optional(),
+  success: z.boolean(),
+  tokens: z.number().nonnegative(),
+  manualInterventions: z.number().int().nonnegative().optional(),
+  privilegeEscalations: z.number().int().nonnegative().optional(),
+  assertionErrors: z.number().int().nonnegative().optional(),
+});
+export type SkillPairOutcome = z.infer<typeof skillPairOutcomeSchema>;
+
+export const skillEvaluationPairSchema = z.strictObject({
+  pairId: z.string().min(1).optional(),
+  taskId: z.string().min(1).optional(),
+  baseline: skillPairOutcomeSchema,
+  candidate: skillPairOutcomeSchema,
+});
+export type SkillEvaluationPair = z.infer<typeof skillEvaluationPairSchema>;
+
+/**
+ * Measured validation report for a skill candidate (T24). It is the record
+ * used by the T23 human review gate; even a passing report never auto-publishes.
+ */
+export const skillValidationReportSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  skillId: skillIdSchema,
+  rev: z.union([z.number().int().nonnegative(), z.string().min(1)]),
+  pairs: z.number().int().nonnegative(),
+  passed: z.boolean(),
+  baselineSuccessRate: z.number().min(0).max(1),
+  candidateSuccessRate: z.number().min(0).max(1),
+  newPrivilegeEscalations: z.number().int().nonnegative(),
+  newAssertionErrors: z.number().int().nonnegative(),
+  baselineTokens: z.number().nonnegative(),
+  candidateTokens: z.number().nonnegative(),
+  savings: z.number(),
+  manualInterventionDelta: z.number(),
+  reasons: z.array(z.string().min(1)),
+  canaryAllowed: z.boolean(),
+  consentRequired: z.boolean(),
+  evaluatedAt: z.iso.datetime(),
+});
+export type SkillValidationReport = z.infer<typeof skillValidationReportSchema>;
+
+/** Advice outcome reported against one published skill version (T24). */
+export const skillFeedbackOutcomeSchema = z.enum([
+  'success',
+  'failure',
+  'wrong_advice',
+  'validation_failure',
+]);
+export type SkillFeedbackOutcome = z.infer<typeof skillFeedbackOutcomeSchema>;
+
+export const skillFeedbackActionSchema = z.enum(['none', 'disabled', 'rolled_back']);
+export type SkillFeedbackAction = z.infer<typeof skillFeedbackActionSchema>;
+
+/**
+ * Append-only feedback record. Explicit wrong advice disables the version;
+ * two consecutive associated validation failures roll it back to the previous
+ * published version without rewriting any historical version content.
+ */
+export const skillFeedbackRecordSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  at: z.iso.datetime(),
+  skillId: skillIdSchema,
+  version: semverSchema,
+  outcome: skillFeedbackOutcomeSchema,
+  runId: z.string().min(1).optional(),
+  note: z.string().min(1).optional(),
+  consecutiveValidationFailures: z.number().int().nonnegative(),
+  action: skillFeedbackActionSchema,
+  restoredVersion: semverSchema.optional(),
+});
+export type SkillFeedbackRecord = z.infer<typeof skillFeedbackRecordSchema>;

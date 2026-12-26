@@ -68,7 +68,7 @@ export function rendererBundleManifestPlugin({ repoRoot }) {
   const packages = new Map();
   let configOutDir;
   return {
-    name: 'lingyi:renderer-bundle-manifest',
+    name: 'capyagent:renderer-bundle-manifest',
     apply: 'build',
     configResolved(config) {
       configOutDir = config.build.outDir;

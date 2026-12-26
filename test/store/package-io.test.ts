@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { canonicalJson } from '../../src/core/store/asset-store.js';
 import { exportPackage, importPackage } from '../../src/core/store/package-io.js';
 
@@ -211,10 +211,10 @@ test('a higher schemaVersion is rejected with CONTRACT_SCHEMA_VERSION_UNSUPPORTE
 test('export refuses unsafe package paths', () => {
   assert.throws(
     () => exportPackage('skill.quest', '1.2.0', [{ path: '../evil.txt', data: 'x' }]),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
   assert.throws(
     () => exportPackage('skill.quest', '1.2.0', [{ path: 'CHECKS.json', data: '{}' }]),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
 });

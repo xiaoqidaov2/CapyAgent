@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { ModelPort } from '../../src/contracts/model.js';
+import { RunContext } from '../../src/core/run-context.js';
+import { WindowLeaseManager } from '../../src/core/window-lease.js';
 import {
   resolveParams,
   runWorkflowReplay,
   type WorkflowReplayDeps,
 } from '../../src/core/workflow/runner.js';
-import { type Harness, makeHarness, makeObserver } from '../loop/fixtures.js';
+import { eventsOfType, type Harness, makeHarness, makeObserver } from '../loop/fixtures.js';
 import { clickStep, labelAssertion, makeStep, makeWorkflow, WORKFLOW_REF } from './support.js';
 
 /**
@@ -167,7 +172,7 @@ test('a required parameter with no value stops the rerun before any input', asyn
         { signal: new AbortController().signal },
       ),
     (error: unknown) => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
       assert.match(error.message, /difficulty/);
       return true;
@@ -201,7 +206,7 @@ test('parameter defaults fill in, explicit values win, and types are enforced', 
 
   const throws = (run: () => unknown, pattern: RegExp): void => {
     assert.throws(run, (error: unknown) => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
       assert.match(error.message, pattern);
       return true;
@@ -213,4 +218,151 @@ test('parameter defaults fill in, explicit values win, and types are enforced', 
   throws(() => resolveParams(definitions, { difficulty: 'easy', label: 5 }), /label/);
   throws(() => resolveParams(definitions, { difficulty: 'easy', extra: true }), /undeclared/);
   throws(() => resolveParams(definitions, {}), /difficulty/);
+});
+
+test('driftStops: a changed first mismatch stops replay before dispatch and preserves the verified prefix', async () => {
+  let preCalls = 0;
+  const harness = makeHarness({
+    assertionsPass: (assertions) =>
+      assertions.every((item) => {
+        if (item.kind !== 'template') return false;
+        if (item.templateId === 'pre') {
+          preCalls += 1;
+          return preCalls === 1;
+        }
+        return item.templateId === 'entry' || item.templateId === 'post';
+      }),
+  });
+  const workflow = makeWorkflow({
+    steps: [clickStep('one'), clickStep('two')],
+    entryAssertions: [labelAssertion('entry')],
+    goalAssertions: [labelAssertion('goal')],
+  });
+
+  const result = await runWorkflowReplay(
+    deps(harness),
+    { ...INPUT, workflow },
+    { signal: new AbortController().signal },
+  );
+
+  assert.equal(result.run.terminal, 'Failed');
+  assert.equal(result.run.modelCalls, 0);
+  assert.equal(harness.recorded.modelCalls.length, 0);
+  assert.equal(
+    harness.device.clicks.length,
+    1,
+    'the mismatched second step must not be dispatched',
+  );
+  assert.deepEqual(result.replay.executedStepIds, ['one']);
+  assert.deepEqual(result.replay.verifiedStepIds, ['one']);
+  assert.equal(result.replay.failures.at(-1)?.stage, 'precondition');
+  assert.equal(result.gate.kind, 'react_resume');
+  if (result.gate.kind === 'react_resume') {
+    assert.deepEqual(result.gate.verifiedStepIds, ['one']);
+    assert.equal(result.gate.firstUnappliedStepId, 'two');
+    assert.equal(result.gate.redoPrefix, false);
+    assert.match(result.gate.reason, /ReAct|verified prefix/);
+  }
+});
+
+test('driftStops: a postcondition failure leaves state unknown and stops without retrying', async () => {
+  const harness = makeHarness({
+    assertionsPass: (assertions) =>
+      assertions.every((item) => {
+        if (item.kind !== 'template') return false;
+        return item.templateId !== 'post' && item.templateId !== 'goal';
+      }),
+  });
+  const workflow = makeWorkflow({
+    steps: [clickStep('one')],
+    entryAssertions: [labelAssertion('entry')],
+    goalAssertions: [labelAssertion('goal')],
+  });
+
+  const result = await runWorkflowReplay(
+    deps(harness),
+    { ...INPUT, workflow },
+    { signal: new AbortController().signal },
+  );
+
+  assert.equal(result.run.terminal, 'Failed');
+  assert.equal(result.run.modelCalls, 0);
+  assert.equal(harness.device.clicks.length, 1, 'a failed postcondition is never retried');
+  assert.deepEqual(result.replay.executedStepIds, ['one']);
+  assert.deepEqual(result.replay.verifiedStepIds, []);
+  assert.equal(result.replay.failures.at(-1)?.stage, 'postcondition');
+  assert.equal(result.gate.kind, 'stop');
+  if (result.gate.kind === 'stop') {
+    assert.deepEqual(result.gate.verifiedStepIds, []);
+    assert.equal(result.gate.failedStepId, 'one');
+    assert.equal(result.gate.redoPrefix, false);
+    assert.match(result.gate.reason, /unknown/);
+  }
+});
+
+test('a replay dangerous step still goes through authorization and is refused without input', async () => {
+  const harness = makeHarness({
+    assertionsPass: (assertions) =>
+      assertions.every((item) => item.kind === 'template' && item.templateId !== 'goal'),
+    authorization: () => ({ granted: false, authId: 'deny-1' }),
+  });
+  const workflow = makeWorkflow({
+    steps: [clickStep('danger', { sideEffect: 'dangerous', unattendedAllowed: false })],
+  });
+
+  const result = await runWorkflowReplay(
+    deps(harness),
+    { ...INPUT, workflow },
+    { signal: new AbortController().signal },
+  );
+
+  assert.notEqual(result.run.terminal, 'Done');
+  assert.equal(result.run.modelCalls, 0);
+  assert.equal(harness.recorded.authRequests.length, 1);
+  assert.equal(harness.device.clicks.length, 0);
+  const rejected = eventsOfType(harness.recorded.events, 'guard.rejected');
+  assert.ok(rejected.length >= 1);
+  assert.equal(rejected[0]?.detail, 'dangerous_step_unconfirmed');
+});
+
+test('a replay step still obeys the RunContext window lease (T11)', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'capyagent-replay-lease-'));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const leases = new WindowLeaseManager({
+    dbPath: join(dir, 'leases.sqlite'),
+    clock: () => Date.UTC(2026, 0, 1),
+    autoRenew: false,
+    isProcessAlive: () => true,
+  });
+  t.after(() => {
+    leases.close();
+  });
+  const harness = makeHarness({
+    assertionsPass: (assertions) =>
+      assertions.every((item) => item.kind === 'template' && item.templateId !== 'goal'),
+  });
+  const binding = await harness.device.bind();
+  const other = new RunContext({ runId: 'other-run', mode: 'rerun', leases });
+  other.attachBinding(binding);
+  const held = other.acquireLease({ mode: 'write' });
+  assert.equal(held.ok, true);
+
+  const replayContext = new RunContext({ runId: 'rerun-run', mode: 'rerun', leases });
+  replayContext.attachBinding(binding);
+  const workflow = makeWorkflow({ steps: [clickStep('one')] });
+
+  const result = await runWorkflowReplay(
+    { ...deps(harness), context: replayContext },
+    { ...INPUT, workflow },
+    { signal: new AbortController().signal },
+  );
+
+  assert.notEqual(result.run.terminal, 'Done');
+  assert.equal(result.run.modelCalls, 0);
+  assert.equal(harness.device.clicks.length, 0, 'a conflicting lease must block the replay input');
+  const rejected = eventsOfType(harness.recorded.events, 'guard.rejected');
+  assert.ok(rejected.length >= 1);
+  assert.equal(rejected[0]?.detail, 'window_lease_conflict');
 });

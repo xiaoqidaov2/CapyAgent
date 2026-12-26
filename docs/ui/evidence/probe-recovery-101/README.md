@@ -3,12 +3,12 @@
 - 分支 `fix/101-probe-recovery`，基线 `origin/main` `e306f2f`，证据提交前的代码提交 `7fd05aa`。
 - 构建：`npm run build` exit 0（2026-12-11 20:01 +08:00 前完成）；运行
   `electron dist/src/main/main.js --remote-debugging-port=9333`，数据根
-  `%TEMP%\lingyi-101-e2e\data`（隔离）。
+  `%TEMP%\capyagent-101-e2e\data`（隔离）。
 - 锁屏：Windows 10.0.26300，会话 1 全程 `WTSSessionInfoEx` `state=0 flags=1`
   （`lock-state.txt`）；未解锁、未发送 Ctrl+Alt+Del、未改动用户桌面。
 - 目标：Slay the Spire 2 v0.107.1（`--rendering-driver opengl3`，窗口类 `Engine`），
   识别器 `none`（只用像素断言），`modelTimeoutMs: 120000`。
-- 驱动：渲染进程 CDP 调用与界面相同的 `window.lingyi.invoke` 通道；没有在锁屏桌面上
+- 驱动：渲染进程 CDP 调用与界面相同的 `window.capyagent.invoke` 通道；没有在锁屏桌面上
   点击，也没有伪造页面状态。
 
 ## 结论

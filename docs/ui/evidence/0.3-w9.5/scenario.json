@@ -1,0 +1,52 @@
+{
+  "fixture": "test/integration/harness.test.ts",
+  "memory": {
+    "hits": 1,
+    "tokens": 45
+  },
+  "plan": {
+    "phaseDispatches": 0,
+    "draft": "draft",
+    "accepted": "accepted",
+    "final": "completed",
+    "events": [
+      "draft_created",
+      "dispatch_denied",
+      "review_started",
+      "dispatch_denied",
+      "accepted",
+      "dispatch_denied",
+      "execution_started",
+      "completed"
+    ]
+  },
+  "prompts": 8,
+  "verifiedWork": true,
+  "workers": {
+    "children": 2,
+    "exited": 2,
+    "cancel": {
+      "status": "cancelled",
+      "activeWorkers": 0,
+      "lateEffects": 0,
+      "subprocesses": 1,
+      "killed": 1,
+      "exited": 1
+    }
+  },
+  "mcp": {
+    "dispatched": true,
+    "untrusted": true,
+    "pendingAfterDisable": 0,
+    "disconnect": {
+      "slowDispatched": true,
+      "slowOk": false,
+      "offlineDispatched": false,
+      "pendingCalls": 0,
+      "terminalCount": 1,
+      "toolsRemaining": 0
+    }
+  },
+  "revokedFileWritten": false,
+  "replayed": false
+}

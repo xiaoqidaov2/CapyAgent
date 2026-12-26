@@ -1,0 +1,372 @@
+{
+  "platform": "Linux x64 / Electron / Xvfb / isolated profiles",
+  "provider": "scripted loopback, not a live account",
+  "chat": {
+    "initial": "local-a",
+    "hotSwitch": "local-b",
+    "afterRestart": "local-b",
+    "historyInContext": true,
+    "replyRedacted": true,
+    "inFlightRequestDisconnectedOnExit": true,
+    "appExitCodes": [
+      0,
+      0,
+      0
+    ],
+    "rendererErrors": 0
+  },
+  "shell": {
+    "status": "not-verified",
+    "exitCode": 47,
+    "commandMatched": true,
+    "pidMatched": false,
+    "processMatched": false,
+    "timedOut": false,
+    "cancelled": false,
+    "stderr": "Error, do this: mount -t proc proc /proc\n"
+  },
+  "window": {
+    "status": "verified",
+    "sessionId": "ses-my3n6ijr-1",
+    "discover": {
+      "status": "resolved",
+      "targetCount": 1,
+      "target": {
+        "targetId": "tgt_d67de2b51ef67f1aed9cedea",
+        "kind": "window",
+        "label": "Capy Fixture",
+        "authorized": true,
+        "source": "window",
+        "expiresAt": "2026-12-25T23:50:05.213Z"
+      },
+      "selectedTargetId": "tgt_d67de2b51ef67f1aed9cedea"
+    },
+    "acquire": {
+      "leaseId": "b9e8b110-1413-417d-a377-53f8aeb6a2e0",
+      "mode": "read",
+      "targetId": "tgt_d67de2b51ef67f1aed9cedea",
+      "launched": false
+    },
+    "release": {
+      "leaseId": "9c78b712-c188-47df-8c69-be668f720dd9",
+      "released": true
+    },
+    "noCurrentLease": true,
+    "rounds": [
+      {
+        "name": "bind",
+        "runId": "run-my3n6jxk-2",
+        "roundIndex": 1,
+        "terminal": "Done",
+        "visibleBinding": true,
+        "traceSha256": "6e8aa3858ce1324f299b41d2868b0e99016fe2fd11f03cb57735436c6e1eddf8",
+        "actions": [
+          "discoverTargets",
+          "acquireWindow",
+          "done"
+        ]
+      },
+      {
+        "name": "observe",
+        "runId": "run-my3n6kjv-3",
+        "roundIndex": 2,
+        "terminal": "Done",
+        "visibleBinding": true,
+        "traceSha256": "6c29c82f9315eba55b6bb3244df464ba92796e488382a5f0c6fa14aeef8d4e99",
+        "actions": [
+          "observe",
+          "done"
+        ]
+      },
+      {
+        "name": "release",
+        "runId": "run-my3n6l9i-4",
+        "roundIndex": 3,
+        "terminal": "Done",
+        "visibleBinding": false,
+        "traceSha256": "843a700f8a7147507fa4893cd46f3ef41e3701a2a1d898db2f6c6b988a447e04",
+        "actions": [
+          "releaseWindow",
+          "done"
+        ]
+      },
+      {
+        "name": "absent",
+        "runId": "run-my3n6lq4-5",
+        "roundIndex": 4,
+        "terminal": "Done",
+        "visibleBinding": false,
+        "traceSha256": "45ac3a2fe19c92185273c0f7dbcc346082c93d230ec0ebc11095d8ccceee95eb",
+        "actions": [
+          "done"
+        ]
+      }
+    ],
+    "observe": {
+      "leaseId": "16dd9743-cb9d-4878-8332-96a8001fd187",
+      "evidenceHash": "3485433a9e33016be3bdd851d22682b2c270c860ea30f0785e473ff72939319c",
+      "frameVerified": true,
+      "modelImageVerified": true,
+      "calls": [
+        {
+          "prior": null,
+          "images": [],
+          "screenApproved": false,
+          "policyLease": "16dd9743-cb9d-4878-8332-96a8001fd187",
+          "issued": "observe"
+        },
+        {
+          "prior": "observe",
+          "images": [
+            {
+              "width": 96,
+              "height": 72,
+              "sha256": "3485433a9e33016be3bdd851d22682b2c270c860ea30f0785e473ff72939319c",
+              "current": true
+            }
+          ],
+          "screenApproved": true,
+          "policyLease": "16dd9743-cb9d-4878-8332-96a8001fd187",
+          "issued": "done"
+        }
+      ],
+      "image": "20-observed-window.png"
+    },
+    "rendererErrors": 0,
+    "appExitCode": 0
+  },
+  "screenApproval": {
+    "setup": "Only the exact 1x1 discovery probe is counted separately; no other image part excluded.",
+    "deny": {
+      "status": "verified",
+      "freshLease": true,
+      "verifiedSetupImages": 1,
+      "preDecision": {
+        "dataPngCount": 0,
+        "savedScreenshotCount": 0,
+        "tracePresent": true,
+        "observeSteps": 0,
+        "observeToolResults": 0,
+        "observeFrameRefs": 0,
+        "providerImageParts": 0
+      },
+      "postDecision": {
+        "dataPngCount": 0,
+        "savedScreenshotCount": 0,
+        "providerImageParts": 0
+      },
+      "appExitCode": 0,
+      "run": {
+        "terminal": "Done",
+        "traceSha256": "e8e1ee2cf897102d081b108c24a1aba432c56282949c86c65e6c7aa01de79283",
+        "steps": [
+          {
+            "seq": 1,
+            "action": "observe",
+            "status": "failed",
+            "toolOk": false,
+            "errorCode": "AUTHORIZATION_REQUIRED"
+          },
+          {
+            "seq": 2,
+            "action": "done",
+            "status": "success"
+          }
+        ]
+      }
+    },
+    "stop": {
+      "status": "verified",
+      "freshLease": true,
+      "verifiedSetupImages": 1,
+      "preDecision": {
+        "dataPngCount": 0,
+        "savedScreenshotCount": 0,
+        "tracePresent": true,
+        "observeSteps": 0,
+        "observeToolResults": 0,
+        "observeFrameRefs": 0,
+        "providerImageParts": 0
+      },
+      "postDecision": {
+        "dataPngCount": 0,
+        "savedScreenshotCount": 0,
+        "providerImageParts": 0
+      },
+      "appExitCode": 0,
+      "run": {
+        "terminal": "Aborted",
+        "traceSha256": "56812a96e563ef50146eb4b833b454cbcbdf4588c71e96d1c745980fd75d0963",
+        "steps": []
+      }
+    }
+  },
+  "verificationRead": {
+    "trigger": "done.expectedPost:pixel",
+    "approval": "observe",
+    "setup": "Only the exact 1x1 discovery probe is counted separately; no other image part excluded.",
+    "deny": {
+      "status": "verified",
+      "freshLease": true,
+      "verifiedSetupImages": 1,
+      "preDecision": {
+        "dataPngCount": 0,
+        "savedScreenshotCount": 0,
+        "tracePresent": true,
+        "observeSteps": 0,
+        "observeToolResults": 0,
+        "observeFrameRefs": 0,
+        "providerImageParts": 0
+      },
+      "postDecision": {
+        "dataPngCount": 0,
+        "savedScreenshotCount": 0,
+        "providerImageParts": 0
+      },
+      "appExitCode": 0,
+      "run": {
+        "terminal": "Done",
+        "traceSha256": "490fb3f1b1e63daa846b885d84ad2e3597f05b3dcac55d741a03ddd119d59b27",
+        "steps": [
+          {
+            "seq": 1,
+            "action": "done",
+            "status": "failed",
+            "toolOk": false,
+            "errorCode": "AUTHORIZATION_REQUIRED"
+          },
+          {
+            "seq": 2,
+            "action": "done",
+            "status": "success"
+          }
+        ]
+      }
+    },
+    "stop": {
+      "status": "verified",
+      "freshLease": true,
+      "verifiedSetupImages": 1,
+      "preDecision": {
+        "dataPngCount": 0,
+        "savedScreenshotCount": 0,
+        "tracePresent": true,
+        "observeSteps": 0,
+        "observeToolResults": 0,
+        "observeFrameRefs": 0,
+        "providerImageParts": 0
+      },
+      "postDecision": {
+        "dataPngCount": 0,
+        "savedScreenshotCount": 0,
+        "providerImageParts": 0
+      },
+      "appExitCode": 0,
+      "run": {
+        "terminal": "Aborted",
+        "traceSha256": "a214a334f06437914ba12f0686f40ea40a9703b46d71fbae54437daed857455c",
+        "steps": []
+      }
+    }
+  },
+  "searchFiles": {
+    "status": "verified",
+    "providerImageParts": 0,
+    "appExitCode": 0,
+    "matches": [
+      {
+        "path": "pattern-worker-target.txt",
+        "line": 2,
+        "text": "W9_PATTERN_52ad2252-6e95-41f1-8aa6-01f60c541718"
+      }
+    ],
+    "filesScanned": 1,
+    "filesSkipped": 0,
+    "truncated": false
+  },
+  "layout": {
+    "captures": 16,
+    "horizontalOverflow": 0,
+    "offscreen": [],
+    "comparison": "Percentage of pixels with at least one RGB channel differing by more than 24. No pass threshold; not a visual approval.",
+    "pairs": [
+      {
+        "before": "../0.3-baseline/01-onboarding-1440x900.png",
+        "after": "01-model-1440.png",
+        "width": 1440,
+        "height": 900,
+        "changedPercent": 84.57
+      },
+      {
+        "before": "../0.3-baseline/02-main-1440x900.png",
+        "after": "02-chat-1440.png",
+        "width": 1440,
+        "height": 900,
+        "changedPercent": 10.12
+      },
+      {
+        "before": "../0.3-baseline/03-settings-1440x900.png",
+        "after": "03-settings-1440.png",
+        "width": 1440,
+        "height": 900,
+        "changedPercent": 30.5
+      },
+      {
+        "before": "../0.3-baseline/04-logs-1440x900.png",
+        "after": "04-logs-1440.png",
+        "width": 1440,
+        "height": 900,
+        "changedPercent": 27.84
+      },
+      {
+        "before": "../0.3-baseline/05-assets-1440x900.png",
+        "after": "05-assets-1440.png",
+        "width": 1440,
+        "height": 900,
+        "changedPercent": 28.05
+      },
+      {
+        "before": "../0.3-baseline/06-main-1100x820.png",
+        "after": "06-chat-1100.png",
+        "width": 1100,
+        "height": 820,
+        "changedPercent": 18.74
+      },
+      {
+        "before": "../0.3-baseline/07-main-850x760.png",
+        "after": "07-chat-850.png",
+        "width": 850,
+        "height": 760,
+        "changedPercent": 20.42
+      },
+      {
+        "before": "../0.3-baseline/08-narrow-drawer-850x760.png",
+        "after": "08-drawer-850.png",
+        "width": 850,
+        "height": 760,
+        "changedPercent": 68.9
+      },
+      {
+        "before": "../0.3-w3/04-home-status-850x760.png",
+        "after": "09-status-850.png",
+        "width": 850,
+        "height": 760,
+        "changedPercent": 19.6
+      },
+      {
+        "before": "../0.3-w3/03-home-850x760.png",
+        "after": "10-live-850.png",
+        "width": 850,
+        "height": 760,
+        "changedPercent": 21.39
+      },
+      {
+        "before": "../0.3-w8/11-data-850.png",
+        "after": "11-data-850.png",
+        "width": 850,
+        "height": 760,
+        "changedPercent": 7.53
+      }
+    ]
+  }
+}

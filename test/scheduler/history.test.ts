@@ -56,7 +56,7 @@ test('retention also bounds notices', () => {
 });
 
 test('JSONL history rotates to the retained window and reloads', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'lingyi-schedule-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'capyagent-schedule-'));
   const filePath = path.join(root, 'schedule-history.jsonl');
   try {
     const history = new ScheduleHistory({ retention: 2, filePath });
@@ -83,7 +83,7 @@ test('JSONL history rotates to the retained window and reloads', () => {
 });
 
 test('a half-written JSONL line is skipped instead of corrupting the history', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'lingyi-schedule-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'capyagent-schedule-'));
   const filePath = path.join(root, 'schedule-history.jsonl');
   try {
     const history = new ScheduleHistory({ filePath });

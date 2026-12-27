@@ -22,7 +22,7 @@ jobs:
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run verify
-      - run: node scripts/check/release-docs.mjs --version 0.2.0
+      - run: node scripts/check/release-docs.mjs --version 0.3.0-preview.1
       - run: npm run build
       - run: node --test scripts/check/release-020.test.mjs
       - run: npm run accept:compile

@@ -51,7 +51,10 @@ async function main() {
   if (meta.name !== 'capyagent') {
     throw new Error(`package.json name must be capyagent, got ${String(meta.name)}`);
   }
-  if (typeof meta.version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(meta.version)) {
+  if (
+    typeof meta.version !== 'string' ||
+    !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(meta.version)
+  ) {
     throw new Error(`package.json version is not SemVer: ${String(meta.version)}`);
   }
   const staged = {

@@ -631,10 +631,10 @@ test('default data root 两宿主一致且旧根不靠新名推算', () => {
   ]);
 });
 
-test('identity, installer and CLI version match CapyAgent 0.2.0', async () => {
+test('identity, installer and CLI version match package.json', async () => {
   const pkg = await readJson<Record<string, unknown>>('package.json');
   assert.equal(pkg.name, 'capyagent');
-  assert.equal(pkg.version, '0.2.0');
+  assert.match(String(pkg.version), /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   assert.equal(pkg.private, true);
   assert.match(String(pkg.description), /^CapyAgent/);
   assert.deepEqual(pkg.repository, {
@@ -649,9 +649,9 @@ test('identity, installer and CLI version match CapyAgent 0.2.0', async () => {
     packages: Record<string, { name?: string; version?: string }>;
   }>('package-lock.json');
   assert.equal(lock.name, 'capyagent');
-  assert.equal(lock.version, '0.2.0');
+  assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages['']?.name, 'capyagent');
-  assert.equal(lock.packages['']?.version, '0.2.0');
+  assert.equal(lock.packages['']?.version, pkg.version);
 
   const builder = await readFile('electron-builder.yml', 'utf8');
   assert.match(builder, /^appId: com\.capyagent\.gui$/m);
@@ -687,7 +687,7 @@ test('identity, installer and CLI version match CapyAgent 0.2.0', async () => {
     encoding: 'utf8',
   });
   assert.equal(cli.status, 0, cli.stderr);
-  assert.equal(cli.stdout.trim(), '0.2.0');
+  assert.equal(cli.stdout.trim(), pkg.version);
 });
 
 async function listFiles(directory: string): Promise<string[]> {

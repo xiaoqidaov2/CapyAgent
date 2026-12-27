@@ -1,10 +1,10 @@
-# CapyAgent 0.2.0（候选）
+# CapyAgent 0.3.0-preview.1（预览版）
 
 ![CapyAgent · 棋盘窗口品牌插画](resources/brand/promo/readme-1600x600.png)
 
 CapyAgent 在**已授权的电脑**上完成任务并验证结果，包括游戏操作。它观察目标窗口或工作区，提出动作，按效果请求授权，执行后重新验证；只在许可范围内工作，不做通用注入、账号托管或系统级沙箱。适用于 Windows 10/11 x64 桌面，其他平台见下方[支持矩阵](#支持矩阵)。
 
-> 当前状态：**0.2.0 候选，尚未发布**。签名安装包、Windows 10/11 真机验收（T29）与发布清单（T30）完成前，不提供已发布下载或预填哈希。发布页：<https://github.com/xiaoqidaov2/CapyAgent/releases/tag/v0.2.0>（候选产物；发布后以页面实际清单为准）。
+> 当前状态：**0.3.0-preview.1 预览版，未签名、Windows 真机未验**；0.2.0 候选尚未发布。签名安装包、Windows 10/11 真机验收（T29）与发布清单（T30）完成前，不提供已发布下载或预填哈希。发布页：<https://github.com/xiaoqidaov2/CapyAgent/releases/tag/v0.2.0>（候选产物；发布后以页面实际清单为准）。
 
 [0.3 开发版界面预览](docs/ui/evidence/0.3-w8/) · [品牌资源包](resources/brand/kit/brand-kit.zip) · [历史运行卡与证据抽屉截图（#82）](docs/ui/evidence/82/82-two-rounds.png)。上图为品牌插画，不是运行截图或发布证明。
 

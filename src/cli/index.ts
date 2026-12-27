@@ -56,7 +56,7 @@ type ParsedArgs = {
   rest: string[];
 };
 
-export const CAPYAGENT_VERSION = '0.2.0';
+export const CAPYAGENT_VERSION = '0.3.0-preview.1';
 
 const USAGE = `capyagent — 本地资产生命周期
 

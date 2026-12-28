@@ -76,7 +76,6 @@ function render(
   return renderToStaticMarkup(
     RunCard({
       view: deriveRunCard(run),
-      budgetPolicy: run.budgetPolicy,
       stepLabel: undefined,
       expanded,
       onToggleEvidence: () => undefined,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Frame, ProbeCacheKey, ProbePlan, ProbeVerifier } from '../../src/contracts/device.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { GameProfileRef, ProbeTarget } from '../../src/contracts/game.js';
 import { MockDevice } from '../../src/device/mock/mock-device.js';
 
@@ -97,7 +97,7 @@ test('an aborted wait is cancelled instead of returning a fake stable frame', as
 
   await assert.rejects(
     device.screenshotStable({ signal: controller.signal }),
-    (error: unknown) => error instanceof LingyiError && error.code === ERROR.DEVICE_CANCELLED,
+    (error: unknown) => error instanceof CapyAgentError && error.code === ERROR.DEVICE_CANCELLED,
   );
 });
 

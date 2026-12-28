@@ -1,25 +1,32 @@
 #!/usr/bin/env node
 /**
- * Enforces the TRD §2.5 dependency rules across src/**\/*.ts(x).
+ * Enforces the CapyAgent 0.2 architecture dependency rules across src/**\/*.ts(x).
  *
- * Rules (importer -> allowed imports):
- *   contracts -> zod, its own files
+ * The graph is acyclic and points inward to contracts:
+ *   contracts -> zod, its own files only (never depends on an implementation layer)
  *   shared    -> contracts, Node built-ins, its own files
- *   core      -> contracts, shared, Node built-ins, its own files
+ *   core      -> contracts, shared, zod, Node built-ins, its own files only
+ *                (pure policy/loop/storage; uses injected ports, never Electron,
+ *                 a model SDK or Windows/Maa adapters)
  *   device    -> contracts, shared, @maaxyz/maa-node, Node built-ins, its own files
  *   model     -> contracts, @earendil-works/pi-ai, Node built-ins, its own files
- *   app       -> core, contracts, its own files
+ *   app       -> core, contracts, zod, @modelcontextprotocol/sdk, its own files
+ *                (only the local stdio adapter uses the shared sandbox launcher
+ *                 and parses JavaScript with Babel; @babel/types is type-only)
+ *                (composition/scheduling plus the reviewed MCP transport and its
+ *                 validated host manifests; no Electron/model/Windows adapters)
  *   main      -> app, core, device, model, contracts, electron, Node built-ins;
  *                the CLI composition root is reusable (GUI reuses the same wiring)
- *   renderer  -> React, react-dom, shadcn/ui 组件栈（Radix/CVA/clsx/tailwind-merge）、
- *                type-only contracts（no Node built-ins）
+ *   renderer  -> React, react-dom, shadcn/ui stack, zustand and pure contracts
+ *                (types/constants only); system access only through the preload bridge
+ *                (no Node/Electron/main/core/device/model imports)
  *   cli       -> app, core, contracts, Node built-ins; device/model only from
  *                the CLI composition root (index.ts or composition*.ts)
  *
  * Node built-ins are allowed in every Node-side layer (core/device/model/app/main/cli)
  * and forbidden in renderer and contracts.
  *
- * Usage: node scripts/check/import-boundaries.mjs [--root <repo-root>]
+ * Usage: node scripts/check/import-boundaries.mjs [--root <repo-root>] [--json]
  * Exit codes: 0 clean, 1 violations, 2 usage or IO error.
  *
  * Note: .ts(x) parsing uses the TypeScript compiler already pinned by the lockfile;
@@ -48,7 +55,8 @@ const RULES = {
     src: ['contracts'],
     packages: ['zod'],
     nodeBuiltins: false,
-    allow: 'zod and its own files',
+    forbidden: ['electron', '@earendil-works/pi-ai', '@maaxyz/maa-node'],
+    allow: 'zod and its own files (contracts must never depend on an implementation layer)',
   },
   shared: {
     src: ['contracts'],
@@ -58,9 +66,11 @@ const RULES = {
   },
   core: {
     src: ['contracts', 'shared'],
-    packages: [],
+    packages: ['zod'],
     nodeBuiltins: true,
-    allow: 'contracts, shared, Node built-ins and its own files',
+    forbidden: ['electron', '@earendil-works/pi-ai', '@maaxyz/maa-node'],
+    allow:
+      'contracts, shared, zod, Node built-ins and its own files; injected ports only, no Electron, model SDK or Windows/Maa adapters',
   },
   device: {
     src: ['contracts', 'shared'],
@@ -76,9 +86,11 @@ const RULES = {
   },
   app: {
     src: ['core', 'contracts'],
-    packages: [],
+    packages: ['zod', '@modelcontextprotocol/sdk'],
     nodeBuiltins: true,
-    allow: 'core, contracts and its own files',
+    forbidden: ['electron', '@earendil-works/pi-ai', '@maaxyz/maa-node'],
+    allow:
+      'core, contracts, zod, @modelcontextprotocol/sdk and its own files; composition, reviewed MCP transport and scheduling only',
   },
   main: {
     src: ['app', 'core', 'device', 'model', 'contracts'],
@@ -102,13 +114,15 @@ const RULES = {
       'zustand',
     ],
     nodeBuiltins: false,
+    forbidden: ['electron', '@earendil-works/pi-ai', '@maaxyz/maa-node'],
     allow:
-      'React, react-dom, the shadcn/ui primitives (Radix/CVA/clsx/tailwind-merge), zustand and type-only contracts; no Node built-ins',
+      'React, react-dom, the shadcn/ui primitives (Radix/CVA/clsx/tailwind-merge), zustand and pure contracts (types/constants); no Node built-ins; the renderer talks to the OS only through preload',
   },
   cli: {
     src: ['app', 'core', 'contracts'],
     packages: [],
     nodeBuiltins: true,
+    forbidden: ['electron', '@earendil-works/pi-ai', '@maaxyz/maa-node'],
     allow: 'app, core, contracts and its own files; device/model only from its composition root',
   },
 };
@@ -190,10 +204,13 @@ function collectSpecifiers(filePath, text) {
 
 function parseRoot(argv) {
   let root;
+  let json = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--help' || arg === '-h') return { help: true };
-    if (arg === '--root') {
+    if (arg === '--json') {
+      json = true;
+    } else if (arg === '--root') {
       root = argv[index + 1];
       index += 1;
       if (root === undefined) return { error: '--root needs a directory' };
@@ -201,13 +218,13 @@ function parseRoot(argv) {
       return { error: `unknown argument: ${arg}` };
     }
   }
-  return { root: path.resolve(root ?? path.join(import.meta.dirname, '..', '..')) };
+  return { root: path.resolve(root ?? path.join(import.meta.dirname, '..', '..')), json };
 }
 
 function main() {
   const parsed = parseRoot(process.argv.slice(2));
   if (parsed.help) {
-    console.log('usage: node scripts/check/import-boundaries.mjs [--root <repo-root>]');
+    console.log('usage: node scripts/check/import-boundaries.mjs [--root <repo-root>] [--json]');
     return 0;
   }
   if (parsed.error !== undefined) {
@@ -242,6 +259,7 @@ function main() {
     }
 
     const rule = RULES[importerModule];
+    const stdioAdapter = importerRel === 'src/app/plugin-sandbox.ts';
     const text = readFileSync(file, 'utf8');
 
     for (const spec of collectSpecifiers(file, text)) {
@@ -266,6 +284,7 @@ function main() {
           continue;
         }
         if (targetModule === importerModule) continue;
+        if (stdioAdapter && relativeToRepo(target) === 'src/shared/sandbox.js') continue;
 
         const cliPortWiring =
           importerModule === 'cli' &&
@@ -279,17 +298,15 @@ function main() {
           path.basename(target).toLowerCase().startsWith('composition');
 
         if (!rule.src.includes(targetModule) && !cliPortWiring && !guiComposition) {
+          const reverseContract =
+            importerModule === 'contracts'
+              ? ` (contracts must not depend on implementation layer ${targetModule})`
+              : '';
           violations.push({
             ...where,
-            message: `${importerModule} -> ${targetModule} (${spec.specifier}): ${importerModule} may import only ${rule.allow}`,
+            message: `${importerModule} -> ${targetModule} (${spec.specifier}): ${importerModule} may import only ${rule.allow}${reverseContract}`,
           });
           continue;
-        }
-        if (importerModule === 'renderer' && targetModule === 'contracts' && !spec.typeOnly) {
-          violations.push({
-            ...where,
-            message: `renderer -> contracts (${spec.specifier}): renderer may import contracts only as type-only imports`,
-          });
         }
         continue;
       }
@@ -304,16 +321,31 @@ function main() {
         continue;
       }
 
+      if (
+        stdioAdapter &&
+        (spec.specifier === '@babel/parser' || (spec.typeOnly && spec.specifier === '@babel/types'))
+      ) {
+        continue;
+      }
       const pkg = packageName(spec.specifier);
       if (!rule.packages.includes(pkg)) {
+        const forbiddenHint = rule.forbidden?.includes(pkg)
+          ? ` (${pkg} is forbidden in ${importerModule})`
+          : '';
         violations.push({
           ...where,
-          message: `${importerModule} -> ${pkg} (${spec.specifier}): ${importerModule} may import only ${rule.allow}`,
+          message: `${importerModule} -> ${pkg} (${spec.specifier}): ${importerModule} may import only ${rule.allow}${forbiddenHint}`,
         });
       }
     }
   }
 
+  if (parsed.json === true) {
+    console.log(
+      JSON.stringify({ ok: violations.length === 0, files: files.length, violations }, null, 2),
+    );
+    return violations.length === 0 ? 0 : 1;
+  }
   if (violations.length === 0) {
     console.log(`[import-boundaries] OK — ${files.length} files checked, 0 violations.`);
     return 0;

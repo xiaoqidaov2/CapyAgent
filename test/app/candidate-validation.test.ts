@@ -6,13 +6,13 @@ import {
 } from '../../src/app/candidate-validation.js';
 import type { CandidateRecord } from '../../src/contracts/candidate-record.js';
 import { candidateRecordSchema } from '../../src/contracts/candidate-record.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { Workflow } from '../../src/contracts/workflow.js';
 import { publishBlockersFor } from '../../src/core/store/publish-gate.js';
 import { clickStep, labelAssertion, makeWorkflow } from '../workflow/support.js';
 
 /**
- * 发布前验证执行器（Issue #107）：3 次全过、1 次失败、取消、超时、无 Workflow。
+ * 发布前验证执行器（Issue #107）：3 次全过、1 次失败、取消、长任务、无 Workflow。
  * 执行体是注入替身；真实复跑在 test/main/real-service.test.ts 覆盖。
  */
 
@@ -53,7 +53,10 @@ function memoryCandidates(record: CandidateRecord): {
   return {
     async get(candidateId: string): Promise<CandidateRecord> {
       if (candidateId !== current.candidateId) {
-        throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, `candidate not found: ${candidateId}`);
+        throw new CapyAgentError(
+          ERROR.STORE_VERSION_NOT_FOUND,
+          `candidate not found: ${candidateId}`,
+        );
       }
       return current;
     },
@@ -172,25 +175,20 @@ test('取消：第二次复跑开始前中止，验证记为 cancelled 且不发
   );
 });
 
-test('超时：单次复跑不返回时由执行器中止，验证记为 timeout', async () => {
+test('长时间复跑：累计使用时间不取消剩余验证', async () => {
   const candidates = memoryCandidates(candidateOf());
+  let time = NOW;
   const report = await validateCandidate('cand-validation', {
     candidates,
-    clock: { now: () => NOW },
-    attemptTimeoutMs: 10,
-    deadlineMs: 60_000,
-    runAttempt: async () => new Promise(() => undefined),
+    clock: { now: () => time },
+    runAttempt: async () => {
+      time += 8 * 60 * 60 * 1000;
+      return { terminal: 'Done', modelCalls: 0, steps: 1200 };
+    },
   });
-
-  assert.equal(report.status, 'timeout');
-  assert.equal(report.runs, 1);
-  assert.equal(report.attempts[0]?.outcome, 'timeout');
-  assert.equal(candidates.current().validation?.status, 'timeout');
-  assert.ok(
-    publishBlockersFor(candidates.current()).some(
-      (blocker) => blocker.detail === 'validation_timeout',
-    ),
-  );
+  assert.equal(report.status, 'passed');
+  assert.equal(report.runs, 3);
+  assert.equal(report.passRate, 1);
 });
 
 test('没有 Workflow：拒绝验证，不伪造通过记录', async () => {
@@ -198,7 +196,7 @@ test('没有 Workflow：拒绝验证，不伪造通过记录', async () => {
     validateCandidate('missing', {
       candidates: {
         get: async () => {
-          throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, 'candidate not found');
+          throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, 'candidate not found');
         },
         recordValidation: async () => {
           throw new Error('should not write validation');
@@ -210,7 +208,7 @@ test('没有 Workflow：拒绝验证，不伪造通过记录', async () => {
       },
     }),
     (error) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.CANDIDATE_INVALID &&
       error.detail === 'validation_no_workflow',
   );
@@ -228,7 +226,7 @@ test('没有 Workflow：拒绝验证，不伪造通过记录', async () => {
       },
     }),
     (error) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.CANDIDATE_INVALID &&
       error.detail === 'validation_no_workflow',
   );

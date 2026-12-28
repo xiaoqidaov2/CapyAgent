@@ -136,7 +136,7 @@ const pilotReport = {
   startedAt: '2026-12-10T10:00:00.000Z',
   endedAt: '2026-12-10T10:05:00.000Z',
   product: 'dist-gui/win-unpacked',
-  installer: 'dist-gui/lingyi-0.1.0-setup.exe',
+  installer: 'dist-gui/capyagent-0.1.0-setup.exe',
   artifacts: ['artifacts/accept/g4/live-summary.json'],
   cases: [
     { id: 'package.smoke', name: 'package.smoke', status: 'pass' as const, detail: 'exit 0' },

@@ -1,6 +1,6 @@
 import type { Region } from '../../contracts/common.js';
 import type { Frame } from '../../contracts/device.js';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import type { PixelAssertion } from '../../contracts/workflow.js';
 import { type DecodedPng, decodePng } from './windows-device.js';
 
@@ -32,14 +32,14 @@ const FULL_REGION: Region = { x: 0, y: 0, width: 1, height: 1 };
 export function decodeFrameOrThrow(frame: Frame): DecodedPng {
   const decoded = decodePng(frame.data);
   if (decoded === null) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.DEVICE_CAPTURE_FAILED,
       `cannot decode the captured PNG (${frame.width}x${frame.height})`,
       { detail: 'decode_failed' },
     );
   }
   if (decoded.width !== frame.width || decoded.height !== frame.height) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.DEVICE_CAPTURE_FAILED,
       `decoded frame is ${decoded.width}x${decoded.height}, header says ${frame.width}x${frame.height}`,
       { detail: 'decode_failed' },
@@ -67,7 +67,7 @@ function assertSameShape(frames: readonly DecodedPng[], what: string): void {
   if (first === undefined) return;
   for (const frame of frames) {
     if (frame.width !== first.width || frame.height !== first.height) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_CAPTURE_FAILED,
         `${what} changed size mid-recording (${first.width}x${first.height} → ${frame.width}x${frame.height}); normalized points would be wrong`,
         { detail: 'frame_size_changed' },

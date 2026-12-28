@@ -1,6 +1,6 @@
 import type { RunMode } from '../../contracts/common.js';
 import type { Frame } from '../../contracts/device.js';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import type {
   BudgetSnapshot,
   PendingSideEffect,
@@ -10,6 +10,7 @@ import type {
 import type { Assertion, AssertionResult, WorkflowRef } from '../../contracts/workflow.js';
 import { ledgerDigest, sha256, stableStringify } from '../loop/integrity.js';
 import type { AssertionEvaluator, Clock, WorkspaceProbe } from '../loop/ports.js';
+import { type ActionJournalEntry, pendingJournalActions } from './checkpoint.js';
 
 /**
  * Run recovery gate (TRD §4.6, §9.3). Recovery is not "continue from the next
@@ -26,6 +27,14 @@ export type CheckpointExpectation = {
   workflowRef?: WorkflowRef;
   /** Last committed Trace seq in the file being resumed. */
   traceSeq?: number;
+  /** Committed Trace prefix (T16): offset and sha256 must match any recorded continuity. */
+  traceIntegrity?: {
+    seq: number;
+    bytes: number;
+    sha256: string;
+  };
+  /** Folded action-journal entries; unresolved external effects block resume. */
+  pendingActions?: readonly ActionJournalEntry[];
 };
 
 /**
@@ -39,13 +48,13 @@ export function assertCheckpointResumable(
   expectation: CheckpointExpectation = {},
 ): void {
   if (checkpoint.schemaVersion !== RESUME_SCHEMA_VERSION) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
       `checkpoint schemaVersion ${checkpoint.schemaVersion} is not supported (expected ${RESUME_SCHEMA_VERSION})`,
     );
   }
   if (expectation.mode !== undefined && checkpoint.mode !== expectation.mode) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
       `checkpoint mode ${checkpoint.mode} does not match the requested ${expectation.mode}`,
     );
@@ -59,30 +68,75 @@ export function assertCheckpointResumable(
       storedRef.version === expectedRef.version &&
       storedRef.contentHash === expectedRef.contentHash);
   if (!sameRef) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
       'checkpoint workflow reference does not match the run being resumed',
     );
   }
   if (ledgerDigest(checkpoint.ledger) !== checkpoint.ledgerHash) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.STORE_CHECKSUM_MISMATCH,
       `checkpoint ${checkpoint.runId}@${checkpoint.seq} ledger does not match its digest`,
     );
   }
   if (expectation.traceSeq !== undefined && checkpoint.traceSeq !== expectation.traceSeq) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.STORE_CHECKSUM_MISMATCH,
       `checkpoint ${checkpoint.runId}@${checkpoint.seq} records trace seq ${checkpoint.traceSeq}, ` +
         `but the trace has ${expectation.traceSeq}`,
     );
   }
-  const pending = findPendingSideEffect(checkpoint);
+  const continuity = checkpoint.continuity;
+  if (continuity !== undefined) {
+    if (continuity.confirmedLedgerHash !== checkpoint.ledgerHash) {
+      throw new CapyAgentError(
+        ERROR.STORE_CHECKSUM_MISMATCH,
+        `checkpoint ${checkpoint.runId}@${checkpoint.seq} continuity ledger hash does not match its ledger`,
+      );
+    }
+    if (continuity.traceSeq !== checkpoint.traceSeq) {
+      throw new CapyAgentError(
+        ERROR.STORE_CHECKSUM_MISMATCH,
+        `checkpoint ${checkpoint.runId}@${checkpoint.seq} continuity trace seq ${continuity.traceSeq} ` +
+          `does not match traceSeq ${checkpoint.traceSeq}`,
+      );
+    }
+  }
+  const integrity = expectation.traceIntegrity;
+  if (integrity !== undefined) {
+    if (integrity.seq !== checkpoint.traceSeq) {
+      throw new CapyAgentError(
+        ERROR.STORE_CHECKSUM_MISMATCH,
+        `checkpoint ${checkpoint.runId}@${checkpoint.seq} records trace seq ${checkpoint.traceSeq}, ` +
+          `but the committed trace has ${integrity.seq}`,
+      );
+    }
+    if (
+      continuity !== undefined &&
+      (continuity.traceBytes !== integrity.bytes || continuity.traceSha256 !== integrity.sha256)
+    ) {
+      throw new CapyAgentError(
+        ERROR.STORE_CHECKSUM_MISMATCH,
+        `checkpoint ${checkpoint.runId}@${checkpoint.seq} trace offset/integrity does not match the trace file`,
+      );
+    }
+  }
+  const pending = pendingSideEffectsOf(checkpoint)[0];
   if (pending !== undefined) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.RUN_RESUME_BLOCKED,
       `run ${checkpoint.runId} cannot resume: step ${pending.stepId} has an unconfirmed ${pending.sideEffect} side effect (status ${pending.status})`,
       { detail: pending.stepId },
+    );
+  }
+  const pendingActions = pendingJournalActions(expectation.pendingActions ?? []);
+  const firstAction = pendingActions[0];
+  if (firstAction !== undefined) {
+    throw new CapyAgentError(
+      ERROR.RUN_RESUME_BLOCKED,
+      `run ${checkpoint.runId} cannot resume: action ${firstAction.actionId} at step ${firstAction.stepId} ` +
+        `has an unresolved ${firstAction.sideEffect} outcome (${firstAction.status})`,
+      { detail: firstAction.actionId },
     );
   }
 }
@@ -124,7 +178,7 @@ export async function resumeRun(args: ResumeArgs): Promise<ResumedRun> {
   assertCheckpointResumable(checkpoint, args.expectation ?? {});
 
   if (!Number.isInteger(args.assertionTimeoutMs) || args.assertionTimeoutMs <= 0) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       `assertionTimeoutMs must be a positive integer, got ${String(args.assertionTimeoutMs)}`,
     );
@@ -149,7 +203,7 @@ export async function resumeRun(args: ResumeArgs): Promise<ResumedRun> {
       .map((result) => result.failure?.reason)
       .filter((reason): reason is string => reason !== undefined)
       .join('; ');
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.WORKFLOW_ASSERTION_FAILED,
       `entry assertions failed after re-observation (${failed.length}/${entryAssertionResults.length})${reasons.length > 0 ? `: ${reasons}` : ''}`,
       { cause: { passed: false, results: entryAssertionResults } },
@@ -190,6 +244,10 @@ export type WorkResumeArgs = {
   signal: AbortSignal;
   /** Last committed Trace seq; the file must stop exactly there. */
   traceSeq?: number;
+  /** Committed Trace prefix offset/integrity (T16). */
+  traceIntegrity?: CheckpointExpectation['traceIntegrity'];
+  /** Folded action-journal entries for this run (T16). */
+  pendingActions?: readonly ActionJournalEntry[];
   expectation?: CheckpointExpectation;
 };
 
@@ -208,13 +266,15 @@ export async function resumeWorkRun(args: WorkResumeArgs): Promise<WorkResumedRu
     ...(args.expectation ?? {}),
     mode: 'work',
     ...(args.traceSeq === undefined ? {} : { traceSeq: args.traceSeq }),
+    ...(args.traceIntegrity === undefined ? {} : { traceIntegrity: args.traceIntegrity }),
+    ...(args.pendingActions === undefined ? {} : { pendingActions: args.pendingActions }),
   });
 
   // TRD §3.9A rule 2: work's re-observation is the workspace precheck.
   await args.probe.run({ workspace, signal: args.signal });
   const digest = sha256(stableStringify(workspace));
   if (checkpoint.envFingerprint !== digest) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
       `checkpoint ${checkpoint.runId}@${checkpoint.seq} was recorded for workspace ${checkpoint.envFingerprint}, ` +
         `but this run resolves to ${digest}`,
@@ -231,11 +291,24 @@ export async function resumeWorkRun(args: WorkResumeArgs): Promise<WorkResumedRu
 }
 
 /**
+ * All still-unconfirmed side effects in one deterministic order (checkpoint
+ * snapshot first, then ledger-only entries), deduplicated by step + digest.
  * An unconfirmed `irreversible` / `dangerous` input blocks resume whether its
  * status is `possibly_executed` or `unknown`: both mean the harness cannot prove
  * the input did not land (TRD §4.3, §4.6 step 5).
  */
-function findPendingSideEffect(checkpoint: RunCheckpoint): PendingSideEffect | undefined {
-  const candidates = [...checkpoint.pendingSideEffects, ...checkpoint.ledger.pendingSideEffects];
-  return candidates.find((effect) => effect.confirmation === 'pending');
+export function pendingSideEffectsOf(checkpoint: RunCheckpoint): PendingSideEffect[] {
+  const seen = new Set<string>();
+  const pending: PendingSideEffect[] = [];
+  for (const effect of [
+    ...checkpoint.pendingSideEffects,
+    ...checkpoint.ledger.pendingSideEffects,
+  ]) {
+    if (effect.confirmation !== 'pending') continue;
+    const key = `${effect.stepId}\u0000${effect.actionDigest}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pending.push(effect);
+  }
+  return pending;
 }

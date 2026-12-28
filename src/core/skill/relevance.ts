@@ -122,6 +122,11 @@ export type SkillSelectionInput = {
   status: SkillStatus;
   /** 已记录的 strength；缺省取 0（只写入快照）。 */
   strength?: number;
+  /** 0.2.0 T24: explicit disable, expiry and account scope filters. */
+  disabled?: boolean;
+  expiresAt?: string;
+  accountAliases?: readonly string[];
+  now?: number;
 };
 
 export type RelevanceOptions = {
@@ -217,6 +222,19 @@ export function hardFilterOf(
 ): HardFilterResult {
   if (input.status === 'archived') return 'archived';
   if (input.status !== 'published') return 'unpublished';
+  if (input.disabled === true || input.manifest.disabled === true) return 'disabled';
+  if (
+    input.expiresAt !== undefined &&
+    input.now !== undefined &&
+    input.now > Date.parse(input.expiresAt)
+  ) {
+    return 'expired';
+  }
+  if (input.accountAliases !== undefined && !isGenericScope(input.accountAliases)) {
+    if (query.accountAlias === undefined || !input.accountAliases.includes(query.accountAlias)) {
+      return 'account_mismatch';
+    }
+  }
   if (!allowedPermissions.includes(input.manifest.permissions)) return 'permission';
   if (!isGenericScope(input.manifest.applicableGames)) {
     if (!input.manifest.applicableGames.includes(query.gameProfileRef.id)) return 'game_mismatch';

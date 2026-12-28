@@ -4,7 +4,7 @@
   "source": "synthetic",
   "schemaVersion": 1,
   "compilerVersion": "1.0.0",
-  "traceSha256": "2dcf9710f9a6178d1863aeb74b9328c45f7ef13106730fe6482db8ee3dddb995",
+  "traceSha256": "28574464bd59e737414630a1d868e84112dcaea83f9200610c4572665e0e12d5",
   "frameSha256": [
     "076524e154f4d646bd906a21a0ac1085e979772dd3a5117c49d4550e12d4c8c3",
     "182fd9e83aeb0de111dc2ddf142c42e52210ee929ebde7847be0f47e44b55b75",
@@ -15,7 +15,7 @@
   "envFingerprint": {
     "schemaVersion": 1,
     "gameProfileRef": {
-      "id": "game.lingyi.golden-syn",
+      "id": "game.capyagent.golden-syn",
       "version": "1.0.0",
       "contentHash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
     },
@@ -51,5 +51,5 @@
     "recordedAt": "2026-12-08T06:59:00.000Z"
   },
   "sanitization": "none",
-  "expectedExecutableHash": "328131c23046fca6b0d3d0111d52036a2a452794efe045714b39b297979eb0ca"
+  "expectedExecutableHash": "88a0d81636a8a3caec749b7146331ecb70f69e3bfe0cd51fa03b14960100a3d3"
 }

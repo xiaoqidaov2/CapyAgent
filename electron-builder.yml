@@ -1,5 +1,5 @@
-appId: com.lingyi.gui
-productName: 灵弈
+appId: com.capyagent.gui
+productName: CapyAgent
 asar: true
 npmRebuild: true
 beforeBuild: scripts/build/before-build.cjs
@@ -12,22 +12,31 @@ files:
   # TRD §8.7 / §8.8：DirectML.dll 不得随包分发（无例外记录时）。
   - "!**/DirectML.dll"
 asarUnpack:
+  - dist/src/shared/capyagent-sandbox.exe
   # 原生绑定与随包 DLL 必须落在 asar 外，Windows 才能 dlopen。
   - dist/node_modules/@maaxyz/maa-node-win32-x64/**/*
+  - dist/node_modules/@napi-rs/keyring-win32-x64-msvc/**/*
 win:
   target:
     - target: nsis
       arch:
         - x64
-  artifactName: lingyi-${version}-setup.${ext}
+  artifactName: CapyAgent-${version}-setup.${ext}
+  icon: build/icon.ico
 nsis:
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  # 0.1.x 安装器的 NSIS GUID（由旧 appId com.lingyi.gui 推导，并经 G4 安装走查确认）。
+  # 复用同一 GUID 让原位升级共享卸载键，安装后只保留一个安装项。
+  guid: d3f15ac5-3b69-557a-8e92-5c75885cbbe1
+  include: build/installer.nsh
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: 灵弈
-  uninstallDisplayName: 灵弈
+  shortcutName: CapyAgent
+  uninstallDisplayName: CapyAgent
   deleteAppDataOnUninstall: false
 # TRD §8.7 安装包清单：许可证全文、声明、LGPL 记录、SBOM、BUILD-INFO 放在安装根目录。
 extraFiles:
@@ -54,6 +63,10 @@ extraFiles:
     to: BUILD-INFO.json
 # TRD §8.7：Maa 运行资源与模板位于 resources/ 下，可被用户替换；ONNX 不入 git。
 extraResources:
+  - from: build/icon.png
+    to: icon.png
+  - from: build/tray.png
+    to: tray.png
   - from: resources/maa
     to: maa
   - from: resources/templates

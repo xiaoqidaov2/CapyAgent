@@ -1,4 +1,4 @@
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 
 /**
  * 人工录制的输入事件层（LY-03、PRD §3.1「人工操作并记录」）。
@@ -65,6 +65,22 @@ export type HookKey = {
   readonly elapsedMs: number;
 };
 
+export type HookWheel = {
+  readonly t: 'wheel';
+  readonly axis: 'horizontal' | 'vertical';
+  /** Signed wheel delta in the native WHEEL_DELTA units (120 per notch). */
+  readonly delta: number;
+  readonly x: number;
+  readonly y: number;
+  readonly cx: number;
+  readonly cy: number;
+  readonly sx: number;
+  readonly sy: number;
+  readonly injected: boolean;
+  readonly at: string;
+  readonly elapsedMs: number;
+};
+
 export type HookStopReason = 'hotkey' | 'stop_file' | 'parent_gone' | 'window_lost';
 
 export type HookStop = {
@@ -82,12 +98,19 @@ export type HookError = {
   readonly at: string;
 };
 
-export type HookEvent = HookStart | HookFocus | HookMouse | HookKey | HookStop | HookError;
+export type HookEvent =
+  | HookStart
+  | HookFocus
+  | HookMouse
+  | HookKey
+  | HookWheel
+  | HookStop
+  | HookError;
 
 /* ------------------------------------------------------------------ parsing */
 
 function fail(field: string, problem: string, line: string): never {
-  throw new LingyiError(
+  throw new CapyAgentError(
     ERROR.CONTRACT_VALIDATION_FAILED,
     `input hook event is invalid at ${field}: ${problem} (line: ${line.slice(0, 200)})`,
   );
@@ -149,7 +172,7 @@ export function parseHookLine(line: string): HookEvent | undefined {
   try {
     raw = JSON.parse(text);
   } catch (cause) {
-    throw new LingyiError(ERROR.CONTRACT_VALIDATION_FAILED, 'input hook line is not JSON', {
+    throw new CapyAgentError(ERROR.CONTRACT_VALIDATION_FAILED, 'input hook line is not JSON', {
       cause,
       detail: 'hook_line_invalid',
     });
@@ -211,6 +234,26 @@ export function parseHookLine(line: string): HookEvent | undefined {
         at: readTimestamp(source, 'at', text),
         elapsedMs: readNumber(source, 'elapsedMs', text, { int: true, min: 0 }),
       };
+    case 'wheel': {
+      const axis = readString(source, 'axis', text);
+      if (axis !== 'horizontal' && axis !== 'vertical') {
+        fail('axis', `unknown wheel axis ${JSON.stringify(axis)}`, text);
+      }
+      return {
+        t: 'wheel',
+        axis,
+        delta: readNumber(source, 'delta', text, { int: true, min: -12000, max: 12000 }),
+        x: readNumber(source, 'x', text, { min: 0, max: 1 }),
+        y: readNumber(source, 'y', text, { min: 0, max: 1 }),
+        cx: readNumber(source, 'cx', text, { int: true }),
+        cy: readNumber(source, 'cy', text, { int: true }),
+        sx: readNumber(source, 'sx', text, { int: true }),
+        sy: readNumber(source, 'sy', text, { int: true }),
+        injected: readBoolean(source, 'injected', text),
+        at: readTimestamp(source, 'at', text),
+        elapsedMs: readNumber(source, 'elapsedMs', text, { int: true, min: 0 }),
+      };
+    }
     case 'stop': {
       const reason = readString(source, 'reason', text);
       if (
@@ -318,6 +361,24 @@ export type MappedInput =
   | {
       readonly kind: 'tap';
       readonly point: { readonly x: number; readonly y: number };
+      readonly button?: 'left' | 'right' | 'middle';
+      readonly count?: 1 | 2;
+      readonly startedAtMs: number;
+      readonly endedAtMs: number;
+    }
+  | {
+      readonly kind: 'drag';
+      readonly from: { readonly x: number; readonly y: number };
+      readonly to: { readonly x: number; readonly y: number };
+      readonly button: 'left' | 'right' | 'middle';
+      readonly startedAtMs: number;
+      readonly endedAtMs: number;
+    }
+  | {
+      readonly kind: 'wheel';
+      readonly point: { readonly x: number; readonly y: number };
+      readonly axis: 'horizontal' | 'vertical';
+      readonly steps: number;
       readonly startedAtMs: number;
       readonly endedAtMs: number;
     }
@@ -337,7 +398,7 @@ export type MapperStats = {
   /** 注入事件（SendInput / 宏）默认不算人工输入。 */
   ignoredInjected: number;
   ignoredPointer: number;
-  /** 按下与抬起不在同一处：录不到拖拽，显式计数而不是当成点击。 */
+  /** 按下与抬起不在同一处：legacy counter kept at 0; drags now record. */
   ignoredDrags: number;
   ignoredModifierOnly: number;
   unsupportedChords: number;
@@ -347,6 +408,9 @@ export type MapperStats = {
   /** 按下后没等到抬起的点击。 */
   droppedClicks: number;
   focusLost: number;
+  /** Drags and wheel actions recorded (optional for older fixtures). */
+  drags?: number;
+  wheels?: number;
 };
 
 export type MapperOptions = {
@@ -358,6 +422,11 @@ export type MapperOptions = {
   readonly debounceMs?: number;
   /** 按下与抬起相距超过它（归一化）就不是点击。 */
   readonly dragThreshold?: number;
+  /**
+   * Two taps on the same button/point within this window become one `count: 2`
+   * tap. 0 (default) emits every tap immediately; recording enables it.
+   */
+  readonly doubleClickMs?: number;
 };
 
 type HeldKey = { readonly vk: number; readonly name: string | null; readonly at: number };
@@ -366,6 +435,10 @@ type PendingClick = {
   readonly y: number;
   readonly at: number;
   readonly button: 'left' | 'right' | 'middle';
+};
+type PendingTap = {
+  readonly action: Extract<MappedInput, { kind: 'tap' }>;
+  readonly endedAtMs: number;
 };
 
 const DEFAULT_WAIT_THRESHOLD_MS = 500;
@@ -381,11 +454,13 @@ export class InputEventMapper {
   private readonly waitThresholdMs: number;
   private readonly debounceMs: number;
   private readonly dragThreshold: number;
+  private readonly doubleClickMs: number;
 
   private readonly held: HeldKey[] = [];
   /** 当前和弦里按下的全部键（按下顺序），最后一个抬键时整段收尾。 */
   private chordKeys: HeldKey[] = [];
-  private pendingClick: PendingClick | undefined;
+  private readonly pendingClicks = new Map<'left' | 'right' | 'middle', PendingClick>();
+  private pendingTap: PendingTap | undefined;
   private focused = false;
   private lastActionEndMs: number | undefined;
 
@@ -403,6 +478,8 @@ export class InputEventMapper {
     droppedHeldKeys: 0,
     droppedClicks: 0,
     focusLost: 0,
+    drags: 0,
+    wheels: 0,
   };
 
   constructor(options: MapperOptions = {}) {
@@ -410,6 +487,7 @@ export class InputEventMapper {
     this.waitThresholdMs = options.waitThresholdMs ?? DEFAULT_WAIT_THRESHOLD_MS;
     this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.dragThreshold = options.dragThreshold ?? DEFAULT_DRAG_THRESHOLD;
+    this.doubleClickMs = options.doubleClickMs ?? 0;
   }
 
   stats(): MapperStats {
@@ -422,22 +500,26 @@ export class InputEventMapper {
     switch (event.t) {
       case 'start':
         return [];
-      case 'focus':
+      case 'focus': {
         if (event.focused) {
           this.focused = true;
           return [];
         }
         this.focused = false;
         this.counters.focusLost += 1;
+        const flushed = this.takePendingTap();
         this.dropIncomplete();
-        return [];
+        return flushed;
+      }
       case 'mouse':
         return this.onMouse(event);
       case 'key':
-        return this.onKey(event);
+        return [...this.takePendingTap(), ...this.onKey(event)];
+      case 'wheel':
+        return [...this.takePendingTap(), ...this.onWheel(event)];
       case 'stop':
       case 'error':
-        return [];
+        return [...this.takePendingTap()];
     }
   }
 
@@ -448,32 +530,36 @@ export class InputEventMapper {
    * `wait`：那段时间真的没人动，且它让「等待」在只有三个动作的录制里也能出现。
    */
   finish(atMs?: number): MappedInput[] {
+    const out = this.takePendingTap();
     this.dropIncomplete();
     const last = this.lastActionEndMs;
-    if (atMs === undefined || last === undefined) return [];
-    if (atMs - last < this.waitThresholdMs) return [];
+    if (atMs === undefined || last === undefined) return out;
+    if (atMs - last < this.waitThresholdMs) return out;
     this.counters.waits += 1;
     this.lastActionEndMs = atMs;
-    return [{ kind: 'wait', startedAtMs: last, endedAtMs: atMs }];
+    out.push({ kind: 'wait', startedAtMs: last, endedAtMs: atMs });
+    return out;
+  }
+
+  private takePendingTap(): MappedInput[] {
+    const pending = this.pendingTap;
+    if (pending === undefined) return [];
+    this.pendingTap = undefined;
+    this.counters.taps += 1;
+    return this.emit(pending.action);
   }
 
   private dropIncomplete(): void {
     this.counters.droppedHeldKeys += this.held.length;
     this.held.length = 0;
     this.chordKeys = [];
-    if (this.pendingClick !== undefined) {
-      this.counters.droppedClicks += 1;
-      this.pendingClick = undefined;
-    }
+    this.counters.droppedClicks += this.pendingClicks.size;
+    this.pendingClicks.clear();
   }
 
   private onMouse(event: HookMouse): MappedInput[] {
     if (event.injected && !this.includeInjected) {
       this.counters.ignoredInjected += 1;
-      return [];
-    }
-    if (event.button !== 'left') {
-      this.counters.ignoredPointer += 1;
       return [];
     }
     if (!this.focused) {
@@ -483,42 +569,121 @@ export class InputEventMapper {
     }
 
     if (event.down) {
-      if (this.pendingClick !== undefined) {
-        if (event.elapsedMs - this.pendingClick.at < this.debounceMs) {
+      const existing = this.pendingClicks.get(event.button);
+      if (existing !== undefined) {
+        if (event.elapsedMs - existing.at < this.debounceMs) {
           return [];
         }
         // 上一次按下没有等到抬起：窗口在中间失焦或事件丢了。丢掉它，别把两次点击
         // 合成一次。
         this.counters.droppedClicks += 1;
-        this.pendingClick = undefined;
+        this.pendingClicks.delete(event.button);
       }
-      this.pendingClick = {
+      this.pendingClicks.set(event.button, {
         x: event.x,
         y: event.y,
         at: event.elapsedMs,
         button: event.button,
-      };
+      });
       return [];
     }
 
-    const pending = this.pendingClick;
+    const pending = this.pendingClicks.get(event.button);
     if (pending === undefined) return [];
-    this.pendingClick = undefined;
+    this.pendingClicks.delete(event.button);
 
     const distance = Math.hypot(event.x - pending.x, event.y - pending.y);
     if (distance > this.dragThreshold) {
-      this.counters.ignoredDrags += 1;
-      return [];
+      const drag: MappedInput = {
+        kind: 'drag',
+        from: { x: pending.x, y: pending.y },
+        to: { x: event.x, y: event.y },
+        button: pending.button,
+        startedAtMs: pending.at,
+        endedAtMs: event.elapsedMs,
+      };
+      this.counters.drags = (this.counters.drags ?? 0) + 1;
+      return [...this.takePendingTap(), ...this.emit(drag)];
     }
 
-    const action: MappedInput = {
+    const tap: Extract<MappedInput, { kind: 'tap' }> = {
       kind: 'tap',
       point: { x: pending.x, y: pending.y },
+      ...(pending.button === 'left' ? {} : { button: pending.button }),
       startedAtMs: pending.at,
       endedAtMs: event.elapsedMs,
     };
-    this.counters.taps += 1;
-    return this.emit(action);
+    return this.completeTap(tap);
+  }
+
+  private completeTap(tap: Extract<MappedInput, { kind: 'tap' }>): MappedInput[] {
+    if (this.doubleClickMs <= 0) {
+      this.counters.taps += 1;
+      return this.emit(tap);
+    }
+    const pending = this.pendingTap;
+    if (pending === undefined) {
+      this.pendingTap = { action: tap, endedAtMs: tap.endedAtMs };
+      return [];
+    }
+    const sameButton = (pending.action.button ?? 'left') === (tap.button ?? 'left');
+    const distance = Math.hypot(
+      pending.action.point.x - tap.point.x,
+      pending.action.point.y - tap.point.y,
+    );
+    if (
+      sameButton &&
+      distance <= this.dragThreshold &&
+      tap.endedAtMs - pending.endedAtMs <= this.doubleClickMs
+    ) {
+      this.pendingTap = undefined;
+      const combined: Extract<MappedInput, { kind: 'tap' }> = {
+        ...pending.action,
+        count: 2,
+        startedAtMs: pending.action.startedAtMs,
+        endedAtMs: tap.endedAtMs,
+      };
+      this.counters.taps += 1;
+      return this.emit(combined);
+    }
+    const flushed = this.takePendingTap();
+    this.pendingTap = { action: tap, endedAtMs: tap.endedAtMs };
+    return flushed;
+  }
+
+  private onWheel(event: HookWheel): MappedInput[] {
+    if (event.injected && !this.includeInjected) {
+      this.counters.ignoredInjected += 1;
+      return [];
+    }
+    if (!this.focused) {
+      this.counters.ignoredPointer += 1;
+      return [];
+    }
+    const rawSteps = Math.trunc(event.delta / 120);
+    if (rawSteps === 0) {
+      this.counters.ignoredPointer += 1;
+      return [];
+    }
+    const out: MappedInput[] = [];
+    let remaining = rawSteps;
+    const sign = Math.sign(remaining);
+    while (remaining !== 0) {
+      const magnitude = Math.min(12, Math.abs(remaining));
+      const steps = sign * magnitude;
+      const action: MappedInput = {
+        kind: 'wheel',
+        point: { x: event.x, y: event.y },
+        axis: event.axis,
+        steps,
+        startedAtMs: event.elapsedMs,
+        endedAtMs: event.elapsedMs,
+      };
+      this.counters.wheels = (this.counters.wheels ?? 0) + 1;
+      out.push(...this.emit(action));
+      remaining -= steps;
+    }
+    return out;
   }
 
   private onKey(event: HookKey): MappedInput[] {

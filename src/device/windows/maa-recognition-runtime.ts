@@ -3,7 +3,7 @@ import { access, readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
-import { ERROR, LingyiError, messageOf } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR, messageOf } from '../../contracts/errors.js';
 import type { Recognizer } from '../../contracts/recognition.js';
 import { MAA_JOB_SUCCEEDED, toMaaImageBuffer } from './maa-recognition-mapping.js';
 import {
@@ -40,7 +40,7 @@ export type MaaRecognitionModuleLike = {
 export type MaaRecognitionRuntimeOptions = {
   /** 默认 `<cwd>/resources/templates`。 */
   readonly templatesDir?: string;
-  /** 默认 `LINGYI_OCR_MODELS`，否则 `<cwd>/resources/maa/ocr`。 */
+  /** 默认 `CAPYAGENT_OCR_MODELS`，否则 `<cwd>/resources/maa/ocr`。 */
   readonly ocrModelDir?: string;
   /** 测试注入；缺省 `require('@maaxyz/maa-node')`。 */
   readonly maaModule?: MaaRecognitionModuleLike;
@@ -67,7 +67,7 @@ function isMissingPath(error: unknown): boolean {
 }
 
 function defaultOcrModelDir(): string {
-  const configured = process.env.LINGYI_OCR_MODELS?.trim();
+  const configured = process.env.CAPYAGENT_OCR_MODELS?.trim();
   return configured !== undefined && configured.length > 0
     ? resolve(configured)
     : resolve(process.cwd(), 'resources', 'maa', 'ocr');
@@ -78,7 +78,7 @@ function loadMaaModule(): MaaRecognitionModuleLike {
     const require = createRequire(import.meta.url);
     return require('@maaxyz/maa-node') as MaaRecognitionModuleLike;
   } catch (error) {
-    throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node', {
+    throw new CapyAgentError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node', {
       cause: error,
     });
   }
@@ -93,7 +93,7 @@ async function registerTemplates(
     entries = await readdir(templatesDir, { withFileTypes: true });
   } catch (error) {
     if (isMissingPath(error)) return [];
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.DEVICE_RECOGNITION_TEMPLATE_MISSING,
       `failed to read templates directory ${templatesDir}: ${messageOf(error)}`,
       { detail: 'template_load_failed', cause: error },
@@ -111,7 +111,7 @@ async function registerTemplates(
     try {
       bytes = new Uint8Array(await readFile(join(templatesDir, file)));
     } catch (error) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_RECOGNITION_TEMPLATE_MISSING,
         `failed to read template ${file} in ${templatesDir}: ${messageOf(error)}`,
         { detail: 'template_load_failed', cause: error },
@@ -120,7 +120,7 @@ async function registerTemplates(
     try {
       resource.override_image(templateId, toMaaImageBuffer(bytes));
     } catch (error) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_RECOGNITION_TEMPLATE_MISSING,
         `failed to register template ${file} in ${templatesDir}: ${messageOf(error)}`,
         { detail: 'template_load_failed', cause: error },
@@ -191,7 +191,7 @@ export async function createMaaRecognitionRuntime(
     tasker = new maa.Tasker();
   } catch (error) {
     resource.destroy();
-    throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to create Maa Tasker', {
+    throw new CapyAgentError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to create Maa Tasker', {
       cause: error,
     });
   }

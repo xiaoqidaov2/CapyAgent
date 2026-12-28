@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { TestContext } from 'node:test';
 import test from 'node:test';
 import { z } from 'zod';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { AssetStore } from '../../src/core/store/asset-store.js';
 import { SETTINGS_AUDIT_FILE } from '../../src/core/store/settings-store.js';
 import { createRouter } from '../../src/main/ipc/router.js';
@@ -24,7 +24,7 @@ const SINK: EventSink = { runEvent: () => undefined, capabilityEvent: () => unde
 const CLOCK = { now: () => 1_767_000_000_000 };
 
 async function tempRoot(t: TestContext): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-asset-settings-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-asset-settings-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
   });
@@ -129,12 +129,12 @@ test('asset:get / asset:versions 对不存在的资产报 STORE_VERSION_NOT_FOUN
     await assert.rejects(
       () => gui.getAsset({ assetId: 'skill.missing' }),
       (error: unknown) =>
-        error instanceof LingyiError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
+        error instanceof CapyAgentError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
     );
     await assert.rejects(
       () => gui.assetVersions({ assetId: 'skill.missing' }),
       (error: unknown) =>
-        error instanceof LingyiError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
+        error instanceof CapyAgentError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
     );
   } finally {
     await gui.dispose();
@@ -167,18 +167,15 @@ test('settings get/set：默认值、写入与 gui 审计', async (t) => {
   try {
     const initial = await gui.getSettings({});
     assert.equal(initial.language, 'zh-CN');
-    assert.equal(initial.defaultBudget.maxSteps, 12);
 
     const updated = await gui.setSettings({
       modelProfileName: '本地模型',
-      defaultBudget: { maxSteps: 30, maxDurationMs: 600_000, maxTokens: 200_000 },
     });
     assert.equal(updated.modelProfileName, '本地模型');
-    assert.equal(updated.defaultBudget.maxSteps, 30);
 
     const audit = await readFile(path.join(root, SETTINGS_AUDIT_FILE), 'utf8');
     assert.match(audit, /"who":"gui"/);
-    assert.match(audit, /"changed":\["modelProfileName","defaultBudget"\]/);
+    assert.match(audit, /"changed":\["modelProfileName"\]/);
   } finally {
     await gui.dispose();
   }
@@ -197,16 +194,16 @@ test('路由：非法 kind 在入口被拒，演示服务明确拒绝 settings �
   const dispatch = async (channel: string, payload: unknown) =>
     envelope.parse(await router.dispatch(channel, { requestId: 'r', payload }));
 
-  const badKind = await dispatch('lingyi:asset:list', { kind: 'profile' });
+  const badKind = await dispatch('capyagent:asset:list', { kind: 'profile' });
   assert.equal(badKind.ok, false);
   assert.equal(badKind.code, ERROR.IPC_PAYLOAD_INVALID);
 
-  assert.equal((await dispatch('lingyi:asset:list', {})).ok, true);
+  assert.equal((await dispatch('capyagent:asset:list', {})).ok, true);
 
-  const written = await dispatch('lingyi:settings:set', { language: 'zh-CN' });
+  const written = await dispatch('capyagent:settings:set', { language: 'zh-CN' });
   assert.equal(written.ok, false);
   assert.equal(written.code, ERROR.CONTRACT_PARAM_INVALID);
   assert.match(written.message ?? '', /演示模式/);
 
-  assert.equal((await dispatch('lingyi:settings:get', {})).ok, true);
+  assert.equal((await dispatch('capyagent:settings:get', {})).ok, true);
 });

@@ -1,6 +1,6 @@
 # LGPL-3.0 合规与替换说明（G4）
 
-本文件说明灵弈如何满足 MaaFramework 的 LGPL-3.0 分发义务。机器可读记录是
+本文件说明CapyAgent如何满足 MaaFramework 的 LGPL-3.0 分发义务。机器可读记录是
 `LGPL-COMPLIANCE.json`；逐文件哈希在 `BUILD-INFO.json`；第三方声明在
 `THIRD_PARTY_NOTICES.md`。
 
@@ -9,9 +9,9 @@
 - 组件：MaaFramework **v5.14.2**（`@maaxyz/maa-node` 5.14.2 的 Windows x64 平台包）
 - 形式：`bundled_binary`，随安装包分发未修改的官方二进制
 - 链接：`dynamic_link`。`MaaNode.node`（N-API 绑定）在运行时动态加载
-  `MaaFramework.dll` 及其同级 DLL；灵弈主程序不静态链接 MaaFramework
+  `MaaFramework.dll` 及其同级 DLL；CapyAgent主程序不静态链接 MaaFramework
 - 进程：Electron 主进程内加载（`in_process`）
-- 修改：无。灵弈未改源码、未打补丁、未重编译
+- 修改：无。CapyAgent未改源码、未打补丁、未重编译
 
 ## 2. 文件位置
 
@@ -45,12 +45,12 @@ TRD §8.7 的 `resources/maa/` 行按此实现：模型、许可、来源说明�
 
 ## 4. 对应源码（LGPL-3.0 §4(d)）
 
-灵弈因分发 MaaFramework 二进制而承担源码提供义务，在此给出**精确版本**的书面要约：
+CapyAgent因分发 MaaFramework 二进制而承担源码提供义务，在此给出**精确版本**的书面要约：
 
 - 源码归档：<https://github.com/MaaXYZ/MaaFramework/archive/refs/tags/v5.14.2.tar.gz>
 - 源码标签：<https://github.com/MaaXYZ/MaaFramework/tree/v5.14.2>
-- 构建说明：该标签下上游 CMake 工程与 `docs/` 构建文档；灵弈不附加补丁
-- 获取协助：<https://github.com/xiaoqidaov2/lingyi/issues>
+- 构建说明：该标签下上游 CMake 工程与 `docs/` 构建文档；CapyAgent不附加补丁
+- 获取协助：<https://github.com/xiaoqidaov2/capyagent/issues>
 
 要约只指向 v5.14.2，不指向 `latest`。完整文本见 `THIRD_PARTY_NOTICES.md`。
 
@@ -65,7 +65,7 @@ node scripts/accept/replace-check.mjs
 
 步骤与判据：
 
-1. 原样 `灵弈.exe --smoke` → 退出 0，Maa 版本可读；
+1. 原样 `CapyAgent.exe --smoke` → 退出 0，Maa 版本可读；
 2. 用 `node_modules/@maaxyz/maa-node-win32-x64/MaaFramework.dll` 同版本副本覆盖
    产物内 DLL → 哈希一致，冒烟仍退出 0；
 3. 用同长度垃圾字节覆盖同一路径 → 冒烟**必须失败**（证明运行时确实加载该文件，

@@ -4,7 +4,7 @@
  *
  * 先 `npm run build`，再：
  *   node scripts/dev/recognize-probe.mjs --image shot.png \
- *     --template crop.png --template-id probe --text LINGYI --color '#2078C8'
+ *     --template crop.png --template-id probe --text CAPYAGENT --color '#2078C8'
  *
  * 不传 --image 时按窗口截图：
  *   node scripts/dev/recognize-probe.mjs --title 记事本 --save-shot .tmp-ocr/window.png
@@ -273,7 +273,7 @@ async function main() {
   let templatesDir;
   let tempTemplatesDir;
   if (options.template !== undefined) {
-    tempTemplatesDir = await mkdtemp(path.join(tmpdir(), 'lingyi-recognition-'));
+    tempTemplatesDir = await mkdtemp(path.join(tmpdir(), 'capyagent-recognition-'));
     templatesDir = tempTemplatesDir;
     await writeFile(
       path.join(templatesDir, `${options.templateId}.png`),
@@ -283,7 +283,7 @@ async function main() {
   const ocrModelDir =
     options.ocrDir ??
     path.resolve(
-      process.env.LINGYI_OCR_MODELS?.trim() || path.join(ROOT, 'resources', 'maa', 'ocr'),
+      process.env.CAPYAGENT_OCR_MODELS?.trim() || path.join(ROOT, 'resources', 'maa', 'ocr'),
     );
 
   const report = {

@@ -1,5 +1,5 @@
-灵弈 (LingYi)
-Copyright 2026 灵弈 (LingYi) contributors
+CapyAgent
+Copyright 2026 CapyAgent contributors
 
 本产品包含第三方组件。完整声明见安装根目录的 THIRD_PARTY_NOTICES.md
 （仓库内为 compliance/THIRD_PARTY_NOTICES.md），许可证全文见 LICENSES/。
@@ -8,4 +8,5 @@ Copyright 2026 灵弈 (LingYi) contributors
 合规记录见 LGPL-COMPLIANCE.json 与 LGPL-COMPLIANCE.md，对应源码要约见
 THIRD_PARTY_NOTICES.md 的 LGPL-3.0 §4(d) 一节。
 
-源代码仓库：https://github.com/xiaoqidaov2/lingyi
+旧仓库历史地址：https://github.com/xiaoqidaov2/lingyi
+当前仓库：https://github.com/xiaoqidaov2/CapyAgent

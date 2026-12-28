@@ -18,7 +18,7 @@ import type {
   WindowState,
   WindowSummary,
 } from '../../src/contracts/device.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { HostPort, LaunchResult } from '../../src/contracts/host.js';
 import type { RunEvent } from '../../src/contracts/run.js';
 import { FakeClock } from '../loop/fixtures.js';
@@ -65,7 +65,7 @@ function bindingOf(window: WindowSummary, bindingId: string): WindowBinding {
 }
 
 type DeviceBehaviour = {
-  /** 每次 `listWindows` 调用的返回；抛出 LingyiError 表示“没找到”。 */
+  /** 每次 `listWindows` 调用的返回；抛出 CapyAgentError 表示“没找到”。 */
   windows: () => WindowSummary[];
 };
 
@@ -97,7 +97,7 @@ class GateDevice implements DevicePort {
   async bind(target: { hwndHex: string }): Promise<WindowBinding> {
     this.calls.push(`bind:${target.hwndHex}`);
     const window = this.behaviour.windows().find((entry) => entry.hwndHex === target.hwndHex);
-    if (window === undefined) throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'gone');
+    if (window === undefined) throw new CapyAgentError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'gone');
     return bindingOf(window, 'binding-1');
   }
 
@@ -264,7 +264,7 @@ test('a missing window is not fatal: launch, poll, then bind', async () => {
   const window = summary();
   const device = new GateDevice({
     windows: () => {
-      if (!visible) throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
+      if (!visible) throw new CapyAgentError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
       return [window];
     },
   });
@@ -294,7 +294,7 @@ test('the freshly launched pid wins when the same process name is still around',
   let visible = false;
   const device = new GateDevice({
     windows: () => {
-      if (!visible) throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
+      if (!visible) throw new CapyAgentError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
       return [stale, fresh];
     },
   });
@@ -319,7 +319,7 @@ test('the freshly launched pid wins when the same process name is still around',
 test('the window timeout carries DEVICE_WINDOW_NOT_FOUND after the declared budget', async () => {
   const device = new GateDevice({
     windows: () => {
-      throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
+      throw new CapyAgentError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
     },
   });
   const host = new FakeHost();
@@ -335,7 +335,7 @@ test('the window timeout carries DEVICE_WINDOW_NOT_FOUND after the declared budg
       sleep: async () => undefined,
     }),
     (error: unknown) =>
-      error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_NOT_FOUND,
+      error instanceof CapyAgentError && error.code === ERROR.DEVICE_WINDOW_NOT_FOUND,
   );
   assert.equal(host.launches.length, 1);
 });
@@ -343,7 +343,7 @@ test('the window timeout carries DEVICE_WINDOW_NOT_FOUND after the declared budg
 test('a real device error is not mistaken for “no window yet”', async () => {
   const device = new GateDevice({
     windows: () => {
-      throw new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'screen capture is broken');
+      throw new CapyAgentError(ERROR.DEVICE_CAPTURE_FAILED, 'screen capture is broken');
     },
   });
   const host = new FakeHost();
@@ -357,7 +357,8 @@ test('a real device error is not mistaken for “no window yet”', async () => 
       clock: new FakeClock(5),
       sleep: async () => undefined,
     }),
-    (error: unknown) => error instanceof LingyiError && error.code === ERROR.DEVICE_CAPTURE_FAILED,
+    (error: unknown) =>
+      error instanceof CapyAgentError && error.code === ERROR.DEVICE_CAPTURE_FAILED,
   );
   assert.deepEqual(host.launches, [], 'a broken device must not trigger a launch');
 });
@@ -379,7 +380,7 @@ function coldLaunchFixture(frames: readonly StableFrame[]): {
   const window = summary();
   const device = new GateDevice({
     windows: () => {
-      if (!visible) throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
+      if (!visible) throw new CapyAgentError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
       return [window];
     },
   });
@@ -486,7 +487,7 @@ test('a launched window whose geometry changes during the wait is re-bound', asy
   let visible = false;
   const device = new GateDevice({
     windows: () => {
-      if (!visible) throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
+      if (!visible) throw new CapyAgentError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
       return [current];
     },
   });
@@ -546,4 +547,105 @@ test('a reused window emits no readiness event and takes no screenshot', async (
   assert.equal(result.readiness, null);
   assert.equal(device.stableCalls, 0);
   assert.deepEqual(events, []);
+});
+
+test('a launcher PID that disappears still resolves its newly created child window', async () => {
+  let visible = false;
+  const child = summary({ hwndHex: '0x000000000000C001', pid: 4242, title: 'Child Game' });
+  const device = new GateDevice({
+    windows: () => {
+      if (!visible) throw new CapyAgentError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
+      return [child];
+    },
+  });
+  const host = new FakeHost();
+  host.launchResult = { pid: 9999, executable: 'launcher.exe' };
+  host.onLaunch = () => {
+    visible = true;
+  };
+
+  const result = await ensureBoundWindow({
+    device,
+    host,
+    gameProfileRef: GAME_REF,
+    options: options(),
+    clock: new FakeClock(5),
+    sleep: async () => undefined,
+  });
+
+  assert.equal(result.launched, true);
+  assert.equal(result.binding.pid, 4242);
+  assert.equal(result.binding.hwndHex, child.hwndHex);
+  assert.equal(device.calls.includes('bind:0x000000000000C001'), true);
+});
+
+test('a pre-existing same-name window is never returned as a launch fallback', async () => {
+  const stale = summary({ hwndHex: '0xDEAD', pid: 1111, title: 'old game' });
+  let visible = false;
+  const device = new GateDevice({
+    windows: () => {
+      if (!visible) {
+        // Hidden pre-launch: not bindable yet, but its identity is in the baseline.
+        return [
+          summary({
+            hwndHex: '0xDEAD',
+            pid: 1111,
+            title: 'old game',
+            clientArea: { width: 0, height: 0 },
+          }),
+        ];
+      }
+      return [stale];
+    },
+  });
+  const host = new FakeHost();
+  host.launchResult = { pid: 9999, executable: 'launcher.exe' };
+  host.onLaunch = () => {
+    visible = true;
+  };
+
+  await assert.rejects(
+    ensureBoundWindow({
+      device,
+      host,
+      gameProfileRef: GAME_REF,
+      options: { ...options(), timeoutMs: 30 },
+      clock: new FakeClock(10),
+      sleep: async () => undefined,
+    }),
+    (error: unknown) =>
+      error instanceof CapyAgentError && error.code === ERROR.DEVICE_WINDOW_NOT_FOUND,
+  );
+  assert.equal(
+    device.calls.some((call) => call.startsWith('bind:')),
+    false,
+  );
+});
+
+test('bootstrap polling is cancellable after launch', async () => {
+  const controller = new AbortController();
+  const device = new GateDevice({
+    windows: () => {
+      throw new CapyAgentError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches');
+    },
+  });
+  const host = new FakeHost();
+
+  await assert.rejects(
+    ensureBoundWindow({
+      device,
+      host,
+      gameProfileRef: GAME_REF,
+      options: { ...options(), timeoutMs: 10_000 },
+      clock: new FakeClock(10),
+      sleep: async () => controller.abort(),
+      signal: controller.signal,
+    }),
+    (error: unknown) => error instanceof CapyAgentError && error.code === ERROR.DEVICE_CANCELLED,
+  );
+  assert.equal(host.launches.length, 1);
+  assert.equal(
+    device.calls.some((call) => call.startsWith('bind:')),
+    false,
+  );
 });

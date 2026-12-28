@@ -394,24 +394,24 @@
       "id": "F-25",
       "gate": "G1",
       "rerunGate": "G1",
-      "injectPoint": "预算：步数 / 时长 / token / 费用分别耗尽（四组）",
-      "expected": "BUDGET_EXCEEDED / 对应 detail",
+      "injectPoint": "长任务、跨重启累计用量与未知费率",
+      "expected": "任务继续执行，用量不重置、不重复，未知费用不计为零",
       "tests": [
         {
           "file": "test/loop/loop.test.ts",
-          "name": "budget exhaustion by steps ends in BudgetExhausted after the last allowed round"
+          "name": "a run can start and resume beyond historical limits while retaining usage"
         },
         {
-          "file": "test/loop/loop.test.ts",
-          "name": "budget exhaustion by duration is checked before the next decision"
+          "file": "test/loop/attempt-ledger.test.ts",
+          "name": "unknown price makes costUsed null while knownSubtotal stays non-zero"
         },
         {
-          "file": "test/loop/loop.test.ts",
-          "name": "budget exhaustion by tokens counts every model call usage"
+          "file": "test/loop/attempt-ledger.test.ts",
+          "name": "recovers legacy attempt records and usage metadata without restoring their limits"
         },
         {
-          "file": "test/loop/loop.test.ts",
-          "name": "budget exhaustion by cost uses reported pricing only"
+          "file": "test/workflow/max-steps.test.ts",
+          "name": "workflow processes every expanded action beyond a thousand, including the tail"
         }
       ]
     },

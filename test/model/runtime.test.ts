@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import type { DecisionInput } from '../../src/contracts/model.js';
+import { sessionCredentialFromEnv, sessionCredentialMatches } from '../../src/model/config.js';
+import { fetchModelEndpoint } from '../../src/model/endpoint-fetch.js';
 import { extractJsonObject, PiModelPort } from '../../src/model/port.js';
 import { createModelRuntime } from '../../src/model/runtime.js';
 
@@ -13,7 +15,7 @@ import { createModelRuntime } from '../../src/model/runtime.js';
  *
  * 不联网：起一个本机 HTTP 服务假装 OpenAI 兼容端点，验证
  *   1. `GET /models` 真的被调用，列表真的被解析；
- *   2. `auto` 按偏好选中 `deepseek-flash`，显式 id 精确匹配，未知 id 报错；
+ *   2. `auto` 按能力/稳定 ID 选择，显式 id 精确匹配，未知 id 报错；
  *   3. `POST /chat/completions` 的请求形状（system + user，user 带 image part）；
  *   4. 模型返回的 JSON 被解成 `AgentAction`；
  *   5. 非 JSON 回复重试一次后报 `MODEL_PARSE_FAILED`。
@@ -35,7 +37,12 @@ function closeServer(server: Server): Promise<void> {
 }
 
 function startStub(
-  args: { models?: string[]; replies?: string[] } = {},
+  args: {
+    models?: (string | Record<string, unknown>)[];
+    replies?: string[];
+    modelsStatus?: number;
+    redirectChat?: boolean;
+  } = {},
 ): Promise<{ server: Server; baseUrl: string; captured: Captured; close: () => Promise<void> }> {
   const captured: Captured = { modelListPath: '', chatBodies: [], authHeaders: [] };
   const models = args.models ?? ['deepseek-flash', 'deepseek-v4-pro'];
@@ -49,9 +56,19 @@ function startStub(
     captured.authHeaders.push(req.headers.authorization);
     if (req.method === 'GET' && url.endsWith('/models')) {
       captured.modelListPath = url;
+      if (args.modelsStatus !== undefined && args.modelsStatus !== 200) {
+        res.writeHead(args.modelsStatus, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: `HTTP ${args.modelsStatus}` } }));
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(
-        JSON.stringify({ object: 'list', data: models.map((id) => ({ id, object: 'model' })) }),
+        JSON.stringify({
+          object: 'list',
+          data: models.map((entry) =>
+            typeof entry === 'string' ? { id: entry, object: 'model' } : entry,
+          ),
+        }),
       );
       return;
     }
@@ -61,10 +78,35 @@ function startStub(
         body += chunk;
       });
       req.on('end', () => {
+        let parsed: Record<string, unknown> = {};
         try {
-          captured.chatBodies.push(JSON.parse(body) as Record<string, unknown>);
+          parsed = JSON.parse(body) as Record<string, unknown>;
+          captured.chatBodies.push(parsed);
         } catch {
           captured.chatBodies.push({ raw: body });
+        }
+        if (args.redirectChat === true && url === '/chat/completions') {
+          res.writeHead(307, { location: '/other/chat/completions' });
+          res.end();
+          return;
+        }
+        if (parsed.stream === false) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'chatcmpl-probe',
+              object: 'chat.completion',
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: '{"ok":true}' },
+                  finish_reason: 'stop',
+                },
+              ],
+              usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+            }),
+          );
+          return;
         }
         const reply = replies[Math.min(callIndex, replies.length - 1)] ?? '';
         callIndex += 1;
@@ -129,13 +171,6 @@ function decisionInput(): DecisionInput {
         systemPolicy: 'stay in the bound window',
         dangerousElements: [],
         tools: ['tap', 'key', 'done'],
-        budget: { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 1000 },
-        budgetRemaining: {
-          stepsLeft: 9,
-          durationLeftMs: 59_900,
-          tokensLeft: 990,
-          costLeft: null,
-        },
       },
       goal: {
         goalText: 'open the settings screen',
@@ -156,12 +191,6 @@ function decisionInput(): DecisionInput {
       history: { turns: [], tokens: 0, compressed: false, droppedTurns: 0 },
     },
     tools: ['tap', 'key', 'done'],
-    budgetRemaining: {
-      stepsLeft: 9,
-      durationLeftMs: 59_900,
-      tokensLeft: 990,
-      costLeft: null,
-    },
   };
 }
 
@@ -233,7 +262,7 @@ test('the runtime really fetches GET /models and parses the list', async () => {
   }
 });
 
-test('auto prefers deepseek-flash when the endpoint offers it', async () => {
+test('auto selection is stable for unknown models and never uses a vendor template', async () => {
   const stub = await startStub({ models: ['deepseek-v4-pro', 'deepseek-flash'] });
   try {
     const runtime = createModelRuntime({
@@ -268,16 +297,19 @@ test('an explicit model id must be offered by the endpoint', async () => {
 
 /* ------------------------------------------------------------ 决策调用 */
 
-test('act sends a standard chat-completions request and parses the JSON action', async () => {
+test('a pasted loopback chat URL lists models and returns a JSON action without the global proxy', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 407 }));
   const stub = await startStub();
   try {
     const runtime = createModelRuntime({
-      baseUrl: stub.baseUrl,
+      baseUrl: `${stub.baseUrl}/chat/completions/`,
       apiKey: 'stub-key',
-      endpointId: 'stub',
       modelId: 'auto',
     });
     const choice = runtime.select('auto', await runtime.list());
+    assert.equal(runtime.config.endpointId, 'default');
+    assert.equal(stub.captured.modelListPath, '/models');
+    assert.deepEqual(stub.captured.authHeaders, ['Bearer stub-key']);
     const port = new PiModelPort({
       runtime,
       choice,
@@ -314,6 +346,7 @@ test('act puts the latest frame in as an image part when one is available', asyn
       apiKey: 'stub-key',
       endpointId: 'stub',
       modelId: 'auto',
+      imageInput: true,
     });
     const choice = runtime.select('auto', await runtime.list());
     const port = new PiModelPort({
@@ -451,15 +484,15 @@ test('a settled call leaves no timeout handle behind', async () => {
 /** 在没有任何密钥来源时断言失败：环境变量清空，私有目录指向一个不存在的路径。 */
 test('a missing api key fails loudly instead of pretending to work', async () => {
   const saved = {
-    LINGYI_API_KEY: process.env.LINGYI_API_KEY,
+    CAPYAGENT_API_KEY: process.env.CAPYAGENT_API_KEY,
     DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
-    LINGYI_SECRETS_DIR: process.env.LINGYI_SECRETS_DIR,
+    CAPYAGENT_SECRETS_DIR: process.env.CAPYAGENT_SECRETS_DIR,
   };
-  delete process.env.LINGYI_API_KEY;
+  delete process.env.CAPYAGENT_API_KEY;
   delete process.env.DEEPSEEK_API_KEY;
   // 真实工作区里可能有 `.secrets/model-key`（本机就是这样）。测试必须指向一个
   // 不存在的目录，否则它会在有凭据的机器上假失败、在无凭据的机器上假通过。
-  process.env.LINGYI_SECRETS_DIR = path.join(tmpdir(), `lingyi-no-secrets-${process.pid}`);
+  process.env.CAPYAGENT_SECRETS_DIR = path.join(tmpdir(), `capyagent-no-secrets-${process.pid}`);
   try {
     createModelRuntime({ baseUrl: 'http://127.0.0.1:1', endpointId: 'stub', modelId: 'auto' });
     assert.fail('expected a missing-key error');
@@ -470,5 +503,248 @@ test('a missing api key fails loudly instead of pretending to work', async () =>
       if (value === undefined) delete process.env[key as keyof NodeJS.ProcessEnv];
       else process.env[key] = value;
     }
+  }
+});
+
+/* ------------------------------------------------------- real endpoint facts */
+
+test('discovered facts stay unknown for a same-named model (no vendor template fallback)', async () => {
+  const stub = await startStub({ models: [{ id: 'deepseek-flash', object: 'model' }] });
+  try {
+    const runtime = createModelRuntime({
+      baseUrl: stub.baseUrl,
+      apiKey: 'stub-key',
+      endpointId: 'stub',
+      modelId: 'auto',
+    });
+    const list = await runtime.list();
+    assert.equal(list.length, 1);
+    const choice = list[0];
+    assert.ok(choice !== undefined);
+    assert.equal(choice.id, 'deepseek-flash');
+    assert.equal(choice.facts.contextWindow.value, null);
+    assert.equal(choice.facts.contextWindow.source, 'unknown');
+    assert.equal(choice.facts.maxOutputTokens.value, null);
+    assert.equal(choice.facts.imageInput.value, null);
+    assert.equal(choice.facts.tools.value, null);
+    assert.equal(choice.facts.pricing.value, null);
+    assert.equal(choice.facts.cache.value, null);
+    assert.equal(choice.status, 'candidate');
+    assert.notEqual(choice.contextWindow, 1_000_000);
+    assert.notEqual(choice.maxOutputTokens, 64_000);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('a failed list request rejects with its reason instead of an empty or catalog fallback', async () => {
+  const stub = await startStub({ modelsStatus: 503 });
+  try {
+    const runtime = createModelRuntime({
+      baseUrl: stub.baseUrl,
+      apiKey: 'stub-key',
+      endpointId: 'stub',
+      modelId: 'auto',
+    });
+    await assert.rejects(
+      () => runtime.list(),
+      (error: unknown) => error instanceof Error && /HTTP 503|服务错误/.test(error.message),
+    );
+  } finally {
+    await stub.close();
+  }
+});
+
+test('pinned selection stays exact and a delisted pinned model asks for reselection', async () => {
+  const stub = await startStub({
+    models: [
+      {
+        id: 'beta',
+        context_window: 128_000,
+        capabilities: { vision: false, tools: true },
+      },
+      {
+        id: 'alpha',
+        context_window: 128_000,
+        capabilities: { vision: true, tools: true },
+      },
+    ],
+  });
+  try {
+    const pinned = createModelRuntime({
+      baseUrl: stub.baseUrl,
+      apiKey: 'stub-key',
+      endpointId: 'stub',
+      modelId: 'beta',
+      selection: 'pinned',
+    });
+    const choices = await pinned.list();
+    assert.equal(pinned.select('auto', choices).id, 'beta');
+    assert.equal(pinned.select('alpha', choices).id, 'alpha');
+
+    const removed = createModelRuntime({
+      baseUrl: stub.baseUrl,
+      apiKey: 'stub-key',
+      endpointId: 'stub',
+      modelId: 'removed-model',
+      selection: 'pinned',
+    });
+    const listed = await removed.list();
+    assert.throws(() => removed.select('auto', listed), /not offered by the endpoint|reselect/);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('runtime.verify performs a minimal priced loopback probe without the global proxy', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 407 }));
+  const stub = await startStub({
+    models: [
+      {
+        id: 'vision-b',
+        context_window: 128_000,
+        capabilities: { vision: true, tools: true },
+        pricing: { input: 1, output: 2 },
+      },
+    ],
+  });
+  try {
+    const runtime = createModelRuntime({
+      baseUrl: stub.baseUrl.replace('127.0.0.1', 'localhost'),
+      apiKey: 'stub-key',
+      endpointId: 'stub',
+      modelId: 'auto',
+    });
+    const choices = await runtime.list();
+    const choice = choices[0];
+    assert.ok(choice !== undefined);
+    const probe = await runtime.verify(choice, { signal: new AbortController().signal });
+    assert.equal(probe.ok, true);
+    assert.equal(probe.modelId, 'vision-b');
+    assert.equal(probe.imageInput.value, true);
+    assert.equal(probe.imageInput.source, 'measured');
+    assert.equal(probe.tools.value, true);
+    assert.equal(probe.tools.source, 'measured');
+    assert.equal(probe.reasoning.value, true);
+    assert.equal(probe.costEstimate.costUsd !== null, true);
+    const probeBody = stub.captured.chatBodies.find((body) => body.stream === false);
+    assert.ok(probeBody !== undefined);
+    assert.equal(probeBody.model, 'vision-b');
+    assert.equal(probeBody.max_tokens, 16);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('a local provider can retire its idle discovery connection as a completion starts', async (t) => {
+  const stub = await startStub();
+  t.after(stub.close);
+  const catalog = await fetchModelEndpoint(`${stub.baseUrl}/models`);
+  await catalog.json();
+  const pending = fetchModelEndpoint(`${stub.baseUrl}/chat/completions`, {
+    method: 'POST',
+    body: JSON.stringify({ model: 'deepseek-flash', stream: false }),
+  });
+  stub.server.closeIdleConnections();
+  const reply = await pending;
+  assert.equal(reply.status, 200);
+  assert.equal((await reply.json()).choices[0].message.content, '{"ok":true}');
+  assert.deepEqual(stub.captured.chatBodies, [{ model: 'deepseek-flash', stream: false }]);
+});
+
+test('completion redirects never resend credentials and the request body', async () => {
+  const stub = await startStub({ redirectChat: true });
+  try {
+    const runtime = createModelRuntime({ baseUrl: stub.baseUrl, apiKey: 'stub-key' });
+    const choice = runtime.select('auto', await runtime.list());
+    const port = new PiModelPort({
+      runtime,
+      choice,
+      frameBytes: async () => undefined,
+      nextCallId: () => 'call-redirect',
+    });
+    await assert.rejects(
+      port.act(decisionInput(), { signal, timeoutMs: 5000, parseRetries: 1 }),
+      (error: unknown) => isErrorWithCode(error, 'MODEL_REQUEST_FAILED'),
+    );
+    assert.equal(stub.captured.chatBodies.length, 1);
+    assert.deepEqual(stub.captured.authHeaders, ['Bearer stub-key', 'Bearer stub-key']);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('non-loopback HTTP endpoints are rejected with an HTTPS requirement', () => {
+  assert.throws(
+    () => createModelRuntime({ baseUrl: 'http://example.com/v1', apiKey: 'stub-key' }),
+    /HTTPS/u,
+  );
+});
+
+test('a session key needs a matching canonical base URL even when the endpoint ID matches', () => {
+  const env = { CAPYAGENT_SESSION_API_KEY: 'stub-key', CAPYAGENT_SESSION_ENDPOINT_ID: 'default' };
+  assert.equal(sessionCredentialFromEnv(env), undefined);
+  assert.equal(
+    sessionCredentialFromEnv({
+      CAPYAGENT_API_KEY: 'stub-key',
+      CAPYAGENT_SESSION_BASE_URL: 'https://api.example.test/private/v1',
+    }),
+    undefined,
+  );
+  const binding = sessionCredentialFromEnv({
+    ...env,
+    CAPYAGENT_SESSION_BASE_URL: 'https://api.example.test:443/private/v1/chat/completions/',
+  });
+  assert.ok(binding);
+  assert.equal(
+    sessionCredentialMatches(binding, {
+      baseUrl: 'https://api.example.test/private/v1/models',
+      endpointId: 'default',
+    }),
+    true,
+  );
+  assert.equal(
+    sessionCredentialMatches(binding, {
+      baseUrl: 'https://api.example.test/other/v1',
+      endpointId: 'default',
+    }),
+    false,
+  );
+  assert.equal(
+    sessionCredentialMatches(binding, {
+      baseUrl: 'https://api.example.test/private/v1',
+      endpointId: 'other',
+    }),
+    false,
+  );
+});
+
+test('a pinned exact model stays usable when /models is unsupported; auto still rejects', async () => {
+  const stub = await startStub({ modelsStatus: 404 });
+  try {
+    const pinned = createModelRuntime({
+      baseUrl: stub.baseUrl,
+      apiKey: 'stub-key',
+      endpointId: 'stub',
+      modelId: 'manual-exact',
+      selection: 'pinned',
+    });
+    const choices = await pinned.list();
+    assert.deepEqual(
+      choices.map((choice) => choice.id),
+      ['manual-exact'],
+    );
+    assert.equal(pinned.select('auto', choices).id, 'manual-exact');
+    assert.equal(choices[0]?.facts.contextWindow.source, 'unknown');
+
+    const auto = createModelRuntime({
+      baseUrl: stub.baseUrl,
+      apiKey: 'stub-key',
+      endpointId: 'stub',
+      modelId: 'auto',
+    });
+    await assert.rejects(() => auto.list(), /模型列表|HTTP 404/);
+  } finally {
+    await stub.close();
   }
 });

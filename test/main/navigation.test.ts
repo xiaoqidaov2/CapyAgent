@@ -9,7 +9,7 @@ import { isAllowedRendererNavigation } from '../../src/main/navigation.js';
  * 纯函数，不需要 Electron，也不触碰磁盘。
  */
 
-const rendererRoot = path.resolve('lingyi-nav-renderer');
+const rendererRoot = path.resolve('capyagent-nav-renderer');
 
 test('renderer 根目录内的页面与资源允许导航', () => {
   const index = pathToFileURL(path.join(rendererRoot, 'index.html')).href;
@@ -33,7 +33,7 @@ test('非 file 协议拒绝', () => {
   for (const url of [
     'http://example.com/index.html',
     'https://example.com/index.html',
-    `lingyi-frame://sha256/${'a'.repeat(64)}`,
+    `capyagent-frame://sha256/${'a'.repeat(64)}`,
   ]) {
     assert.equal(isAllowedRendererNavigation(url, rendererRoot), false, url);
   }

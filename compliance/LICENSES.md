@@ -13,7 +13,7 @@
 | `LICENSES/Apache-2.0.txt` | PaddleOCR PP-OCRv3 模型、OpenAI SDK、FastDeploy |
 | `LICENSES.chromium.html` / `LICENSE.electron.txt`（安装目录） | Electron 及其 Chromium/Node 第三方组件 |
 
-## 灵弈自有代码
+## CapyAgent自有代码
 
 暂定 **Apache-2.0**。PRD §17 规定最终许可证在首次公开发布前确认；本 G4 试点记录
 不改变该待决项，也不把“暂定”写成已生效。
@@ -34,7 +34,7 @@
 渲染进程依赖（`react` 19.3.1、`react-dom` 19.3.1、Dialog/DropdownMenu/Tooltip 等
 Radix 包、`zustand`、`class-variance-authority`、`clsx`、`tailwind-merge` 及其
 内部依赖）被 Rollup 编译进 `dist/renderer/app.js`，同样计入 SBOM。完整清单以
-`SBOM.json` 中带 `lingyi:bundledInto` 属性的组件为准（由构建期模块图生成，不手工
+`SBOM.json` 中带 `capyagent:bundledInto` 属性的组件为准（由构建期模块图生成，不手工
 维护）；React/Radix/zustand 等为 MIT，`class-variance-authority` 为 Apache-2.0，
 `tslib` 为 0BSD。
 

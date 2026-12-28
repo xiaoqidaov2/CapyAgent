@@ -29,8 +29,8 @@ function component(key, { sha = SHA, bundledInto = 'dist/renderer/app.js' } = {}
     version,
     licenses: [{ license: { id: 'MIT' } }],
     properties: [
-      { name: 'lingyi:bundledInto', value: bundledInto },
-      { name: 'lingyi:bundleSha256', value: sha },
+      { name: 'capyagent:bundledInto', value: bundledInto },
+      { name: 'capyagent:bundleSha256', value: sha },
     ],
   };
 }
@@ -74,10 +74,10 @@ test('fails when an entry was recorded for a different app.js', () => {
 
 test('fails when the entry has no bundle hash or license', () => {
   const broken = component('react@19.3.1');
-  broken.properties = [{ name: 'lingyi:bundledInto', value: 'dist/renderer/app.js' }];
+  broken.properties = [{ name: 'capyagent:bundledInto', value: 'dist/renderer/app.js' }];
   broken.licenses = [];
   const problems = compareRendererBundle(manifest(['react@19.3.1']), sbom([broken]));
   assert.equal(problems.length, 2);
-  assert.match(problems.join('\n'), /no lingyi:bundleSha256/);
+  assert.match(problems.join('\n'), /no capyagent:bundleSha256/);
   assert.match(problems.join('\n'), /no SPDX license id/);
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type {
   FileReadResult,
   FileStatResult,
@@ -40,7 +40,7 @@ class FakeHost implements HostPort {
   readonly patchCalls: { path: string; oldText: string; newText: string }[] = [];
   shellResult: ShellResult = {
     exitCode: 0,
-    stdout: 'lingyi\\user',
+    stdout: 'capyagent\\user',
     stderr: '',
     truncated: false,
     durationMs: 3,
@@ -229,7 +229,7 @@ test('launchApp dispatches while no game window exists', async () => {
   const host = new FakeHost();
   const launch: AgentAction = {
     kind: 'launchApp',
-    executable: 'C:\\Games\\Lingyi\\game.exe',
+    executable: 'C:\\Games\\CapyAgent\\game.exe',
     args: ['-launch'],
     sideEffect: 'reversible',
     reason: 'open the game',
@@ -239,7 +239,7 @@ test('launchApp dispatches while no game window exists', async () => {
 
   assert.equal(result.terminal, 'Done');
   assert.deepEqual(host.launchCalls, [
-    { executable: 'C:\\Games\\Lingyi\\game.exe', args: ['-launch'] },
+    { executable: 'C:\\Games\\CapyAgent\\game.exe', args: ['-launch'] },
   ]);
   const dispatched = eventsOfType(harness.recorded.events, 'action.dispatched');
   assert.equal(dispatched.length, 1);
@@ -485,7 +485,7 @@ test('shell output keeps the tail where the failed assertion lives', async () =>
 test('a tool error is fed back to the model instead of killing the run', async () => {
   const harness = makeHarness({ assertionsPass: goalWhen(() => model.calls >= 2) });
   const host = new FakeHost();
-  host.patchError = new LingyiError(ERROR.DEVICE_PATCH_FAILED, 'oldText was not found', {
+  host.patchError = new CapyAgentError(ERROR.DEVICE_PATCH_FAILED, 'oldText was not found', {
     detail: 'patch_not_found',
   });
   const patch: AgentAction = {

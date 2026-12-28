@@ -21,6 +21,23 @@ export type RunBrokerOptions = {
   log?: (message: string) => void;
 };
 
+export type RunBrokerSnapshot = {
+  readonly runId: string;
+  readonly lastSeq: number;
+  readonly lastState: RunState | undefined;
+  readonly lastEvent: RunEvent | undefined;
+  readonly recent: readonly SequencedRunEvent[];
+  /** Oldest seq still available in the in-memory window (undefined when empty). */
+  readonly oldestSeq: number | undefined;
+};
+
+export type IngestResult =
+  | { readonly status: 'applied'; readonly seq: number }
+  | { readonly status: 'duplicate'; readonly seq: number }
+  | { readonly status: 'gap'; readonly seq: number; readonly missingFrom: number }
+  | { readonly status: 'unknown-run' }
+  | { readonly status: 'invalid' };
+
 type Stream = {
   readonly runId: string;
   seq: number;
@@ -141,6 +158,99 @@ export class RunEventBroker {
 
   recent(runId: string): SequencedRunEvent[] {
     return [...this.mustGet(runId).recent];
+  }
+
+  /** Snapshot used to fill a missing sequence range without inventing events. */
+  snapshot(runId: string): RunBrokerSnapshot {
+    const stream = this.mustGet(runId);
+    return {
+      runId,
+      lastSeq: stream.seq,
+      lastState: stream.lastState,
+      lastEvent: stream.lastEvent,
+      recent: [...stream.recent],
+      oldestSeq: stream.recent[0]?.seq,
+    };
+  }
+
+  /** True when `fromSeq` is older than the retained window and needs a snapshot. */
+  needsSnapshot(runId: string, fromSeq: number): boolean {
+    const stream = this.mustGet(runId);
+    const oldest = stream.recent[0]?.seq;
+    if (oldest === undefined) return stream.seq > fromSeq;
+    return fromSeq < oldest - 1;
+  }
+
+  /**
+   * Ingest an already-sequenced event idempotently by `runId + seq`:
+   * duplicates are ignored, a gap is reported with the snapshot needed to fill
+   * it, and only the immediate next seq mutates the stream.
+   */
+  ingest(runId: string, entry: SequencedRunEvent): IngestResult {
+    const stream = this.streams.get(runId);
+    if (stream === undefined) return { status: 'unknown-run' };
+    const parsed = runEventSchema.safeParse(entry.event);
+    if (!parsed.success || !Number.isInteger(entry.seq) || entry.seq <= 0) {
+      return { status: 'invalid' };
+    }
+    if (entry.seq <= stream.seq || stream.recent.some((item) => item.seq === entry.seq)) {
+      return { status: 'duplicate', seq: entry.seq };
+    }
+    if (entry.seq > stream.seq + 1) {
+      return { status: 'gap', seq: entry.seq, missingFrom: stream.seq + 1 };
+    }
+    const value = parsed.data;
+    const next: SequencedRunEvent = { seq: entry.seq, event: value };
+    stream.seq = entry.seq;
+    stream.recent.push(next);
+    if (stream.recent.length > this.recentLimit) {
+      stream.recent.splice(0, stream.recent.length - this.recentLimit);
+    }
+    stream.lastState = value.state;
+    stream.lastEvent = value;
+    if (stream.subscribed) {
+      stream.pending.push(next);
+      if (stream.pending.length >= this.maxBatch) this.flush(stream);
+      else this.schedule(stream);
+    }
+    return { status: 'applied', seq: entry.seq };
+  }
+
+  /**
+   * Adopt a `run:snapshot` response after a gap: keep the highest seq, merge
+   * recent events deduplicated by seq, and rebuild the last-state projection.
+   */
+  applySnapshot(
+    runId: string,
+    snapshot: {
+      readonly lastSeq: number;
+      readonly recent: readonly SequencedRunEvent[];
+      readonly lastState?: RunState;
+      readonly lastEvent?: RunEvent;
+    },
+  ): void {
+    const stream = this.mustGet(runId);
+    const bySeq = new Map<number, SequencedRunEvent>();
+    for (const entry of [...stream.recent, ...snapshot.recent]) {
+      if (entry.seq <= 0 || entry.seq > snapshot.lastSeq) continue;
+      const parsed = runEventSchema.safeParse(entry.event);
+      if (!parsed.success) continue;
+      bySeq.set(entry.seq, { seq: entry.seq, event: parsed.data });
+    }
+    const recent = [...bySeq.values()]
+      .sort((left, right) => left.seq - right.seq)
+      .slice(-this.recentLimit);
+    stream.recent.splice(0, stream.recent.length, ...recent);
+    stream.seq = Math.max(stream.seq, snapshot.lastSeq);
+    const last = recent.at(-1);
+    if (last !== undefined) {
+      stream.lastState = last.event.state;
+      stream.lastEvent = last.event;
+    }
+    if (snapshot.lastState !== undefined && last === undefined)
+      stream.lastState = snapshot.lastState;
+    if (snapshot.lastEvent !== undefined && last === undefined)
+      stream.lastEvent = snapshot.lastEvent;
   }
 
   /** 结束一次运行：立即冲刷并停止定时器，保留缓存供 `snapshot` 使用。 */

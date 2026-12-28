@@ -1,4 +1,4 @@
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import type { CancelStepResult, Correction, RunProgress, RunRequest } from '../../contracts/run.js';
 import { LoopControl, type RunControlState } from './control.js';
 import type { LoopResult, LoopRunOptions } from './loop.js';
@@ -20,28 +20,43 @@ export { classifyCancelBoundary } from './control.js';
 export type RunHandle = {
   readonly runId: string;
   readonly done: Promise<LoopResult>;
-  /** 在下一个安全点暂停并写 checkpoint；暂停时长不计入 duration 预算。 */
+  /** 在下一个安全点暂停并写 checkpoint；运行耗时不计暂停时间。 */
   pause(): void;
   /** 从暂停点继续；暂停期间调用也安全（立即生效）。 */
   resume(): void;
   cancelStep(opts: { immediate: boolean }): Promise<CancelStepResult>;
   correct(correction: Correction): void;
+  cancelWorker(agentId: string): boolean;
   /** 运行中快照；运行尚未 bind 时为 undefined。 */
   snapshot(): RunProgress | undefined;
   cancel(): void;
 };
 
-/** 由组合根注入：跑一次循环，并把控制通道交给它。 */
-export type LoopRunner = (args: {
+type ControlledRunArgs = {
   runId: string;
-  request: RunRequest;
   options: LoopRunOptions;
   control: LoopControl;
-}) => Promise<LoopResult>;
+};
+
+/** 由组合根注入：跑一次循环，并把控制通道交给它。 */
+export type LoopRunner = (args: ControlledRunArgs & { request: RunRequest }) => Promise<LoopResult>;
+
+export type ControlledTask = (args: ControlledRunArgs) => Promise<LoopResult>;
 
 export type RunControllerOptions = {
-  run: LoopRunner;
+  /** May be omitted when all requests are resolved inside startTask. */
+  run?: LoopRunner;
   clock: { now(): number };
+  /**
+   * T12: called once when a run settles, succeeds, fails or is aborted. Used to
+   * release leases, bindings, observations and foreground tokens on every exit.
+   */
+  releaseResources?: (args: {
+    readonly runId: string;
+    readonly aborted: boolean;
+    readonly result?: LoopResult;
+    readonly error?: unknown;
+  }) => void | Promise<void>;
 };
 
 /**
@@ -52,12 +67,20 @@ export type RunControllerOptions = {
  */
 export class RunController {
   private active: RunHandle | undefined;
-  private readonly run: LoopRunner;
+  private readonly run: LoopRunner | undefined;
   private readonly clock: { now(): number };
+  private readonly releaseResources: RunControllerOptions['releaseResources'] | undefined;
+  private lastReleaseFailure: unknown;
 
   constructor(options: RunControllerOptions) {
     this.run = options.run;
     this.clock = options.clock;
+    this.releaseResources = options.releaseResources;
+  }
+
+  /** Last cleanup failure, if any; cleanup never masks the run's own outcome. */
+  get cleanupError(): unknown {
+    return this.lastReleaseFailure;
   }
 
   get busy(): boolean {
@@ -77,8 +100,19 @@ export class RunController {
     options: LoopRunOptions;
     state?: RunControlState;
   }): RunHandle {
+    const run = this.run;
+    if (run === undefined) throw new Error('RunController.start requires a configured run handler');
+    return this.startTask({ ...args, task: (task) => run({ ...task, request: args.request }) });
+  }
+
+  /** Reserve the active slot while the caller resolves a pinned request. */
+  startTask(args: {
+    options: LoopRunOptions;
+    state?: RunControlState;
+    task: ControlledTask;
+  }): RunHandle {
     if (this.active !== undefined) {
-      throw new LingyiError(ERROR.RUN_ALREADY_ACTIVE, 'another run is active');
+      throw new CapyAgentError(ERROR.RUN_ALREADY_ACTIVE, 'another run is active');
     }
 
     const runId = args.options.runId ?? `run-${this.clock.now().toString(36)}`;
@@ -93,7 +127,7 @@ export class RunController {
     if (args.state !== undefined) control.bind(args.state, () => undefined);
     const options: LoopRunOptions = { ...args.options, runId, signal, control };
 
-    const done = this.run({ runId, request: args.request, options, control });
+    const done = args.task({ runId, options, control });
 
     const handle: RunHandle = {
       runId,
@@ -110,6 +144,9 @@ export class RunController {
       correct(correction) {
         control.correct(correction);
       },
+      cancelWorker(agentId) {
+        return control.cancelWorker(agentId);
+      },
       snapshot() {
         return control.snapshot();
       },
@@ -119,16 +156,41 @@ export class RunController {
     };
 
     this.active = handle;
-    // 释放锁必须同时覆盖成功与失败，且不能再抛出未处理拒绝。
+    // 释放锁与资源必须同时覆盖成功与失败，且不能再抛出未处理拒绝。
+    const releaseActive = (): void => {
+      if (this.active === handle) this.active = undefined;
+    };
+    const settle = (outcome: { result?: LoopResult; error?: unknown }): void => {
+      control.unbind();
+      if (this.releaseResources === undefined) {
+        releaseActive();
+        return;
+      }
+      const finish = (): void => {
+        try {
+          const pending = this.releaseResources?.({
+            runId,
+            aborted: signal.aborted,
+            ...outcome,
+          });
+          if (pending !== undefined) {
+            void Promise.resolve(pending)
+              .catch((error: unknown) => {
+                this.lastReleaseFailure = error;
+              })
+              .finally(releaseActive);
+            return;
+          }
+        } catch (error) {
+          this.lastReleaseFailure = error;
+        }
+        releaseActive();
+      };
+      finish();
+    };
     void done.then(
-      () => {
-        control.unbind();
-        if (this.active === handle) this.active = undefined;
-      },
-      () => {
-        control.unbind();
-        if (this.active === handle) this.active = undefined;
-      },
+      (result) => settle({ result }),
+      (error: unknown) => settle({ error }),
     );
     return handle;
   }
@@ -167,5 +229,11 @@ export class RunController {
   async cancelStep(opts: { immediate: boolean }): Promise<CancelStepResult> {
     if (this.active === undefined) return 'cancelled_before_input';
     return this.active.cancelStep(opts);
+  }
+
+  /** Ask the active loop to cancel one subagent by id. */
+  cancelWorker(agentId: string): boolean {
+    if (this.active === undefined) return false;
+    return this.active.cancelWorker(agentId);
   }
 }

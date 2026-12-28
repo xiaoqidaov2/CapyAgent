@@ -68,7 +68,7 @@ function workProgress(args: GuiRunExecutorArgs, state: RunProgress['state']): Ru
 }
 
 function openValidated(view: unknown): SessionView {
-  const checked = validateInvokeResponse('lingyi:session:open', {
+  const checked = validateInvokeResponse('capyagent:session:open', {
     requestId: 'req-1',
     ok: true,
     data: view,
@@ -79,8 +79,8 @@ function openValidated(view: unknown): SessionView {
 }
 
 test('work 提交后 session:open 可投影；重启后已完成 run 卡只读可见', async () => {
-  const dataRoot = await mkdtemp(path.join(tmpdir(), 'lingyi-work-projection-'));
-  const workspace = await mkdtemp(path.join(tmpdir(), 'lingyi-work-projection-ws-'));
+  const dataRoot = await mkdtemp(path.join(tmpdir(), 'capyagent-work-projection-'));
+  const workspace = await mkdtemp(path.join(tmpdir(), 'capyagent-work-projection-ws-'));
   const release = Promise.withResolvers<void>();
   try {
     const executor: GuiRunExecutor = async (args) => {
@@ -165,7 +165,7 @@ test('work 提交后 session:open 可投影；重启后已完成 run 卡只读�
     );
 
     // 证据按需读取：只返回摘要与审计字段，完整内容不进 IPC。
-    const evidence = validateInvokeResponse('lingyi:run:evidence', {
+    const evidence = validateInvokeResponse('capyagent:run:evidence', {
       requestId: 'req-2',
       ok: true,
       data: await service.runEvidence({ runId: second.runId ?? '' }),

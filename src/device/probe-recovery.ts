@@ -8,7 +8,7 @@ import type {
   StableScreenshotOptions,
 } from '../contracts/device.js';
 import { probeRecoveryResultSchema } from '../contracts/device.js';
-import { ERROR, LingyiError } from '../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
 import type { ProbeRecovery } from '../contracts/game.js';
 
 /**
@@ -120,7 +120,7 @@ export async function recoverProbeTarget(args: {
       if (!recovered && !escapeMayHaveLanded) await restore();
     }
   } catch (error) {
-    if (error instanceof LingyiError && error.code === ERROR.DEVICE_CANCELLED) throw error;
+    if (error instanceof CapyAgentError && error.code === ERROR.DEVICE_CANCELLED) throw error;
     notes.push(`recovery failed: ${error instanceof Error ? error.message : String(error)}`);
     recovered = false;
   }

@@ -75,6 +75,9 @@ export function RecordingBar(props: RecordingBarProps): ReactNode {
     >
       <span className="recording-dot" aria-hidden="true" />
       <Badge tone="danger">{T.recording.title}</Badge>
+      <span className="recording-consent" data-consent="explicit">
+        {T.recording.consent}
+      </span>
       {state.goalText === '' ? null : (
         <span className="recording-bar-text">{state.goalText}</span>
       )}

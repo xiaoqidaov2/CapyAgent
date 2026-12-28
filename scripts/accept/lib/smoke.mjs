@@ -1,7 +1,7 @@
 /**
- * 打包产物冒烟（TRD §8.7）：`<product>/灵弈.exe --smoke`。
+ * 打包产物冒烟（TRD §8.7）：`<product>/CapyAgent.exe --smoke`。
  *
- * Windows GUI 子系统进程没有可靠 stdout，结果以 `LINGYI_SMOKE_OUT` 指向的 JSON
+ * Windows GUI 子系统进程没有可靠 stdout，结果以 `CAPYAGENT_SMOKE_OUT` 指向的 JSON
  * 文件和退出码为准。本模块只负责跑一次并读回结果，不做判定。
  */
 import { spawn } from 'node:child_process';
@@ -9,7 +9,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 export function smokeExe(productDir) {
-  return path.join(productDir, '灵弈.exe');
+  return path.join(productDir, 'CapyAgent.exe');
 }
 
 export async function runSmoke(exe, options = {}) {
@@ -17,9 +17,9 @@ export async function runSmoke(exe, options = {}) {
   const outFile = options.outFile ?? path.join(path.dirname(exe), 'smoke-result.json');
   rmSync(outFile, { force: true });
 
-  const env = { ...process.env, LINGYI_SMOKE_OUT: outFile };
+  const env = { ...process.env, CAPYAGENT_SMOKE_OUT: outFile };
   // 冒烟只验证原生模块与 pi-ai 加载；不把本机模型密钥带进子进程。
-  delete env.LINGYI_API_KEY;
+  delete env.CAPYAGENT_API_KEY;
 
   const child = spawn(exe, ['--smoke'], {
     cwd: path.dirname(exe),

@@ -16,7 +16,7 @@
 | G0-3 ≥2 种后台输入 | ✅ | `post_message`、`send_message_with_window_pos` 均被接受且零副作用 |
 | G0-4 版本锚定 | ✅ | Maa v5.14.2 / 绑定 5.14.2，四段可读 |
 | G0-5 anchored_touch | ✅ | 可用但改动 z_order/layered/opacity，不作首选 |
-| G0-6 Electron 打包 | ✅ | 2026-12-09 Issue #27 补齐：`win-unpacked/灵弈.exe --smoke` 加载 Maa 5.14.2 / pi-ai 1.8.0，退出码 0（`G0-6.json`） |
+| G0-6 Electron 打包 | ✅ | 2026-12-09 Issue #27 补齐：`win-unpacked/CapyAgent.exe --smoke` 加载 Maa 5.14.2 / pi-ai 1.8.0，退出码 0（`G0-6.json`） |
 | G0-7 进程退出捕获 | ✅ | 窗口消失映射 `DEVICE_WINDOW_LOST`；宿主崩溃隔离推迟到 G1 |
 | G0-8 LGPL 草案 | ✅ | `compliance/maa-files.json` 为 20 个文件清单（含 `DirectML.dll`，已排除分发）；`compliance/LGPL-COMPLIANCE.json` 的 `distributedFiles` 为 18 |
 | G0-9 探测副作用 | ✅ | 前两种方式零副作用，光标未移动 |
@@ -37,7 +37,7 @@
 
 理由：已实测跑通的 `WindowsDevice` 就是进程内形态；为一个还不存在的壳提前拆进程只会放大 G0 失败面。代价是 G0-6 与宿主崩溃隔离当时顺延到 G1，已在证据里标注。
 
-**G0-6 已补齐（2026-12-09，Issue #27）**：`win-unpacked/灵弈.exe --smoke` 加载 Maa 5.14.2 / pi-ai 1.8.0，退出码 0；`docs/g0-evidence/G0-6.json` 状态为 `passed`。
+**G0-6 已补齐（2026-12-09，Issue #27）**：`win-unpacked/CapyAgent.exe --smoke` 加载 Maa 5.14.2 / pi-ai 1.8.0，退出码 0；`docs/g0-evidence/G0-6.json` 状态为 `passed`。
 
 ## 证据
 

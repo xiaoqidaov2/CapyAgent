@@ -6,7 +6,7 @@ import {
   structuralSignature,
   waitForWindowReady,
 } from '../../src/app/readiness.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { gradientFrame, manualClock, patchFrame, readinessDevice } from './readiness-frames.js';
 
 /**
@@ -164,7 +164,7 @@ test('a window that is still resizing is waited out, not treated as a failure', 
     async screenshotStable() {
       calls += 1;
       if (calls <= 2) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.DEVICE_GEOMETRY_UNSUPPORTED,
           'binding reports 1922x1080 but the window is 1920x1065',
         );

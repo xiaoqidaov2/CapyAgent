@@ -91,6 +91,69 @@ export class MemoryProbeCacheStore implements ProbeCacheStore {
   peek(keyHash: string): ProbeCacheRecord | undefined {
     return this.records.get(keyHash);
   }
+
+  /** 清掉全部缓存记录（测试与显式失效用）。 */
+  clear(): void {
+    this.records.clear();
+  }
+}
+
+/**
+ * 按配置版本缓存异步资源（目录、device、probe、recognizer）的 Promise。
+ *
+ * 规则：
+ *  - 同一 key + 同一版本复用同一个 Promise（并发调用只创建一次）；
+ *  - 版本前进时淘汰所有更旧版本的条目，包含已 rejected 的 Promise；
+ *  - rejected 的 Promise 立即从表里移除，下一次同版本调用会重试，错误不会永久粘住；
+ *  - 旧 run 已持有的 Promise 引用不受淘汰影响（不热换模型/预算/设备）。
+ */
+export class RevisionedPromiseCache<V = unknown> {
+  private readonly entries = new Map<string, { revision: number; promise: Promise<V> }>();
+
+  get(key: string, revision: number, factory: () => Promise<V>): Promise<V> {
+    this.evictBelow(revision);
+    const existing = this.entries.get(key);
+    if (existing !== undefined) {
+      if (existing.revision === revision) return existing.promise;
+      if (existing.revision > revision) {
+        // 旧版本调用方不应覆盖或复用更新版本的条目，直接独立执行。
+        return Promise.resolve().then(factory);
+      }
+    }
+    const promise = Promise.resolve().then(factory);
+    this.entries.set(key, { revision, promise });
+    promise.catch(() => {
+      const current = this.entries.get(key);
+      if (current !== undefined && current.promise === promise) {
+        this.entries.delete(key);
+      }
+    });
+    return promise;
+  }
+
+  /** 淘汰所有版本小于 `revision` 的条目；返回被淘汰的条目数。 */
+  evictBelow(revision: number): number {
+    let removed = 0;
+    for (const [key, entry] of this.entries) {
+      if (entry.revision < revision) {
+        this.entries.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  evict(key: string): boolean {
+    return this.entries.delete(key);
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
 }
 
 /** 由探测结果构造缓存记录（§6.4 流程第 6、8 步）。 */

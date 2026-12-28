@@ -63,6 +63,15 @@ export async function focusElement(target: HTMLElement): Promise<void> {
   await settle(0);
 }
 
+export async function typeInto(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value') ?? {};
+  if (!set) throw new Error('Missing input value setter');
+  await act(async () => {
+    set.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
 export async function clickElement(target: HTMLElement): Promise<void> {
   await act(async () => {
     target.click();

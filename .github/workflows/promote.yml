@@ -1,0 +1,94 @@
+name: promote
+
+# Promotion only: consumes an already-verified, signed candidate bundle and
+# publishes it. It never builds, signs, repackages or runs PR code. Only the
+# protected `release-promotion` environment may invoke it from protected main.
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Verified 40-hex candidate commit SHA
+        required: true
+        type: string
+      candidate_run_id:
+        description: release.yml run id that produced the verified candidate artifact
+        required: true
+        type: string
+      ticket:
+        description: Approved release ticket / issue
+        required: true
+        type: string
+
+run-name: promote-${{ inputs.ticket }}
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release-promotion
+    steps:
+      - name: Verify protected main and SHA format
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_REF}" == "refs/heads/main" ]] || { echo "promotion must run from protected main"; exit 1; }
+          [[ "${INPUT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "candidate_sha must be 40 lowercase hex"; exit 1; }
+          [[ "${RUN_ID}" =~ ^[0-9]+$ ]] || { echo "candidate_run_id must be numeric"; exit 1; }
+        env:
+          INPUT_SHA: ${{ inputs.candidate_sha }}
+          RUN_ID: ${{ inputs.candidate_run_id }}
+
+      # Checkout protected main only for the pure validator script; no npm/build.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Download verified candidate artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: capyagent-0.2.0-${{ inputs.candidate_sha }}
+          path: candidate
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Validate promotion bundle (no build commands)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/check/release-020.mjs \
+            --dir candidate \
+            --sha "$INPUT_SHA" \
+            --phase promotion
+        env:
+          INPUT_SHA: ${{ inputs.candidate_sha }}
+
+      - name: Prepare release assets (no rebuild)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp candidate/CapyAgent-0.2.0-setup.exe release-assets/
+          cp candidate/CapyAgent-0.2.0-source.zip release-assets/
+          cp candidate/SBOM.json candidate/BUILD-INFO.json candidate/THIRD_PARTY_NOTICES.md candidate/NOTICE release-assets/
+          cp candidate/compliance.zip candidate/acceptance.json candidate/release-notes.md candidate/manifest.json candidate/SHA256SUMS release-assets/
+
+      - name: Publish GitHub Release (attach only, never overwrite)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v0.2.0
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists; refusing to overwrite published history"
+            exit 1
+          fi
+          gh release create "$TAG" release-assets/* \
+            --title "CapyAgent 0.2.0" \
+            --notes-file release-assets/release-notes.md \
+            --verify-tag

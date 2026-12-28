@@ -42,7 +42,7 @@ function evidence(item: string, overrides: EvidenceOverrides = {}): string {
 }
 
 function makeRoot(): string {
-  return mkdtempSync(path.join(tmpdir(), 'lingyi-g0-index-'));
+  return mkdtempSync(path.join(tmpdir(), 'capyagent-g0-index-'));
 }
 
 function write(root: string, name: string, content: string | Buffer): string {

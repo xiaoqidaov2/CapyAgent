@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { frameRefSchema, regionSchema, sideEffectLevelSchema } from './common.js';
-import { envFingerprintSchema } from './device.js';
+import {
+  envFingerprintSchema,
+  inputAxisSchema,
+  mouseButtonSchema,
+  pointerClickCountSchema,
+} from './device.js';
 import { gameProfileRefSchema } from './game.js';
 import { hostActionKindSchema } from './host.js';
 import { cacheObservationSchema, toolResultSchema } from './model.js';
@@ -63,6 +68,16 @@ export const recordedActionSchema = z.strictObject({
     // 游戏动作层
     'tap',
     'key',
+    'hold',
+    'move',
+    'wheel',
+    'drag',
+    'chord',
+    'acquireWindow',
+    'discoverTargets',
+    'observe',
+    'switchWindow',
+    'releaseWindow',
     'wait',
     'queryState',
     'screenshot',
@@ -83,10 +98,29 @@ export const recordedActionSchema = z.strictObject({
     'osKey',
     'clipboardRead',
     'clipboardWrite',
+    'buildTool',
+    'verifyTool',
+    'runTool',
+    'rollbackTool',
+    'spawnAgent',
+    'joinAgent',
+    'cancelAgent',
+    'invokePlugin',
   ]),
   target: recordedTargetSchema.optional(),
+  /** Destination of a drag/move, in the same recorded-target shape as `target`. */
+  to: recordedTargetSchema.optional(),
   keys: z.array(z.string().min(1)).optional(),
   until: z.array(assertionSchema).optional(),
+  /** Pointer button for tap/drag (default left when omitted). */
+  button: mouseButtonSchema.optional(),
+  /** Single or double click (default 1 when omitted). */
+  count: pointerClickCountSchema.optional(),
+  /** Wheel axis/steps (signed, 1–12 per bounded action). */
+  axis: inputAxisSchema.optional(),
+  steps: z.number().int().min(-12).max(12).optional(),
+  /** Bounded gesture/hold duration (ms). */
+  durationMs: z.number().int().nonnegative().optional(),
   sideEffect: sideEffectLevelSchema,
   /** 模型的一句理由，仅探索运行写入，不参与编译。 */
   reason: z.string().min(1).optional(),
@@ -150,6 +184,10 @@ export type TraceStep = z.infer<typeof traceStepSchema>;
 
 export const modelCallRecordSchema = z.strictObject({
   callId: z.string().min(1),
+  /** Attempt ledger id for the provider send that produced this call (T08). */
+  attemptId: z.string().min(1).optional(),
+  /** Provider response id when the endpoint reports one (T08). */
+  providerRequestId: z.string().min(1).nullable().optional(),
   purpose: z.enum(['act', 'summarize', 'repair', 'evolve']),
   usage: z.strictObject({
     inputTokens: z.number().int().nonnegative(),
@@ -190,6 +228,11 @@ export const traceSchema = z
     schemaVersion: z.union([z.literal(1), z.literal(2)]),
     traceId: z.string().min(1),
     source: traceSourceSchema,
+    /** Canonical executable of the bound Linux window at recording time. */
+    targetExecutable: z
+      .string()
+      .regex(/^\/[^\p{Cc}\p{Cf}]+$/u)
+      .optional(),
     /** 窗口模式必填；work 缺省（TRD §3.9A）。 */
     gameProfileRef: gameProfileRefSchema.optional(),
     /** 指向被复跑/被诊断的 Workflow 版本（TRD §5.10A）。 */

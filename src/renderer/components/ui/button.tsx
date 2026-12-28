@@ -19,7 +19,7 @@ const buttonVariants = cva(
         default:
           'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-1)] hover:bg-[var(--hover)]',
         primary:
-          'border-[var(--text-1)] bg-[var(--text-1)] text-[var(--surface)] hover:border-[var(--primary-hover)] hover:bg-[var(--primary-hover)]',
+          'border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-fg)] hover:border-[var(--primary-hover)] hover:bg-[var(--primary-hover)]',
         danger:
           'border-[var(--red-border)] bg-[var(--surface)] text-[var(--red)] hover:border-[var(--red)]',
         stop: 'border-[var(--red-border)] bg-[var(--surface)] text-[var(--red)]',

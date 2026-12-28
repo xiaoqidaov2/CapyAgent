@@ -1,11 +1,11 @@
 # Issue #82 真机走查：work 会话投影
 
 2026-12-11，Windows 10.0.26300，`fix/82-work-session-projection` 打包版
-`dist-gui/win-unpacked/灵弈.exe`（electron-builder `--dir`），真实 OpenAI 兼容端点
+`dist-gui/win-unpacked/CapyAgent.exe`（electron-builder `--dir`），真实 OpenAI 兼容端点
 （本机 `127.0.0.1:3425` 转发；API key 只由主进程读取，未在界面或本文出现）。
 
-**隔离环境**：`%TEMP%\lingyi-82-e2e\data`（全新数据根）、
-`%TEMP%\lingyi-82-e2e\workspace`（最小 `package.json`，`test` 只打印 `e2e ok`）。
+**隔离环境**：`%TEMP%\capyagent-82-e2e\data`（全新数据根）、
+`%TEMP%\capyagent-82-e2e\workspace`（最小 `package.json`，`test` 只打印 `e2e ok`）。
 模型预算 12 步；未绑定游戏窗口，只走 work。
 
 ## 步骤与结果
@@ -37,7 +37,7 @@
   现改为按 `sessionId` 合并（`updatedAt` 旧的摘要不覆盖新的），并正确设置当前会话。
 - 首轮提交后 `session:open` 立即投影；第二次提交由当前 work 会话带 `sessionId` 续用。
 - 运行结束先刷新一次会话列表，600ms 后再刷一次，拿到 `finishRun` 落盘后的终止摘要。
-- 新增 `lingyi:run:evidence`：只读 Trace，最多最近 20 步，只回 `ToolResult.summary`、
+- 新增 `capyagent:run:evidence`：只读 Trace，最多最近 20 步，只回 `ToolResult.summary`、
   动作、状态、副作用与耗时；完整 artifact 不进 IPC。
 - `session:open` 的 `RunSummary` 对已终止运行附带冻结预算、终止原因与错误码；
   渲染层用它们重建只读卡；未终止运行仍走 #62 的 `recovery` 恢复卡。

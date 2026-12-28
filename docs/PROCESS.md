@@ -1,10 +1,10 @@
 # 工作流：Issue 驱动
 
-灵弈的所有需求、缺陷与阶段门都以 GitHub Issues 为唯一入口；Projects 看板只做视图，不另存需求。
+CapyAgent的所有需求、缺陷与阶段门都以 GitHub Issues 为唯一入口；Projects 看板只做视图，不另存需求。
 
 ## 看板
 
-- 名称：**灵弈 · 开发计划**（Projects v2，仓库 `xiaoqidaov2/lingyi`）
+- 名称：**CapyAgent · 开发计划**（Projects v2，仓库 `xiaoqidaov2/capyagent`）
 - 字段：`Status`（Todo / In Progress / Blocked / Done）、`Gate`（G0–G4）、`Priority`（P0–P2）
 - 视图：按 Gate 分组的 Roadmap；按 Status 的看板；`needs:person` 过滤器
 

@@ -4,11 +4,12 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Badge, Button, StatusDot } from '../../src/renderer/components/ui.js';
 
-test('primary button uses neutral dark action styling instead of accent branding', () => {
+test('primary button uses the accessible deep orange action styling', () => {
   const html = renderToStaticMarkup(Button({ variant: 'primary', children: '保存设置' }));
   assert.match(html, /data-variant="primary"/);
-  assert.match(html, /bg-\[var\(--text-1\)\]/);
-  assert.doesNotMatch(html, /bg-\[var\(--accent\)\]/);
+  assert.match(html, /bg-\[var\(--primary\)\]/);
+  assert.match(html, /text-\[var\(--primary-fg\)\]/);
+  assert.doesNotMatch(html, /bg-\[var\(--text-1\)\]/);
 });
 
 test('danger button remains a light surface with restrained danger treatment', () => {
@@ -18,14 +19,13 @@ test('danger button remains a light surface with restrained danger treatment', (
   assert.match(html, /text-\[var\(--red\)\]/);
 });
 
-test('accent and info badges use grayscale and neutral information surfaces', () => {
+test('accent and info badges use warm accent and neutral information surfaces', () => {
   const accent = renderToStaticMarkup(Badge({ tone: 'accent', children: '当前' }));
   const info = renderToStaticMarkup(Badge({ tone: 'info', children: '信息' }));
 
   assert.match(accent, /data-tone="accent"/);
-  assert.match(accent, /bg-\[var\(--selected-bg\)\]/);
-  assert.match(accent, /text-\[var\(--text-1\)\]/);
-  assert.doesNotMatch(accent, /var\(--accent\)/);
+  assert.match(accent, /bg-\[var\(--accent-soft\)\]/);
+  assert.match(accent, /text-\[var\(--accent\)\]/);
 
   assert.match(info, /data-tone="info"/);
   assert.match(info, /bg-\[var\(--info-soft\)\]/);
@@ -33,8 +33,7 @@ test('accent and info badges use grayscale and neutral information surfaces', ()
   assert.doesNotMatch(info, /var\(--blue\)/);
 });
 
-test('accent status dot is neutral rather than brand-colored', () => {
+test('accent status dot uses the brand accent color', () => {
   const html = renderToStaticMarkup(createElement(StatusDot, { tone: 'accent' }));
-  assert.match(html, /background:var\(--text-3\)/);
-  assert.doesNotMatch(html, /background:var\(--accent\)/);
+  assert.match(html, /background:var\(--accent\)/);
 });

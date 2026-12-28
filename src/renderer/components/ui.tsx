@@ -1,6 +1,33 @@
 import type { ReactNode } from 'react';
+import { BRAND_LOGO_DATA_URL, V4_ICONS } from '../brand-logo.js';
+import { T } from '../i18n/zh-CN.js';
 import { Badge, type BadgeTone } from './ui/badge.js';
 import { Button } from './ui/button.js';
+
+/** The side profile identifies the app. Only the front-facing mascot accompanies prompts. */
+export function BrandMark(props: { size?: number; label?: ReactNode; mascot?: boolean }): ReactNode {
+  const size = props.size ?? 24;
+  return (
+    <span
+      className="brand-mark"
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: size >= 32 ? 12 : 8,
+        flexDirection: size >= 48 ? 'column' : 'row',
+      }}
+    >
+      <img
+        src={props.mascot ? V4_ICONS.capybara : BRAND_LOGO_DATA_URL}
+        alt={props.mascot ? '' : T.app.name}
+        width={size}
+        height={size}
+        style={{ borderRadius: Math.round(size * 0.18), flex: 'none' }}
+      />
+      {props.label === undefined ? null : <span>{props.label}</span>}
+    </span>
+  );
+}
 
 /**
  * 设计规范 §4 的基础皮肤。Button/Badge 已是 shadcn/ui 组件
@@ -19,7 +46,9 @@ export function StatusDot(props: { tone: Tone }): ReactNode {
         ? 'var(--red)'
         : props.tone === 'info'
           ? 'var(--info)'
-          : 'var(--text-3)';
+          : props.tone === 'accent'
+            ? 'var(--accent)'
+            : 'var(--text-3)';
   return (
     <span
       aria-hidden="true"

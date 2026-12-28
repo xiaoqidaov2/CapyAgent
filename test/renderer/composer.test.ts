@@ -1,7 +1,7 @@
 import './dom-setup.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createElement, type ReactElement, useState } from 'react';
+import { act, createElement, type ReactElement, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Composer, type ComposerProps } from '../../src/renderer/components/Composer.js';
 import { WorkspacePicker } from '../../src/renderer/components/WorkspacePicker.js';
@@ -28,7 +28,6 @@ function props(overrides: Partial<ComposerProps> = {}): ComposerProps {
     workReady: true,
     blockedHint: undefined,
     picker: undefined,
-    budget: undefined,
     ...overrides,
   };
 }
@@ -126,10 +125,10 @@ test('工作模式：未校验工作区时禁用提交，就绪后按「开始�
   const blocked = renderToStaticMarkup(
     Composer(props({ mode: 'work', draft: '修好失败的测试', workReady: false })),
   );
-  assert.match(blocked, /描述这一轮要在工作区完成什么/);
+  assert.match(blocked, /描述你想做的事/);
   assert.match(blocked, /开始工作/);
   assert.match(blocked, /<button[^>]*data-variant="primary"[^>]*disabled=""/);
-  assert.match(blocked, /工作模式不绑定游戏窗口/);
+  assert.match(blocked, /无需预先绑定窗口/);
 
   const ready = renderToStaticMarkup(
     Composer(props({ mode: 'work', draft: '修好失败的测试', workReady: true })),
@@ -246,6 +245,57 @@ test('窗口任务与本地任务两组共享同一个模式回调', async () =>
     await clickElement(buttonByLabel('工作'));
     await clickElement(buttonByLabel('探索'));
     assert.deepEqual(changes, ['work', 'explore']);
+  } finally {
+    await mounted.unmount();
+  }
+});
+
+test('输入框旁的模型小下拉显示当前模型并回传切换', async () => {
+  const changes: string[] = [];
+  const mounted = await renderUi(
+    createElement(
+      Composer,
+      props({
+        modelOptions: [{ id: 'model-a' }, { id: 'model-b', recommended: true }],
+        selectedModelId: 'model-a',
+        onModelChange: (id) => changes.push(id),
+      }),
+    ),
+  );
+  try {
+    const select = document.querySelector<HTMLSelectElement>('select.composer-model-select');
+    assert.ok(select, '找不到模型下拉');
+    assert.equal(select.getAttribute('aria-label'), '切换模型');
+    assert.equal(select.value, 'model-a');
+    assert.equal(select.options.length, 2);
+    assert.match(select.options[1]?.textContent ?? '', /model-b（推荐）/);
+    await act(async () => {
+      select.value = 'model-b';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    assert.deepEqual(changes, ['model-b']);
+  } finally {
+    await mounted.unmount();
+  }
+});
+
+test('未配置模型时输入框旁给出模型接入入口', async () => {
+  let opened = 0;
+  const mounted = await renderUi(
+    createElement(
+      Composer,
+      props({
+        onOpenModelPage: () => (opened += 1),
+      }),
+    ),
+  );
+  try {
+    const button = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+      (entry) => entry.textContent?.trim() === '接入模型',
+    );
+    assert.notEqual(button, undefined);
+    await clickElement(button as HTMLButtonElement);
+    assert.equal(opened, 1);
   } finally {
     await mounted.unmount();
   }

@@ -8,6 +8,7 @@ import {
   recordingFailure,
   recordingFromStatus,
   recordingStopped,
+  recordingStopping,
 } from '../../src/renderer/state/recording.js';
 
 /**
@@ -212,4 +213,41 @@ test('录制控制条：停止失败显示错误码与重试', () => {
   );
   assert.match(html, /CONTRACT_PARAM_INVALID/);
   assert.match(html, /重试停止/);
+});
+
+test('停止中 pending 保留 recordingId/trace；失败后重试刷新保留目标与开始时间', () => {
+  const active = recordingAfterAcceptance(
+    ACCEPTED_RECORD,
+    { active: true, recordingId: 'rec-1', tracePath: 'D:/x/trace.json' },
+    { goalText: '领取每日奖励', now: 'T0' },
+  );
+  const stopping = recordingStopping(active);
+  assert.equal(stopping.status, 'active');
+  if (stopping.status === 'active') {
+    assert.equal(stopping.stopping, true);
+    assert.equal(stopping.recordingId, 'rec-1');
+    assert.equal(stopping.tracePath, 'D:/x/trace.json');
+    assert.equal(stopping.goalText, '领取每日奖励');
+    assert.equal(stopping.startedAt, 'T0');
+  }
+
+  const failed = recordingFailure(active, { code: 'DEVICE_TIMEOUT', message: '停止超时' });
+  const retryPending = recordingStopping(failed);
+  assert.equal(retryPending.status, 'active');
+  if (retryPending.status === 'active') {
+    assert.equal(retryPending.stopping, true);
+    assert.equal(retryPending.recordingId, 'rec-1');
+    assert.equal(retryPending.tracePath, 'D:/x/trace.json');
+  }
+
+  const refreshed = recordingFromStatus(
+    { active: true, recordingId: 'rec-1', tracePath: 'D:/x/trace.json' },
+    failed,
+  );
+  assert.equal(refreshed.status, 'active');
+  if (refreshed.status === 'active') {
+    assert.equal(refreshed.goalText, '领取每日奖励');
+    assert.equal(refreshed.startedAt, 'T0');
+  }
+  assert.deepEqual(recordingStopping({ status: 'idle' }), { status: 'idle' });
 });

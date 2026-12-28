@@ -13,7 +13,11 @@ import {
 import type { AgentAction } from '../../src/contracts/model.js';
 import type { RunEvent } from '../../src/contracts/run.js';
 import type { Clock, EventSink } from '../../src/core/loop/ports.js';
-import { deriveHistoryLayer, modelTurnSummarizer } from '../../src/core/session/history.js';
+import {
+  deriveHistoryLayer,
+  deriveHistoryLayerWithProvenance,
+  modelTurnSummarizer,
+} from '../../src/core/session/history.js';
 import type { WorkSession } from '../../src/core/session/work-session.js';
 import {
   beginWorkRound,
@@ -210,11 +214,11 @@ function newSession(sessionId: string, at: string): WorkSession {
 const clock: Clock = { now: () => Date.now() };
 
 test('three work rounds share one session and the next prompt carries the last result', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-work-e2e-'));
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-work-e2e-'));
   const workspace = join(root, 'workspace');
-  // Production default for `lingyi work`: the data root nests inside the workspace,
+  // Production default for `capyagent work`: the data root nests inside the workspace,
   // so the full tool results are inside the allowed roots (#79).
-  const dataRoot = join(workspace, '.lingyi');
+  const dataRoot = join(workspace, '.capyagent');
   const stub = await startStub();
   const store = new WorkSessionStore(dataRoot);
   const events: RunEvent[] = [];
@@ -246,7 +250,7 @@ test('three work rounds share one session and the next prompt carries the last r
       dataRoot,
       allowRoots: [workspace],
       allowedExecutables: [],
-      model: { baseUrl: stub.baseUrl, apiKey: 'stub-key', endpointId: 'stub-endpoint' },
+      model: { baseUrl: stub.baseUrl, apiKey: 'stub-key' },
       events: sink,
       clock,
       unattended: false,
@@ -273,7 +277,6 @@ test('three work rounds share one session and the next prompt carries the last r
           goal,
           sessionId: withGoal.sessionId,
           runId: `run-work-${index + 1}`,
-          budget: { maxSteps: 6, maxDurationMs: 120_000, maxTokens: 100_000 },
           modelProfileId: created.ports.model.profile.id,
           history,
         },
@@ -379,6 +382,108 @@ test('three work rounds share one session and the next prompt carries the last r
     );
   } finally {
     await stub.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('history summary records model/deterministic provenance and stays out of long-term memory', async () => {
+  const at = '2026-12-23T10:00:00.000Z';
+  let session = newSession('session-provenance', at);
+  for (let index = 1; index <= 4; index += 1) {
+    const goalId = `msg-${index}`;
+    session = beginWorkRound(session, { goal: `goal ${index}`, itemId: goalId, at });
+    session = finishWorkRound(session, {
+      runId: `run-${index}`,
+      startedAt: at,
+      terminal: 'Done',
+      summary: `conclusion ${index}`,
+      endedAt: at,
+    });
+  }
+  const fromModel = await deriveHistoryLayerWithProvenance({
+    session,
+    summarize: async () => 'model-written summary',
+  });
+  assert.equal(fromModel.summarySource, 'model');
+  assert.equal(fromModel.layer.summary, 'model-written summary');
+  assert.equal(fromModel.layer.compressed, true);
+
+  const fromFallback = await deriveHistoryLayerWithProvenance({
+    session,
+    summarize: async () => {
+      throw new Error('provider down');
+    },
+  });
+  assert.equal(fromFallback.summarySource, 'deterministic');
+  assert.match(fromFallback.layer.summary ?? '', /goal 1/);
+
+  const shortSession = newSession('session-short', at);
+  const short = await deriveHistoryLayerWithProvenance({ session: shortSession });
+  assert.equal(short.summarySource, undefined);
+  assert.equal(short.layer.summary, undefined);
+});
+
+test('work session store serializes concurrent updates and keeps one conclusion per run', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-work-store-'));
+  try {
+    const store = new WorkSessionStore(join(root, 'data'));
+    const at = '2026-12-23T10:00:00.000Z';
+    const initial = beginWorkRound(newSession('session-atomic', at), {
+      goal: 'atomic updates',
+      itemId: 'msg-1',
+      at,
+    });
+    await store.save(initial);
+    await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        store.update('session-atomic', (current) => {
+          assert.ok(current !== undefined);
+          return {
+            ...current,
+            items: [
+              ...current.items,
+              {
+                kind: 'system_notice',
+                itemId: `notice-${index}`,
+                severity: 'info',
+                text: `notice ${index}`,
+                at,
+              },
+            ],
+            updatedAt: at,
+          };
+        }),
+      ),
+    );
+    const updated = await store.load('session-atomic');
+    assert.ok(updated !== undefined);
+    assert.equal(updated.items.filter((item) => item.kind === 'system_notice').length, 8);
+
+    const once = finishWorkRound(updated, {
+      runId: 'run-atomic',
+      startedAt: at,
+      terminal: 'Done',
+      summary: 'done',
+      endedAt: at,
+    });
+    const twice = finishWorkRound(once, {
+      runId: 'run-atomic',
+      startedAt: at,
+      terminal: 'Failed',
+      summary: 'duplicate',
+      endedAt: at,
+    });
+    assert.equal(twice, once);
+    await store.save(twice);
+    const reloaded = await store.load('session-atomic');
+    assert.ok(reloaded !== undefined);
+    assert.equal(
+      reloaded.items.filter(
+        (item) => item.kind === 'agent_conclusion' && item.runId === 'run-atomic',
+      ).length,
+      1,
+    );
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

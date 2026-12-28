@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import type { SkillLayer } from '../../contracts/model.js';
 import type {
   RelevanceDecision,
@@ -36,6 +36,34 @@ import { type SkillSelectionInput, selectSkill } from './relevance.js';
  */
 
 export const SKILL_AUDIT_FILE = 'skill-selection.jsonl';
+/** Human-readable, deterministic reason for an audit record. */
+function selectionHitReason(decision: RelevanceDecision): string {
+  const threshold = decision.threshold.toFixed(2);
+  if (decision.selectedSkillId !== null) {
+    const selected = decision.candidates.find(
+      (candidate) => candidate.skillId === decision.selectedSkillId,
+    );
+    const detail =
+      selected === undefined
+        ? decision.selectedSkillId
+        : `${selected.skillId}@${selected.version} total=${selected.total.toFixed(4)}`;
+    return `${decision.userOverride ? 'explicit_override' : 'selected'}:${detail} threshold=${threshold}`;
+  }
+  if (decision.candidates.length === 0) return 'no_published_candidates';
+  const passed = decision.candidates.filter((candidate) => candidate.hardFilter === 'passed');
+  if (passed.length === 0) {
+    const filtered = [...decision.candidates]
+      .sort((left, right) => (left.skillId < right.skillId ? -1 : 1))
+      .map((candidate) => `${candidate.skillId}=${candidate.hardFilter}`)
+      .join(',');
+    return `all_candidates_filtered:${filtered}`;
+  }
+  const top = [...passed].sort((left, right) =>
+    right.total !== left.total ? right.total - left.total : left.skillId < right.skillId ? -1 : 1,
+  )[0];
+  return `below_threshold:top=${top?.skillId ?? 'none'}@${top?.version ?? 'unknown'} total=${(top?.total ?? 0).toFixed(4)} threshold=${threshold}`;
+}
+
 export const SKILL_MANIFEST_PATH = 'manifest.json';
 export const SKILL_BODY_PATH = 'SKILL.md';
 
@@ -128,7 +156,10 @@ function decode(bytes: Uint8Array): string {
  * 这也是 `hardFilter` 里 `unpublished`/`archived` 分支在生产路径上的保证：
  * 候选集合里出现这些状态只可能来自注入测试。
  */
-export async function publishedSkillInputs(store: AssetStore): Promise<SkillSelectionInput[]> {
+export async function publishedSkillInputs(
+  store: AssetStore,
+  options: { readonly now?: number } = {},
+): Promise<SkillSelectionInput[]> {
   const summaries = await store.list({ kind: 'skill' });
   const inputs: SkillSelectionInput[] = [];
 
@@ -140,20 +171,27 @@ export async function publishedSkillInputs(store: AssetStore): Promise<SkillSele
     try {
       manifest = skillManifestSchema.parse(JSON.parse(decode(manifestBytes)) as unknown);
     } catch (error) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_CHECKSUM_MISMATCH,
         `skill manifest is unreadable: ${summary.id}@${version}/${SKILL_MANIFEST_PATH}`,
         { cause: error },
       );
     }
     if (manifest.id !== summary.id || manifest.version !== version) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `skill manifest identity ${manifest.id}@${manifest.version} does not match the stored ` +
           `version ${summary.id}@${version}`,
       );
     }
-    inputs.push({ manifest, status: 'published' });
+    inputs.push({
+      manifest,
+      status: 'published',
+      ...(manifest.disabled === undefined ? {} : { disabled: manifest.disabled }),
+      ...(manifest.expiresAt === undefined ? {} : { expiresAt: manifest.expiresAt }),
+      ...(manifest.accountAliases === undefined ? {} : { accountAliases: manifest.accountAliases }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+    });
   }
 
   return inputs;
@@ -173,15 +211,17 @@ export async function selectSkillForRun(args: {
   readonly store?: AssetStore;
 }): Promise<SkillRunSelection> {
   const store = args.store ?? new AssetStore(args.dataRoot, { clock: args.clock });
-  const inputs = await publishedSkillInputs(store);
+  const now = args.clock.now();
+  const inputs = await publishedSkillInputs(store, { now });
   const decision = selectSkill(inputs, args.query);
 
   const sections: LoadedSkillSection[] = [];
   const bodiesLoaded: string[] = [];
+  let loadedBodyBytes = 0;
   const selected = inputs.find((input) => input.manifest.id === decision.selectedSkillId);
   if (decision.selectedSkillId !== null && selected === undefined) {
     // 选择器只从 inputs 里挑，选中却找不到说明实现被改坏了。
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_VALIDATION_FAILED,
       `relevance selected ${decision.selectedSkillId} but it is not a published candidate`,
     );
@@ -193,6 +233,7 @@ export async function selectSkillForRun(args: {
       SKILL_BODY_PATH,
     );
     bodiesLoaded.push(selected.manifest.id);
+    loadedBodyBytes = bodyBytes.byteLength;
     sections.push(
       ...splitSkillBody({
         skillId: selected.manifest.id,
@@ -216,7 +257,7 @@ export async function selectSkillForRun(args: {
   const auditPath = join(resolve(args.dataRoot), SKILL_AUDIT_FILE);
   const audit = skillSelectionAuditSchema.parse({
     schemaVersion: 1,
-    at: new Date(args.clock.now()).toISOString(),
+    at: new Date(now).toISOString(),
     runId: args.runId,
     mode: args.mode,
     goal: {
@@ -234,6 +275,14 @@ export async function selectSkillForRun(args: {
       estimatedTokens: section.estimatedTokens,
     })),
     bodiesLoaded,
+    selectedVersion: selected === undefined ? null : selected.manifest.version,
+    hitReason: selectionHitReason(decision),
+    result: selected === undefined ? 'no_match' : 'selected',
+    consumption: {
+      sections: sections.length,
+      estimatedTokens: sections.reduce((sum, section) => sum + section.estimatedTokens, 0),
+      bodyBytes: loadedBodyBytes,
+    },
   });
   await mkdir(dirname(auditPath), { recursive: true });
   await appendLineDurable(auditPath, `${JSON.stringify(audit)}\n`);

@@ -3,6 +3,7 @@ import type {
   ValidationSummary,
   WorkflowCandidate,
 } from '../../contracts/candidate.js';
+import type { CandidateRecord } from '../../contracts/candidate-record.js';
 import { ERROR } from '../../contracts/errors.js';
 import type { PublishBlocker } from '../../contracts/ipc.js';
 import type { Workflow, WorkflowStep } from '../../contracts/workflow.js';
@@ -47,6 +48,8 @@ export function validationIsMachinePassing(validation: ValidationSummary | undef
 export type PublishGateContext = {
   /** 审查记录中的逐项确认；缺省表示尚未确认任何危险步骤。 */
   readonly acknowledgedDangerousStepIds?: readonly string[];
+  /** Human reviewer/approver exact revision confirmation. */
+  readonly reviewerId?: string;
 };
 
 /** 进程注入/内存读取接口的禁用词；命中任一即拒绝发布（PRD §9.4、TRD §5.7）。 */
@@ -137,8 +140,12 @@ function findUnsafeReference(
  * 发布门。`candidate` 是任意状态下的 Workflow Candidate；调用方在审查推进后用同一
  * 函数重算阻塞项，因此保存时的 draft 阻塞项会随着审查/验证消失。
  */
+type WorkflowGateCandidate = Omit<WorkflowCandidate, 'candidateType'> & {
+  readonly candidateType: string;
+};
+
 export function publishBlockersFor(
-  candidate: WorkflowCandidate,
+  candidate: WorkflowGateCandidate,
   context: PublishGateContext = {},
 ): PublishBlocker[] {
   const blockers: PublishBlocker[] = [];
@@ -157,7 +164,17 @@ export function publishBlockersFor(
       detail: 'candidate_rejected',
       message: 'a rejected candidate cannot be published',
     });
-  } else if (candidate.status !== 'ready_for_review' && candidate.status !== 'published') {
+  } else if (candidate.status === 'disabled' || candidate.status === 'rolledBack') {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'candidate_disabled',
+      message: `candidate is ${candidate.status}; disabled or rolled-back candidates cannot be published`,
+    });
+  } else if (
+    candidate.status !== 'ready_for_review' &&
+    candidate.status !== 'approved' &&
+    candidate.status !== 'published'
+  ) {
     blockers.push({
       code: ERROR.CANDIDATE_INVALID,
       detail: 'review_required',
@@ -249,4 +266,109 @@ export function publishBlockersFor(
     });
   }
   return blockers;
+}
+
+/**
+ * Publish gate for Skill candidates (T23/T24). Skill packages are advisory
+ * read-only text; they still need trace evidence, a measured validation and
+ * an explicit human approval of the exact revision and hash.
+ */
+export function publishBlockersForSkill(
+  record: CandidateRecord,
+  context: PublishGateContext = {},
+): PublishBlocker[] {
+  const blockers: PublishBlocker[] = [];
+  if (record.status === 'rejected') {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'candidate_rejected',
+      message: 'a rejected skill candidate cannot be published',
+    });
+  } else if (record.status === 'disabled' || record.status === 'rolledBack') {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'candidate_disabled',
+      message: `skill candidate is ${record.status} and cannot be published`,
+    });
+  } else if (
+    record.status !== 'approved' &&
+    record.status !== 'ready_for_review' &&
+    record.status !== 'published'
+  ) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'review_required',
+      message: `skill candidate is ${record.status}; review and human approval are required`,
+    });
+  }
+  if ((record.sourceRunIds?.length ?? 0) === 0 && (record.evidenceRefs?.length ?? 0) === 0) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'evidence_ref_missing',
+      message: 'a skill candidate needs trace evidence (sourceRunIds or evidenceRefs)',
+    });
+  }
+  if (record.manifest === undefined || record.body === undefined) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'skill_package_missing',
+      message: 'a skill candidate needs both manifest.json and SKILL.md',
+    });
+  }
+  if (
+    record.review?.decision !== 'approved' ||
+    (context.reviewerId !== undefined && record.review.reviewerId !== context.reviewerId)
+  ) {
+    blockers.push({
+      code: ERROR.AUTHORIZATION_REQUIRED,
+      detail: 'human_approval_required',
+      message: 'only a human reviewer can approve the exact skill revision hash',
+    });
+  }
+  const validation = record.validation;
+  if (validation === undefined) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'validation_missing',
+      message: 'skill candidate has no measured validation; evaluate it before publishing',
+    });
+  } else if (validation.status === 'failed' || validation.passRate < 1) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'validation_failed',
+      message: `skill validation pass rate is ${validation.passRate}, expected 1.0`,
+    });
+  } else if (!validationIsMachinePassing(validation)) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'validation_unverified',
+      message: 'skill validation needs complete per-pair evidence with zero model calls',
+    });
+  }
+  const canary = record.canary as
+    | { readonly canaryAllowed?: boolean; readonly reason?: string }
+    | undefined;
+  if (canary !== undefined && canary.canaryAllowed === false) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'canary_insufficient',
+      message: `skill canary gate is not satisfied: ${canary.reason ?? 'insufficient paired evidence'}`,
+    });
+  }
+  return blockers;
+}
+
+/** Gate dispatch by candidate kind; the review routes use only this. */
+export function publishBlockersForRecord(
+  record: CandidateRecord,
+  context: PublishGateContext = {},
+): PublishBlocker[] {
+  if (record.candidateType === 'skill' || record.kind === 'skill') {
+    return publishBlockersForSkill(record, context);
+  }
+  return publishBlockersFor(record, {
+    ...context,
+    acknowledgedDangerousStepIds:
+      context.acknowledgedDangerousStepIds ?? record.review?.acknowledgedDangerousStepIds ?? [],
+  });
 }

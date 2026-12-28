@@ -203,6 +203,7 @@ test('a successful probe produces a verified record with its log and evidence', 
   assert.equal(result.cacheHit, false);
   assert.equal(result.status, 'verified');
 
+  assert.equal(result.captureMode, 'frame_pool');
   const cached = recordFromProbe({
     plan,
     keyHash: result.cacheKeyHash,

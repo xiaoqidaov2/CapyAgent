@@ -1,7 +1,17 @@
 import { createHash } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { ERROR, LingyiError } from '../contracts/errors.js';
+import { createInterface } from 'node:readline/promises';
+import { EffectAuthorizationGate } from '../app/authorization.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
+import type { PlanEvent } from '../contracts/plan.js';
+import {
+  type PlanAuthorizationPort,
+  PlanModeController,
+  planEventJsonl,
+} from '../core/loop/plan-mode.js';
+import { defaultScopeForRoots } from '../core/loop/policy.js';
 import type { Clock } from '../core/loop/ports.js';
 import { deriveHistoryLayer, modelTurnSummarizer } from '../core/session/history.js';
 import type { WorkSession } from '../core/session/work-session.js';
@@ -10,7 +20,7 @@ import { type CreatedWorkPorts, createWorkPorts, runWorkComposition } from './co
 import { eventPrinter } from './run.js';
 
 /**
- * `lingyi work`：没有游戏窗口的工作区 run（TRD §3.9A、Issue #44）。
+ * `capyagent work`：没有游戏窗口的工作区 run（TRD §3.9A、Issue #44）。
  *
  * 一轮 = 一次 `runLoop`；同一个 `--session` 的多轮共享 `work/sessions.json`，
  * 下一轮从这里派生历史（目标、结论、该轮 Trace 的工具摘要），不绑定窗口、
@@ -35,17 +45,14 @@ type WorkOptions = {
   modelId: string;
   baseUrl?: string;
   apiKeyFile?: string;
-  endpointId?: string;
-  maxSteps: number;
-  maxDurationMs: number;
-  maxTokens: number;
   modelTimeoutMs: number;
   unattended: boolean;
   allowDangerous: boolean;
   foreground: boolean;
+  plan: boolean;
 };
 
-const USAGE = `usage: lingyi work --workspace <dir> --goal <text> [options]
+const USAGE = `usage: capyagent work --workspace <dir> --goal <text> [options]
 
 required
   --workspace <dir>         folder the run operates in (the first allowed root)
@@ -53,7 +60,7 @@ required
 
 session
   --session <id>            continue this work session (default: work-<workspace-hash>)
-  --data-root <dir>         frames, traces and checkpoints (default: <workspace>/.lingyi)
+  --data-root <dir>         frames, traces and checkpoints (default: the shared settings data root)
 
 resume
   --resume <runId>          rebuild that work run from its newest checkpoint
@@ -64,6 +71,8 @@ tooling
   --allow-executable <path> executable launchApp may start (repeatable; default: none)
   --allow-dangerous         grant dangerous actions (writes, patches, shell) for this run;
                             without it, no confirmation channel exists and they are refused
+  --plan                    investigation-only plan mode: create and confirm a plan revision
+                            before any producing effect can dispatch
   --unattended              deny dangerous actions (same effect as the default)
   --foreground              allow osClick/osKey to act on the foreground window
 
@@ -71,12 +80,6 @@ model (OpenAI-compatible endpoint)
   --model <auto|id>         model id (default: auto)
   --base-url <url>          endpoint base URL
   --api-key-file <file>     read the API key from a file
-  --endpoint-id <id>        local endpoint id used in the model profile
-
-budget
-  --max-steps <n>           step budget (default 20)
-  --max-duration-ms <n>     duration budget (default 1800000)
-  --max-tokens <n>          token budget (default 400000)
   --model-timeout-ms <n>    one model call timeout (default 30000)
 `;
 
@@ -105,7 +108,7 @@ function positiveInt(flags: Flags, name: string, fallback: number): number {
   return value;
 }
 
-function parseArgs(argv: readonly string[]): WorkOptions {
+function parseArgs(argv: readonly string[], root: string): WorkOptions {
   const flags: Flags = new Map();
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -129,10 +132,30 @@ function parseArgs(argv: readonly string[]): WorkOptions {
     index += 1;
   }
 
+  const allowed = new Set([
+    'root',
+    'workspace',
+    'goal',
+    'session',
+    'data-root',
+    'resume',
+    'allow-root',
+    'allow-executable',
+    'allow-dangerous',
+    'plan',
+    'unattended',
+    'foreground',
+    'model',
+    'base-url',
+    'api-key-file',
+    'model-timeout-ms',
+  ]);
+  for (const name of flags.keys())
+    if (!allowed.has(name)) throw new UsageError(`未知选项 --${name}`);
   const workspace = path.resolve(requireFlag(flags, 'workspace'));
   const goal = requireFlag(flags, 'goal');
   const dataRoot = path.resolve(
-    optionalFlag(flags, 'data-root') ?? path.join(workspace, '.lingyi'),
+    optionalFlag(flags, 'data-root') ?? optionalFlag(flags, 'root') ?? root,
   );
   const hash = createHash('sha256').update(workspace).digest('hex').slice(0, 12);
   const sessionId = optionalFlag(flags, 'session') ?? `work-${hash}`;
@@ -150,7 +173,6 @@ function parseArgs(argv: readonly string[]): WorkOptions {
   if (allowRoots.length === 0) allowRoots.push(workspace);
   const baseUrl = optionalFlag(flags, 'base-url');
   const apiKeyFile = optionalFlag(flags, 'api-key-file');
-  const endpointId = optionalFlag(flags, 'endpoint-id');
   const resumeRaw = flags.get('resume');
   if (resumeRaw !== undefined && (resumeRaw === 'true' || resumeRaw.length === 0)) {
     throw new UsageError('--resume needs a value');
@@ -167,14 +189,11 @@ function parseArgs(argv: readonly string[]): WorkOptions {
     modelId: optionalFlag(flags, 'model') ?? 'auto',
     ...(baseUrl === undefined ? {} : { baseUrl }),
     ...(apiKeyFile === undefined ? {} : { apiKeyFile }),
-    ...(endpointId === undefined ? {} : { endpointId }),
-    maxSteps: positiveInt(flags, 'max-steps', 20),
-    maxDurationMs: positiveInt(flags, 'max-duration-ms', 1_800_000),
-    maxTokens: positiveInt(flags, 'max-tokens', 400_000),
     modelTimeoutMs: positiveInt(flags, 'model-timeout-ms', 30_000),
     unattended: flags.has('unattended'),
     allowDangerous: flags.has('allow-dangerous'),
     foreground: flags.has('foreground'),
+    plan: flags.has('plan'),
   };
 }
 
@@ -208,14 +227,14 @@ function openGoalOf(session: WorkSession): OpenGoalItem | undefined {
 export async function commandWork(args: WorkCommandArgs): Promise<number> {
   let options: WorkOptions;
   try {
-    options = parseArgs(args.argv);
+    options = parseArgs(args.argv, args.root);
   } catch (error) {
     if (error instanceof UsageError) {
       if (error.message === 'help') {
         console.log(USAGE);
         return 0;
       }
-      console.error(`[lingyi] ${error.message}\n`);
+      console.error(`[capyagent] ${error.message}\n`);
       console.error(USAGE);
       return 2;
     }
@@ -235,7 +254,7 @@ export async function commandWork(args: WorkCommandArgs): Promise<number> {
     // Resume continues the interrupted round: no duplicate user item, and the
     // conclusion pairs with the goal the crashed process left open.
     if (openGoal.text !== options.goal) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `--goal ${JSON.stringify(options.goal)} does not match the interrupted round ${JSON.stringify(openGoal.text)}`,
       );
@@ -261,7 +280,6 @@ export async function commandWork(args: WorkCommandArgs): Promise<number> {
       model: {
         ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
         ...(options.apiKeyFile === undefined ? {} : { apiKeyFile: options.apiKeyFile }),
-        ...(options.endpointId === undefined ? {} : { endpointId: options.endpointId }),
         modelId: options.modelId,
       },
       events: printer,
@@ -283,6 +301,95 @@ export async function commandWork(args: WorkCommandArgs): Promise<number> {
       controller.abort();
     });
 
+    let planMode: PlanModeController | undefined;
+    if (options.plan) {
+      const gate = created.ports.authorization;
+      if (!(gate instanceof EffectAuthorizationGate) || gate.service === undefined) {
+        throw new CapyAgentError(
+          ERROR.ENVIRONMENT_UNSUPPORTED,
+          'plan mode needs the exact-effect authorization gate',
+          { detail: 'plan_auth_unavailable' },
+        );
+      }
+      const service = gate.service;
+      const planAuthorization: PlanAuthorizationPort = {
+        authorize: (effect, signal) => service.authorize(effect, signal),
+        consume: (grantId, effect) => service.consume(grantId, effect),
+        setPlanMode: (enabled) => service.setPlanMode(enabled),
+      };
+      const planId = `plan-${clock.now().toString(36)}`;
+      const planController = new PlanModeController({
+        context: {
+          sessionId: options.sessionId,
+          target: null,
+          scope: defaultScopeForRoots(options.allowRoots, gate.scopeRev ?? 0),
+          configRev: 0,
+        },
+        clock,
+        authorization: planAuthorization,
+        idFactory: () => planId,
+        confirmationIdFactory: () => `plan-confirm-${clock.now().toString(36)}`,
+      });
+      const draft = planController.createDraft({
+        goal: options.goal,
+        assumptions: [],
+        steps: [
+          {
+            id: 'investigate',
+            dependsOn: [],
+            effects: [],
+            verify: 'Read-only investigation reviewed before execution',
+            rollback: 'No changes before execution',
+          },
+        ],
+      });
+      console.log('\nplan');
+      console.log(`  ${'id'.padEnd(16)} ${draft.id}`);
+      console.log(`  ${'rev'.padEnd(16)} ${draft.rev}`);
+      console.log(`  ${'hash'.padEnd(16)} ${draft.hash}`);
+      console.log(`  ${'status'.padEnd(16)} ${draft.status}`);
+      console.log(`  ${'goal'.padEnd(16)} ${draft.goal}`);
+      console.log(`  ${'steps'.padEnd(16)} ${draft.steps.map((step) => step.id).join(', ')}`);
+      const reviewed = await planController.transition(draft.id, draft.rev, draft.hash, 'review');
+      if (reviewed.status !== 'accepted') {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '计划进入审阅失败');
+      }
+      const reviewedPlan = reviewed.value;
+      let decision: 'accept' | 'reject' = 'reject';
+      if (process.env.CAPYAGENT_PLAN_CONFIRM === 'accept') {
+        decision = 'accept';
+      } else if (process.stdin.isTTY) {
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          const answer = await rl.question('确认执行该计划？[y/N] ');
+          decision = /^(y|yes|是)$/iu.test(answer.trim()) ? 'accept' : 'reject';
+        } finally {
+          rl.close();
+        }
+      }
+      const confirmed = await planController.requestConfirmation(
+        reviewedPlan.id,
+        reviewedPlan.rev,
+        reviewedPlan.hash,
+        async () => decision,
+        { signal: controller.signal },
+      );
+      const artifactDir = path.join(options.dataRoot, 'plans');
+      await mkdir(artifactDir, { recursive: true });
+      await writeFile(
+        path.join(artifactDir, `${planId}.events.jsonl`),
+        planController.events().map(planEventJsonl).join(''),
+        'utf8',
+      );
+      if (confirmed.status !== 'accepted' || confirmed.value.status !== 'accepted') {
+        throw new CapyAgentError(ERROR.AUTHORIZATION_REQUIRED, '计划未获确认，停止派发');
+      }
+      console.log(
+        `  ${'confirmed'.padEnd(16)} ${confirmed.value.confirmation?.confirmationId ?? ''}`,
+      );
+      planMode = planController;
+    }
+
     const outcome = await runWorkComposition({
       config: {
         dataRoot: options.dataRoot,
@@ -291,23 +398,21 @@ export async function commandWork(args: WorkCommandArgs): Promise<number> {
         goal: options.goal,
         sessionId: options.sessionId,
         ...(options.resumeRunId === undefined ? {} : { runId: options.resumeRunId, resume: true }),
-        budget: {
-          maxSteps: options.maxSteps,
-          maxDurationMs: options.maxDurationMs,
-          maxTokens: options.maxTokens,
-        },
         modelProfileId: created.ports.model.profile.id,
         modelTimeoutMs: options.modelTimeoutMs,
         history,
       },
       ports: created.ports,
       signal: controller.signal,
+      ...(planMode === undefined ? {} : { planMode }),
     });
 
     const endedAt = new Date(clock.now()).toISOString();
     const summary =
       outcome.result.terminal === 'Done'
-        ? '工作完成（未验证）：done 已结束本轮'
+        ? outcome.result.reason === 'unverified_work_completion'
+          ? '工作完成（未验证）：done 已结束本轮'
+          : '工作完成：目标断言已验证'
         : `工作结束：${outcome.result.terminal}${
             outcome.result.reason === undefined ? '' : `（${outcome.result.reason}）`
           }`;

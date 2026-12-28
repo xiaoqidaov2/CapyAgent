@@ -3,7 +3,7 @@
   "traceId": "golden-syn-001",
   "source": "exploration",
   "gameProfileRef": {
-    "id": "game.lingyi.golden-syn",
+    "id": "game.capyagent.golden-syn",
     "version": "1.0.0",
     "contentHash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
   },
@@ -29,7 +29,7 @@
   "env": {
     "schemaVersion": 1,
     "gameProfileRef": {
-      "id": "game.lingyi.golden-syn",
+      "id": "game.capyagent.golden-syn",
       "version": "1.0.0",
       "contentHash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
     },

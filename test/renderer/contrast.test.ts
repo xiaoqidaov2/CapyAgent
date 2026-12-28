@@ -47,6 +47,9 @@ const CSS_TOKEN: Record<string, string> = {
   success: 'success',
   successSoft: 'success-soft',
   successBorder: 'success-border',
+  brandOrange: 'brand-orange',
+  accent: 'accent',
+  primary: 'primary',
 };
 
 type DesignRow = { token: string; hex: string; ratio: number | null; note: string };
@@ -160,11 +163,13 @@ test('border-strong 在 surface 上达到 3:1 组件边界门槛', (t) => {
   assert.equal(result.passed, true, `border-strong / surface 只有 ${result.ratio.toFixed(2)}:1`);
 });
 
-test('实际组件配对（当前徽标、主按钮、危险按钮）达到 4.5:1', (t) => {
+test('实际组件配对（当前徽标、主按钮、主色文字、危险按钮）达到 4.5:1', (t) => {
   const tokens = parseColorTokens(readFileSync(TOKENS_PATH, 'utf8'));
   const pairs: ContrastPair[] = [
     { name: 'text-1 / selected-bg（当前徽标）', fg: 'text-1', bg: 'selected-bg', size: 'body' },
-    { name: 'surface / text-1（主按钮）', fg: 'surface', bg: 'text-1', size: 'body' },
+    { name: 'surface / primary（主按钮白字）', fg: 'surface', bg: 'primary', size: 'body' },
+    { name: 'accent / surface（主色文字）', fg: 'accent', bg: 'surface', size: 'body' },
+    { name: 'accent / accent-soft（选中徽标）', fg: 'accent', bg: 'accent-soft', size: 'body' },
     { name: 'red / surface（危险按钮）', fg: 'red', bg: 'surface', size: 'body' },
   ];
   for (const result of auditPairs(tokens, pairs)) {

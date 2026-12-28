@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError } from '../../src/contracts/errors.js';
 import type { Workflow, WorkflowStep } from '../../src/contracts/workflow.js';
 import { DEFAULT_BACKOFF_POLICY } from '../../src/contracts/workflow.js';
 import { backoffDelay, WorkflowReplaySource } from '../../src/core/workflow/replay.js';
@@ -53,7 +53,7 @@ test('onFailure=stop ends the plan when a postcondition fails', async () => {
   await assert.rejects(
     async () => source.next(),
     (error: unknown) => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.match(error.message, /failed its postcondition/);
       return true;
     },
@@ -106,7 +106,7 @@ test('a retry stops once maxRetries is exhausted', async () => {
   await assert.rejects(
     async () => source.next(),
     (error: unknown) => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.match(error.message, /exhausted 1 retries/);
       return true;
     },

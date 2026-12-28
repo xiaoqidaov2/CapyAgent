@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import {
   decodeFrameOrThrow,
   pixelAssertions,
@@ -119,7 +119,7 @@ test('帧尺寸中途变化显式报错，不把归一化坐标算错', () => {
   assert.throws(
     () => samplePixelPoints({ settled: [wider], changedFrom: before, count: 1 }),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.DEVICE_CAPTURE_FAILED &&
       error.detail === 'frame_size_changed',
   );
@@ -155,7 +155,7 @@ test('解不开的帧显式报 decode_failed', () => {
         contentHash: 'a'.repeat(64),
       }),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.DEVICE_CAPTURE_FAILED &&
       error.detail === 'decode_failed',
   );

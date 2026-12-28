@@ -9,11 +9,11 @@ import { externalUrlHost, isAllowedExternalUrl } from '../../src/main/external-l
 
 test('白名单主机放行', () => {
   for (const url of [
-    'https://github.com/xiaoqidaov2/lingyi',
-    'https://www.github.com/xiaoqidaov2/lingyi',
-    'https://github.com/xiaoqidaov2/lingyi/issues/27?tab=readme#top',
-    'https://github.com:443/xiaoqidaov2/lingyi',
-    'https://GitHub.COM/xiaoqidaov2/lingyi',
+    'https://github.com/xiaoqidaov2/capyagent',
+    'https://www.github.com/xiaoqidaov2/capyagent',
+    'https://github.com/xiaoqidaov2/capyagent/issues/27?tab=readme#top',
+    'https://github.com:443/xiaoqidaov2/capyagent',
+    'https://GitHub.COM/xiaoqidaov2/capyagent',
   ]) {
     assert.equal(isAllowedExternalUrl(url), true, url);
   }
@@ -21,8 +21,8 @@ test('白名单主机放行', () => {
 
 test('非 https 协议拒绝', () => {
   for (const url of [
-    'http://github.com/xiaoqidaov2/lingyi',
-    'http://www.github.com/xiaoqidaov2/lingyi',
+    'http://github.com/xiaoqidaov2/capyagent',
+    'http://www.github.com/xiaoqidaov2/capyagent',
     'file:///C:/Windows/System32/calc.exe',
     'javascript:alert(1)',
     'data:text/html,<script>alert(1)</script>',
@@ -33,12 +33,12 @@ test('非 https 协议拒绝', () => {
 
 test('伪装主机拒绝：后缀、子域、前缀、末尾点', () => {
   for (const url of [
-    'https://evilgithub.com/xiaoqidaov2/lingyi',
-    'https://github.com.evil.com/xiaoqidaov2/lingyi',
-    'https://github.com%2eevil.com/xiaoqidaov2/lingyi',
-    'https://api.github.com/xiaoqidaov2/lingyi',
-    'https://github.com./xiaoqidaov2/lingyi',
-    'https://github.com.:443/xiaoqidaov2/lingyi',
+    'https://evilgithub.com/xiaoqidaov2/capyagent',
+    'https://github.com.evil.com/xiaoqidaov2/capyagent',
+    'https://github.com%2eevil.com/xiaoqidaov2/capyagent',
+    'https://api.github.com/xiaoqidaov2/capyagent',
+    'https://github.com./xiaoqidaov2/capyagent',
+    'https://github.com.:443/xiaoqidaov2/capyagent',
   ]) {
     assert.equal(isAllowedExternalUrl(url), false, url);
   }
@@ -46,11 +46,11 @@ test('伪装主机拒绝：后缀、子域、前缀、末尾点', () => {
 
 test('凭据与非默认端口拒绝', () => {
   for (const url of [
-    'https://user:pass@github.com/xiaoqidaov2/lingyi',
-    'https://user@github.com/xiaoqidaov2/lingyi',
-    'https://github.com@evil.com/xiaoqidaov2/lingyi',
-    'https://github.com:8443/xiaoqidaov2/lingyi',
-    'https://github.com:80/xiaoqidaov2/lingyi',
+    'https://user:pass@github.com/xiaoqidaov2/capyagent',
+    'https://user@github.com/xiaoqidaov2/capyagent',
+    'https://github.com@evil.com/xiaoqidaov2/capyagent',
+    'https://github.com:8443/xiaoqidaov2/capyagent',
+    'https://github.com:80/xiaoqidaov2/capyagent',
   ]) {
     assert.equal(isAllowedExternalUrl(url), false, url);
   }

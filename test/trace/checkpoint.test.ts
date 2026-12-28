@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { FileCheckpointStore } from '../../src/core/trace/checkpoint.js';
 import { makeBudget, makeCheckpoint, tempRoot } from './fixtures.js';
 
@@ -43,7 +43,7 @@ test('a corrupt checkpoint throws instead of returning null', async (t) => {
 
   await assert.rejects(
     store.read('run-1'),
-    (error) => error instanceof LingyiError && error.code === ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
   );
 });
 
@@ -68,11 +68,11 @@ test('rejects run ids that would escape the checkpoint directory', async (t) => 
 
   await assert.rejects(
     store.read('../escape'),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
   await assert.rejects(
     store.write(makeCheckpoint({ runId: 'a/b' })),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
 });
 
@@ -81,6 +81,6 @@ test('rejects a checkpoint that violates the contract before writing', async (t)
 
   await assert.rejects(
     store.write({ ...makeCheckpoint(), runId: '' }),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
   );
 });

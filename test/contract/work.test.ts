@@ -4,7 +4,6 @@ import { runProgressSchema, runReportSchema, runRequestSchema } from '../../src/
 import { traceSchema } from '../../src/contracts/trace.js';
 
 const HASH = 'a'.repeat(64);
-const BUDGET = { maxSteps: 5, maxDurationMs: 60_000, maxTokens: 10_000 };
 const WORKSPACE = { root: 'C:/work', cwd: 'C:/work', allowedRoots: ['C:/work'] };
 const ENV = {
   schemaVersion: 1 as const,
@@ -36,7 +35,6 @@ function workRequest(overrides: Record<string, unknown> = {}): unknown {
     goal: { text: 'fix the test' },
     params: {},
     authorizationRefs: [],
-    budget: BUDGET,
     modelProfileId: 'profile',
     ...overrides,
   };
@@ -65,11 +63,11 @@ test('a work request needs no window fields and rejects them when given', () => 
   }
 });
 
-test('a work request still needs a model profile and a budget', () => {
+test('a work request requires a model profile and rejects retired limits', () => {
   const { modelProfileId: _ignored, ...withoutModel } = workRequest() as Record<string, unknown>;
   assert.equal(runRequestSchema.safeParse(withoutModel).success, false);
   assert.equal(
-    runRequestSchema.safeParse({ ...(workRequest() as object), budget: undefined }).success,
+    runRequestSchema.safeParse({ ...(workRequest() as object), budget: { maxSteps: 1 } }).success,
     false,
   );
 });
@@ -82,7 +80,6 @@ test('window requests keep the window fields required', () => {
     goal: { text: 'open', taskGoalType: 'navigation' },
     params: {},
     authorizationRefs: [],
-    budget: BUDGET,
     modelProfileId: 'profile',
   };
   assert.equal(runRequestSchema.safeParse(explore).success, false);

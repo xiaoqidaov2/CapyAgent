@@ -3,7 +3,7 @@
  * 下载 MaaFramework 使用的 PP-OCR 模型（det.onnx / rec.onnx / keys.txt）。
  *
  * 默认落到 `resources/maa/ocr`，该目录被 .gitignore 排除：ONNX 不进 git。
- * `LINGYI_OCR_MODELS` 可覆盖目标目录，识别运行时读同一个变量。
+ * `CAPYAGENT_OCR_MODELS` 可覆盖目标目录，识别运行时读同一个变量。
  *
  * 用法：
  *   node scripts/dev/fetch-ocr-models.mjs [--dest <dir>] [--force]
@@ -111,7 +111,9 @@ async function assertSha256(target, expected) {
 const options = parseArgs(process.argv.slice(2));
 const dest =
   options.dest ??
-  path.resolve(process.env.LINGYI_OCR_MODELS?.trim() || path.join(ROOT, 'resources', 'maa', 'ocr'));
+  path.resolve(
+    process.env.CAPYAGENT_OCR_MODELS?.trim() || path.join(ROOT, 'resources', 'maa', 'ocr'),
+  );
 mkdirSync(dest, { recursive: true });
 console.log(`models -> ${dest}`);
 

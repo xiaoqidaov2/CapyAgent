@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { appendFile, readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { TraceStep } from '../../src/contracts/trace.js';
 import {
   FileTraceSink,
@@ -82,11 +82,11 @@ test('replayTo returns a prefix and never rewrites the trace', async (t) => {
 
   await assert.rejects(
     replayTo(file, 5),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
   await assert.rejects(
     replayTo(file, -1),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
 });
 
@@ -98,7 +98,7 @@ test('a corrupt committed line is an error, not an empty trace', async (t) => {
 
   await assert.rejects(
     readTrace(file),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
   );
 });
 
@@ -112,7 +112,7 @@ test('rejects a gap in committed step seq', async (t) => {
 
   await assert.rejects(
     readTrace(file),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
   );
 });
 
@@ -123,7 +123,7 @@ test('an invalid step is rejected before anything is appended', async (t) => {
 
   await assert.rejects(
     sink.appendStep(invalid),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CONTRACT_VALIDATION_FAILED,
   );
   assert.equal(sink.seq, 0);
   assert.deepEqual(await readTrace(file), []);

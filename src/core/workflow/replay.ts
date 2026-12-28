@@ -1,6 +1,6 @@
 import type { RelPoint } from '../../contracts/common.js';
 import type { Frame } from '../../contracts/device.js';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import type { AgentAction, QuerySpec } from '../../contracts/model.js';
 import type { RunRequest } from '../../contracts/run.js';
 import type {
@@ -39,9 +39,9 @@ import type { AssertionEvaluator } from '../loop/ports.js';
  * Control steps are expanded in place: they produce no round of their own, so
  * `report.actions` counts exactly the rounds this source asked the loop for.
  *
- * Preconditions and postconditions run through the injected `AssertionEvaluator`
- * (the same one the loop uses), against the frame of the round that just ended.
- * A failure follows the step's `onFailure` policy; `retry` is realized as a
+ * Preconditions use the current observation and strict postconditions use the
+ * loop's verdict for the dispatched action. A failure follows the step's
+ * `onFailure` policy; `retry` is realized as a
  * declared `backoff` wait, so the retried action is re-observed and re-guarded by
  * the loop (TRD §4.10A) instead of being dispatched twice back to back.
  *
@@ -70,6 +70,8 @@ export type WorkflowReplayReport = {
   actions: number;
   /** Leaf steps whose action was emitted, in order (a retry repeats an id). */
   executedStepIds: string[];
+  /** Steps whose postconditions were verified before the replay stopped. */
+  verifiedStepIds: string[];
   checkpoints: string[];
   branches: { stepId: string; caseId: string }[];
   repeats: { stepId: string; iterations: number }[];
@@ -80,19 +82,18 @@ export type WorkflowReplayReport = {
 
 export type WorkflowReplayOptions = {
   workflow: Workflow;
-  /** The rerun request; `budget.maxSteps` bounds this source unless overridden. */
   request: RunRequest;
   assertions: AssertionEvaluator;
   /** Latest frame the run observed. `undefined` before the first observation. */
   frame: () => Frame | undefined;
   signal: AbortSignal;
   assertionTimeoutMs?: number;
-  /** Overrides `request.budget.maxSteps`. */
-  maxSteps?: number;
   /** Required only for `template`/`ocr` click targets. */
   resolver?: AnchorResolver;
   /** Rounds already committed by the checkpoint; those actions are not replayed. */
   skipActions?: number;
+  /** UI replay that completes the selected sequence and trusts only recorded loop verification. */
+  strictReplay?: boolean;
 };
 
 type AttemptStage = 'pre' | 'post' | 'backoff';
@@ -117,13 +118,14 @@ export function backoffDelay(policy: BackoffPolicy, attempt: number): number {
 }
 
 function unreachable(message: string): never {
-  throw new LingyiError(ERROR.CONTRACT_VALIDATION_FAILED, message);
+  throw new CapyAgentError(ERROR.CONTRACT_VALIDATION_FAILED, message);
 }
 
 export class WorkflowReplaySource implements ReplaySource {
   readonly report: WorkflowReplayReport = {
     actions: 0,
     executedStepIds: [],
+    verifiedStepIds: [],
     checkpoints: [],
     branches: [],
     repeats: [],
@@ -136,11 +138,12 @@ export class WorkflowReplaySource implements ReplaySource {
   private readonly frame: () => Frame | undefined;
   private readonly signal: AbortSignal;
   private readonly assertionTimeoutMs: number;
-  private readonly maxSteps: number;
   private readonly resolver: AnchorResolver | undefined;
+  private readonly strictReplay: boolean;
   private readonly stack: PlanFrame[] = [];
   private current: Attempt | undefined;
   private skipActions: number;
+  private completionEmitted = false;
 
   constructor(options: WorkflowReplayOptions) {
     this.workflow = options.workflow;
@@ -148,13 +151,13 @@ export class WorkflowReplaySource implements ReplaySource {
     this.frame = options.frame;
     this.signal = options.signal;
     this.assertionTimeoutMs = options.assertionTimeoutMs ?? 2_000;
-    this.maxSteps = options.maxSteps ?? options.request.budget.maxSteps;
     this.resolver = options.resolver;
+    this.strictReplay = options.strictReplay === true;
     this.skipActions = Math.max(0, options.skipActions ?? 0);
     this.stack.push({ steps: options.workflow.steps, index: 0, remaining: 1 });
   }
 
-  async next(): Promise<ReplayDecision | undefined> {
+  async next(args?: Parameters<ReplaySource['next']>[0]): Promise<ReplayDecision | undefined> {
     for (;;) {
       // 1. Close out the step whose action the loop just ran.
       const inFlight = this.current;
@@ -164,7 +167,13 @@ export class WorkflowReplaySource implements ReplaySource {
           // retried action is decided from a fresh observation (TRD §4.10A).
           inFlight.stage = 'pre';
         } else {
-          if ((await this.check(inFlight.step.postconditions)) === 'failed') {
+          const passed = this.strictReplay
+            ? args?.previousVerifyPassed
+            : (await this.check(inFlight.step.postconditions)) === 'passed';
+          if (passed === undefined) {
+            throw new CapyAgentError(ERROR.WORKFLOW_ASSERTION_FAILED, '上一复演步骤未取得验证结果');
+          }
+          if (!passed) {
             this.report.failures.push({
               stepId: inFlight.step.stepId,
               stage: 'postcondition',
@@ -174,6 +183,7 @@ export class WorkflowReplaySource implements ReplaySource {
             if (retry !== undefined) return retry;
             continue;
           }
+          this.report.verifiedStepIds.push(inFlight.step.stepId);
           this.current = undefined;
         }
       }
@@ -198,22 +208,36 @@ export class WorkflowReplaySource implements ReplaySource {
       // 3. Pull the next step; containers expand in place.
       const step = this.pull();
       if (step === undefined) {
-        // The loop already evaluated the goal assertions on the frame it just
-        // verified, so reaching the end of the plan means the goal was not met.
-        throw new LingyiError(
+        if (this.strictReplay && !this.completionEmitted) {
+          this.report.actions += 1;
+          this.completionEmitted = true;
+          return {
+            action: {
+              kind: 'done',
+              reason: 'Workflow 已执行完毕，核验目标断言',
+              expectedPost: [],
+              sideEffect: 'readOnly',
+            },
+            source: 'workflow',
+          };
+        }
+        // Non-strict reruns already evaluate the goal on each verified frame.
+        throw new CapyAgentError(
           ERROR.WORKFLOW_ASSERTION_FAILED,
           'workflow finished without reaching the goal assertions',
           { detail: 'goal_not_verified' },
         );
       }
       const action = step.action;
+      if (action.kind === 'checkpoint' || action.kind === 'branch' || action.kind === 'repeat') {
+        const ready = await this.checkControlPreconditions(step);
+        if (this.strictReplay && !ready) continue;
+      }
       switch (action.kind) {
         case 'checkpoint':
-          await this.checkControlPreconditions(step);
           this.report.checkpoints.push(action.label);
           continue;
         case 'branch': {
-          await this.checkControlPreconditions(step);
           const caseId = await this.selectCase(step);
           const chosen = action.cases.find((candidate) => candidate.caseId === caseId);
           if (chosen === undefined) {
@@ -224,7 +248,6 @@ export class WorkflowReplaySource implements ReplaySource {
           continue;
         }
         case 'repeat':
-          await this.checkControlPreconditions(step);
           this.report.repeats.push({ stepId: step.stepId, iterations: action.maxIterations });
           this.stack.push({ steps: action.body, index: 0, remaining: action.maxIterations });
           continue;
@@ -235,7 +258,7 @@ export class WorkflowReplaySource implements ReplaySource {
             message: action.message,
           };
           this.report.abort = record;
-          throw new LingyiError(
+          throw new CapyAgentError(
             ERROR.WORKFLOW_ASSERTION_FAILED,
             `workflow aborted (${record.reasonCode}): ${record.message}`,
             { detail: 'workflow_aborted' },
@@ -284,15 +307,15 @@ export class WorkflowReplaySource implements ReplaySource {
     }
     const fallback = step.action.defaultCaseId;
     if (fallback !== undefined) return fallback;
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.WORKFLOW_ASSERTION_FAILED,
       `branch ${step.stepId} matched no case and declares no defaultCaseId`,
       { detail: 'branch_no_match' },
     );
   }
 
-  private async checkControlPreconditions(step: WorkflowStep): Promise<void> {
-    if ((await this.check(step.preconditions)) === 'passed') return;
+  private async checkControlPreconditions(step: WorkflowStep): Promise<boolean> {
+    if ((await this.check(step.preconditions)) === 'passed') return true;
     this.report.failures.push({
       stepId: step.stepId,
       stage: 'precondition',
@@ -300,23 +323,23 @@ export class WorkflowReplaySource implements ReplaySource {
     });
     switch (step.onFailure) {
       case 'skip':
-        return;
+        return false;
       case 'branch': {
         const handler = step.failureHandler;
         if (handler === undefined) {
           unreachable(`step ${step.stepId} declares onFailure=branch without a failureHandler`);
         }
         this.stack.push({ steps: handler, index: 0, remaining: 1 });
-        return;
+        return false;
       }
       case 'retry':
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.WORKFLOW_ASSERTION_FAILED,
           `control step ${step.stepId} cannot retry a precondition failure: it emits no action`,
           { detail: 'control_step_retry_unsupported' },
         );
       case 'stop':
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.WORKFLOW_ASSERTION_FAILED,
           `step ${step.stepId} failed its precondition and onFailure=stop`,
           { detail: 'precondition_failed' },
@@ -333,7 +356,7 @@ export class WorkflowReplaySource implements ReplaySource {
     const step = attempt.step;
     switch (step.onFailure) {
       case 'stop':
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.WORKFLOW_ASSERTION_FAILED,
           `step ${step.stepId} failed its ${stage} and onFailure=stop`,
           { detail: stage === 'precondition' ? 'precondition_failed' : 'postcondition_failed' },
@@ -353,7 +376,7 @@ export class WorkflowReplaySource implements ReplaySource {
       case 'retry': {
         attempt.attempts += 1;
         if (attempt.attempts > step.maxRetries) {
-          throw new LingyiError(
+          throw new CapyAgentError(
             ERROR.WORKFLOW_ASSERTION_FAILED,
             `step ${step.stepId} exhausted ${step.maxRetries} retries after a ${stage} failure`,
             { detail: 'retries_exhausted' },
@@ -372,7 +395,7 @@ export class WorkflowReplaySource implements ReplaySource {
     if (until.length === 0) {
       unreachable(`step ${step.stepId} failed without any assertion to wait on`);
     }
-    this.countAction();
+    this.report.actions += 1;
     return {
       source: 'workflow',
       action: {
@@ -388,19 +411,8 @@ export class WorkflowReplaySource implements ReplaySource {
 
   // ---------------------------------------------------------------- action
 
-  private countAction(): void {
-    if (this.report.actions >= this.maxSteps) {
-      throw new LingyiError(
-        ERROR.BUDGET_EXCEEDED,
-        `workflow needs more than ${this.maxSteps} actions`,
-        { detail: 'step_budget_exceeded' },
-      );
-    }
-    this.report.actions += 1;
-  }
-
   private async emit(step: WorkflowStep): Promise<ReplayDecision> {
-    this.countAction();
+    this.report.actions += 1;
     const action = await this.toAction(step);
     this.report.executedStepIds.push(step.stepId);
     return { action, source: 'workflow' };
@@ -413,6 +425,47 @@ export class WorkflowReplaySource implements ReplaySource {
         return {
           kind: 'tap',
           target: await this.resolveTarget(step, action.target),
+          ...(this.workflow.compatibility.platform !== 'linux' || action.button === undefined
+            ? {}
+            : { button: action.button }),
+          ...(this.workflow.compatibility.platform !== 'linux' || action.count === undefined
+            ? {}
+            : { count: action.count }),
+          expectedPost: step.postconditions,
+          sideEffect: step.sideEffect,
+          reason: step.name,
+        };
+      case 'drag':
+        if (this.workflow.compatibility.platform !== 'linux') break;
+        return {
+          kind: 'drag',
+          from: await this.resolveTarget(step, action.from),
+          to: await this.resolveTarget(step, action.to),
+          button: action.button,
+          durationMs: action.durationMs,
+          expectedPost: step.postconditions,
+          sideEffect: step.sideEffect,
+          reason: step.name,
+        };
+      case 'hold':
+        if (this.workflow.compatibility.platform !== 'linux') break;
+        return {
+          kind: 'hold',
+          key: action.key,
+          durationMs: action.durationMs,
+          expectedPost: step.postconditions,
+          sideEffect: step.sideEffect,
+          reason: step.name,
+        };
+      case 'wheel':
+        if (this.workflow.compatibility.platform !== 'linux') break;
+        return {
+          kind: 'wheel',
+          at: {
+            target: await this.resolveTarget(step, action.target),
+            axis: action.axis,
+            steps: action.steps,
+          },
           expectedPost: step.postconditions,
           sideEffect: step.sideEffect,
           reason: step.name,
@@ -443,8 +496,9 @@ export class WorkflowReplaySource implements ReplaySource {
           reason: step.name,
         };
       default:
-        return unreachable(`step ${step.stepId} (${action.kind}) produces no action`);
+        break;
     }
+    return unreachable(`step ${step.stepId} (${action.kind}) produces no action`);
   }
 
   /**
@@ -459,9 +513,13 @@ export class WorkflowReplaySource implements ReplaySource {
     if (resolver === undefined) return target;
     const point = await resolver.resolve(target);
     if (point === undefined) {
-      throw new LingyiError(ERROR.MODEL_ACTION_INVALID, `step ${step.stepId}: anchor not found`, {
-        detail: 'anchor_not_found',
-      });
+      throw new CapyAgentError(
+        ERROR.MODEL_ACTION_INVALID,
+        `step ${step.stepId}: anchor not found`,
+        {
+          detail: 'anchor_not_found',
+        },
+      );
     }
     return { strategy: 'normalized', x: point.x, y: point.y };
   }
@@ -493,7 +551,7 @@ export class WorkflowReplaySource implements ReplaySource {
     if (assertions.length === 0) return 'passed';
     const frame = this.frame();
     if (frame === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.WORKFLOW_ASSERTION_FAILED,
         'no observed frame is available to evaluate assertions against',
         { detail: 'frame_missing' },

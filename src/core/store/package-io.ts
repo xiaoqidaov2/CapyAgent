@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import type {
   ImportCheck,
   ImportResult,
@@ -85,8 +85,8 @@ function sha256(data: Uint8Array | string): string {
   return createHash('sha256').update(data).digest('hex');
 }
 
-function packageInvalid(message: string, cause?: unknown): LingyiError {
-  return new LingyiError(ERROR.SKILL_PACKAGE_INVALID, message, { cause });
+function packageInvalid(message: string, cause?: unknown): CapyAgentError {
+  return new CapyAgentError(ERROR.SKILL_PACKAGE_INVALID, message, { cause });
 }
 
 function writeZip(entries: readonly PackageFileData[]): Uint8Array {
@@ -223,7 +223,7 @@ function readZip(bytes: Uint8Array): PackageFileData[] {
       throw packageInvalid(`zip entry size mismatch: ${name}`);
     }
     if (crc32(data) !== crc) {
-      throw new LingyiError(ERROR.STORE_CHECKSUM_MISMATCH, `zip entry CRC mismatch: ${name}`);
+      throw new CapyAgentError(ERROR.STORE_CHECKSUM_MISMATCH, `zip entry CRC mismatch: ${name}`);
     }
 
     let path: string;
@@ -255,20 +255,20 @@ export function exportPackage(
   files: readonly AssetFileInput[],
 ): ExportedPackage {
   if (files.length === 0) {
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'cannot export an empty package');
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'cannot export an empty package');
   }
   const seen = new Set<string>();
   const entries: PackageFileData[] = [];
   for (const file of files) {
     const path = normalizeRelPath(file.path);
     if (path === 'CHECKS.json') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         'CHECKS.json is reserved for the package manifest',
       );
     }
     if (seen.has(path.toLowerCase())) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `duplicate package file: ${path}`);
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `duplicate package file: ${path}`);
     }
     seen.add(path.toLowerCase());
     const data = typeof file.data === 'string' ? new TextEncoder().encode(file.data) : file.data;
@@ -311,8 +311,8 @@ export function importPackage(bytes: Uint8Array, options: ImportOptions = {}): I
   const source = options.source ?? 'package';
 
   const fail = (stage: ImportCheck['stage'], error: unknown): ImportedPackage => {
-    const code = error instanceof LingyiError ? error.code : ERROR.SKILL_PACKAGE_INVALID;
-    const detail = error instanceof LingyiError ? error.detail : undefined;
+    const code = error instanceof CapyAgentError ? error.code : ERROR.SKILL_PACKAGE_INVALID;
+    const detail = error instanceof CapyAgentError ? error.detail : undefined;
     const message = error instanceof Error ? error.message : String(error);
     checks.push({ stage, passed: false, code, ...(detail === undefined ? {} : { detail }) });
     return {
@@ -368,7 +368,7 @@ export function importPackage(bytes: Uint8Array, options: ImportOptions = {}): I
       if (entry === undefined) throw packageInvalid(`listed file is missing: ${file.path}`);
       const actual = sha256(entry.data);
       if (actual !== file.sha256 || entry.data.byteLength !== file.bytes) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.STORE_CHECKSUM_MISMATCH,
           `checksum mismatch for ${file.path}: declared ${file.sha256}/${file.bytes}, actual ${actual}/${entry.data.byteLength}`,
         );
@@ -376,7 +376,7 @@ export function importPackage(bytes: Uint8Array, options: ImportOptions = {}): I
     }
     const packageSha = sha256(canonicalJson(checksJson.files));
     if (packageSha !== checksJson.packageSha256) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_CHECKSUM_MISMATCH,
         `package checksum mismatch: declared ${checksJson.packageSha256}, actual ${packageSha}`,
       );
@@ -443,7 +443,7 @@ export function importPackage(bytes: Uint8Array, options: ImportOptions = {}): I
         throw packageInvalid(`${candidate.name} schemaVersion must be an integer`);
       }
       if (schemaVersion > 1) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_SCHEMA_VERSION_UNSUPPORTED,
           `${candidate.name} schemaVersion ${schemaVersion} is newer than the supported 1`,
         );

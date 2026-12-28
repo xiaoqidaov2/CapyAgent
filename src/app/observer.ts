@@ -1,6 +1,6 @@
 import type { Region } from '../contracts/common.js';
 import type { Frame } from '../contracts/device.js';
-import { messageOf } from '../contracts/errors.js';
+import { CapyAgentError, ERROR, messageOf } from '../contracts/errors.js';
 import type { AnchorHit, OcrHit } from '../contracts/model.js';
 import type {
   OcrCandidate,
@@ -10,7 +10,20 @@ import type {
   Recognizer,
 } from '../contracts/recognition.js';
 import type { StateLedger } from '../contracts/run.js';
+import {
+  FRAME_OBSERVATION_TTL_MS,
+  type LeaseRef,
+  type ObservationRef,
+  type RunObservation,
+} from '../contracts/run-context.js';
 import type { ObservationPort, ObservationRead } from '../core/loop/loop.js';
+import type { Clock } from '../core/loop/ports.js';
+import {
+  frameFreshness,
+  type ObservationRevalidation,
+  type RunContext,
+  stableDigest,
+} from '../core/run-context.js';
 import { diffLedger } from '../core/verify/ledger.js';
 import type { AssertionLedgerWriter } from './ledger-update.js';
 
@@ -52,6 +65,44 @@ export type AppObserverOptions = {
   readonly ledger: AssertionLedgerWriter;
   /** 诊断出口；观察失败时调用一次，不得抛错（抛错会打断观察）。 */
   readonly onFailure?: (failure: ObservationFailure) => void;
+  /** Unified plane (T12): observations/leases/evidence hashes live here. */
+  readonly context?: RunContext;
+  /** Injected clock; defaults to the system clock for legacy callers. */
+  readonly clock?: Clock;
+  /** Maximum accepted frame age; defaults to two seconds (T12). */
+  readonly frameMaxAgeMs?: number;
+};
+
+export type LeaseObservation = {
+  readonly read: ObservationRead;
+  readonly observation: RunObservation;
+  readonly ref: ObservationRef;
+  readonly leaseRef: LeaseRef | undefined;
+};
+
+export type LeaseObservationArgs = {
+  readonly leaseId: string;
+  readonly frame: Frame;
+  readonly ledger: StateLedger;
+  readonly signal: AbortSignal;
+  /** Digest of the planned action this observation is meant to drive. */
+  readonly actionDigest?: string;
+  readonly targetId?: string;
+};
+
+export type LeaseRefreshArgs = {
+  readonly previous: string | ObservationRef;
+  readonly leaseId: string;
+  readonly frame: Frame;
+  readonly ledger: StateLedger;
+  readonly signal: AbortSignal;
+  readonly actionDigest?: string;
+  readonly targetId?: string;
+};
+
+export type LeaseRefreshResult = {
+  readonly read: ObservationRead;
+  readonly revalidation: ObservationRevalidation;
 };
 
 function usableText(text: string | undefined): string | undefined {
@@ -104,6 +155,9 @@ export class AppObserver implements ObservationPort {
   private readonly recognizer: Recognizer;
   private readonly ledger: AssertionLedgerWriter;
   private readonly onFailure: ((failure: ObservationFailure) => void) | undefined;
+  private readonly context: RunContext | undefined;
+  private readonly clock: Clock;
+  private readonly frameMaxAgeMs: number;
   /** 上一次返回给循环的账本快照；差异以它为基线。 */
   private lastSnapshot: StateLedger | undefined;
 
@@ -111,6 +165,9 @@ export class AppObserver implements ObservationPort {
     this.recognizer = options.recognizer;
     this.ledger = options.ledger;
     this.onFailure = options.onFailure;
+    this.context = options.context;
+    this.clock = options.clock ?? { now: () => Date.now() };
+    this.frameMaxAgeMs = options.frameMaxAgeMs ?? FRAME_OBSERVATION_TTL_MS;
   }
 
   async read(args: {
@@ -192,6 +249,157 @@ export class AppObserver implements ObservationPort {
     return { ocr, anchors };
   }
 
+  /**
+   * Observe one lease-bound frame. The lease, its window generation and the
+   * frame's age are validated before OCR; the resulting observation carries
+   * scope, expiry, evidence hash and generation for pre-dispatch revalidation.
+   */
+  async observeLease(args: LeaseObservationArgs): Promise<LeaseObservation> {
+    if (args.signal.aborted) throw args.signal.reason;
+    const context = this.context;
+    if (context === undefined) {
+      throw new CapyAgentError(
+        ERROR.ENVIRONMENT_UNSUPPORTED,
+        'lease observation needs a RunContext',
+        { detail: 'context_missing' },
+      );
+    }
+    const lease = context.validateLease(args.leaseId);
+    if (!lease.ok) {
+      throw new CapyAgentError(
+        ERROR.DEVICE_BINDING_MISMATCH,
+        `lease ${args.leaseId} is not valid for observation (${lease.code})`,
+        { detail: 'stale_lease' },
+      );
+    }
+    const bound = context.leaseBinding(args.leaseId);
+    if (bound === undefined) {
+      throw new CapyAgentError(
+        ERROR.DEVICE_BINDING_MISMATCH,
+        `lease ${args.leaseId} has no bound window/device`,
+        { detail: 'lease_binding_missing' },
+      );
+    }
+    const nowMs = this.clock.now();
+    const freshness = frameFreshness(args.frame, nowMs, this.frameMaxAgeMs);
+    if (!freshness.fresh) {
+      throw new CapyAgentError(
+        ERROR.DEVICE_CAPTURE_FAILED,
+        `frame is stale for lease ${args.leaseId} (age ${String(freshness.ageMs)}ms)`,
+        { detail: 'frame_stale' },
+      );
+    }
+    const read = await this.read({ frame: args.frame, ledger: args.ledger, signal: args.signal });
+    const envDigest = envDigestFor(bound.binding, bound.windowKey, args.frame);
+    const data = observationData(bound.binding.title, bound.windowKey.generation, args.frame, read);
+    const semanticDigest = observationSemantic(data);
+    const observation = context.recordObservation({
+      kind: 'window_frame',
+      label: `lease:${args.leaseId}`,
+      summary: `frame ${args.frame.contentHash.slice(0, 12)} ${args.frame.width}x${args.frame.height}, anchors=${read.anchors.length}, ocr=${read.ocr.length}`,
+      capturedAt: args.frame.capturedAt,
+      ttlMs: FRAME_OBSERVATION_TTL_MS,
+      evidence: { frameSha256: args.frame.contentHash },
+      data,
+      metadata: {
+        owner: context.owner,
+        leaseId: args.leaseId,
+        ...(args.targetId === undefined && bound.targetId === undefined
+          ? {}
+          : { targetId: args.targetId ?? bound.targetId }),
+        scopeRev: context.scopeRev,
+        generation: bound.windowKey.generation,
+        evidenceHash: args.frame.contentHash,
+        envDigest,
+        semanticDigest,
+        ...(args.actionDigest === undefined ? {} : { actionDigest: args.actionDigest }),
+      },
+    });
+    return {
+      read,
+      observation,
+      ref: context.observationRefOf(observation),
+      leaseRef: context.leaseRefOf(args.leaseId, {
+        ...((args.targetId ?? bound.targetId) === undefined
+          ? {}
+          : { targetId: args.targetId ?? bound.targetId }),
+      }),
+    };
+  }
+
+  /**
+   * Re-fetch and compare an observation after an approval/reasoning wait. The
+   * observation ref is only replaced when the subject, anchors/region semantics
+   * and planned effect digest are unchanged; otherwise the caller must replan.
+   */
+  async refreshLease(args: LeaseRefreshArgs): Promise<LeaseRefreshResult> {
+    if (args.signal.aborted) throw args.signal.reason;
+    const context = this.context;
+    if (context === undefined) {
+      throw new CapyAgentError(ERROR.ENVIRONMENT_UNSUPPORTED, 'lease refresh needs a RunContext', {
+        detail: 'context_missing',
+      });
+    }
+    const lease = context.validateLease(args.leaseId);
+    if (!lease.ok) {
+      const observationId =
+        typeof args.previous === 'string' ? args.previous : args.previous.observationId;
+      return {
+        read: await this.read({ frame: args.frame, ledger: args.ledger, signal: args.signal }),
+        revalidation: {
+          ok: false,
+          status: 'lease_stale',
+          observationId,
+          reason: `lease is no longer valid (${lease.code})`,
+        },
+      };
+    }
+    const bound = context.leaseBinding(args.leaseId);
+    const nowMs = this.clock.now();
+    const freshness = frameFreshness(args.frame, nowMs, this.frameMaxAgeMs);
+    if (!freshness.fresh) {
+      throw new CapyAgentError(
+        ERROR.DEVICE_CAPTURE_FAILED,
+        `refreshed frame is stale (age ${String(freshness.ageMs)}ms)`,
+        { detail: 'frame_stale' },
+      );
+    }
+    const read = await this.read({ frame: args.frame, ledger: args.ledger, signal: args.signal });
+    const observationId =
+      typeof args.previous === 'string' ? args.previous : args.previous.observationId;
+    if (bound === undefined) {
+      return {
+        read,
+        revalidation: {
+          ok: false,
+          status: 'lease_stale',
+          observationId,
+          reason: 'lease has no bound window/device',
+        },
+      };
+    }
+    const envDigest = envDigestFor(bound.binding, bound.windowKey, args.frame);
+    const data = observationData(bound.binding.title, bound.windowKey.generation, args.frame, read);
+    const semanticDigest = observationSemantic(data);
+    const revalidation = context.revalidateObservation(observationId, {
+      now: new Date(nowMs).toISOString(),
+      owner: context.owner,
+      leaseId: args.leaseId,
+      ...((args.targetId ?? bound.targetId) === undefined
+        ? {}
+        : { targetId: args.targetId ?? bound.targetId }),
+      windowKey: bound.windowKey,
+      generation: bound.windowKey.generation,
+      envDigest,
+      evidenceHash: args.frame.contentHash,
+      data,
+      semanticDigest,
+      summary: `frame ${args.frame.contentHash.slice(0, 12)} ${args.frame.width}x${args.frame.height}, anchors=${read.anchors.length}, ocr=${read.ocr.length}`,
+      ...(args.actionDigest === undefined ? {} : { actionDigest: args.actionDigest }),
+    });
+    return { read, revalidation };
+  }
+
   private report(error: unknown): void {
     try {
       this.onFailure?.({ message: messageOf(error) });
@@ -199,4 +407,55 @@ export class AppObserver implements ObservationPort {
       // 诊断出口自己出错时不能反过来打断观察。
     }
   }
+}
+
+function envDigestFor(
+  binding: {
+    readonly bindingId: string;
+    readonly hwndHex: string;
+    readonly pid: number;
+    readonly processStartedAt?: string | undefined;
+    readonly clientArea: { readonly width: number; readonly height: number };
+  },
+  key: { readonly generation: number; readonly desktopId: string; readonly accountScope: string },
+  frame: Frame,
+): string {
+  return stableDigest({
+    bindingId: binding.bindingId,
+    hwndHex: binding.hwndHex.toLowerCase(),
+    pid: binding.pid,
+    processStartedAt: binding.processStartedAt ?? null,
+    desktopId: key.desktopId,
+    generation: key.generation,
+    accountScope: key.accountScope,
+    clientArea: binding.clientArea,
+    frameSize: { width: frame.width, height: frame.height },
+    captureMode: frame.mode,
+  });
+}
+
+function observationData(
+  subject: string,
+  generation: number,
+  frame: Frame,
+  read: ObservationRead,
+): Record<string, unknown> {
+  return {
+    subject,
+    generation,
+    clientArea: { width: frame.width, height: frame.height },
+    captureMode: frame.mode,
+    anchors: read.anchors,
+    ocr: read.ocr,
+  };
+}
+
+function observationSemantic(data: Record<string, unknown>): string {
+  return stableDigest({
+    subject: data.subject,
+    anchors: data.anchors,
+    ocr: data.ocr,
+    clientArea: data.clientArea,
+    captureMode: data.captureMode,
+  });
 }

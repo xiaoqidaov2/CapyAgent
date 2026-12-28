@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import type { ProbeEnvironment } from '../app/probe.js';
 import type { RunMode } from '../contracts/common.js';
 import type { IntegrityLevel, WindowSummary } from '../contracts/device.js';
-import { ERROR, LingyiError } from '../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
 import type { GameProfile } from '../contracts/game.js';
 import type { Recognizer } from '../contracts/recognition.js';
 import type { RunEvent } from '../contracts/run.js';
@@ -24,7 +24,7 @@ import {
 } from './composition.js';
 
 /**
- * 灵弈 CLI：唯一能把「一次运行」跑起来的入口。
+ * CapyAgent CLI：唯一能把「一次运行」跑起来的入口。
  *
  * 命令：
  *   run --executable <path> --game-profile <file> --goal <text> --data-root <dir>
@@ -55,24 +55,20 @@ export type RunOptions = {
   readonly modelId: string;
   readonly baseUrl?: string;
   readonly apiKeyFile?: string;
-  readonly endpointId?: string;
   readonly hostIntegrity?: IntegrityLevel;
   readonly unattended: boolean;
   readonly progressFields: readonly string[];
-  readonly maxSteps: number;
-  readonly maxDurationMs: number;
-  readonly maxTokens: number;
   readonly modelTimeoutMs: number;
   readonly settleMs: number;
   /** 冷启动就绪门预算；缺省 30 000，0 关闭。 */
   readonly readinessTimeoutMs?: number;
   readonly recognizer: RecognizerChoice;
   readonly foreground: boolean;
-  /** 从该 runId 的 checkpoint 重建运行（Issue #40）；预算上限仍取本次旗标。 */
+  /** 从该 runId 的 checkpoint 重建运行（Issue #40）。 */
   readonly resumeRunId?: string;
 };
 
-const USAGE = `usage: lingyi run --executable <path> --game-profile <file> --goal <text> \\
+const USAGE = `usage: capyagent run --executable <path> --game-profile <file> --goal <text> \\
                       --data-root <dir> [--allow-root <dir>]... \\
                       [--goal-assertion <json>]... [options]
 
@@ -90,7 +86,6 @@ goal
 model (OpenAI-compatible endpoint)
   --model <auto|id>         model id (default: auto)
   --base-url <url>          endpoint base URL
-  --endpoint-id <id>        local endpoint id used in the model profile
   --api-key-file <file>     read the API key from a file
 
 run
@@ -103,9 +98,6 @@ run
   --unattended              deny irreversible/dangerous actions instead of asking
   --allow-root <dir>        host action root (repeatable; default: --data-root)
   --progress-field <name>   ledger field that proves progress (repeatable)
-  --max-steps <n>           step budget (default 12)
-  --max-duration-ms <n>     duration budget (default 600000)
-  --max-tokens <n>          token budget (default 200000)
   --model-timeout-ms <n>    one model call timeout (default 30000)
   --settle-ms <n>           wait after an input before the verification frame
   --readiness-timeout-ms <n>
@@ -113,8 +105,7 @@ run
   --recognizer <maa|none>   recognition engine (default: maa)
   --foreground              allow foreground input for this run
   --resume <runId>          rebuild that run from its newest checkpoint
-                            (explore; needs the same goal/assertions and data root;
-                             budget caps come from the flags, counters from the checkpoint)
+                            (explore; needs the same goal/assertions and data root, with usage from the checkpoint)
 `;
 
 class UsageError extends Error {}
@@ -189,7 +180,6 @@ export function parseArgs(argv: readonly string[]): RunOptions {
   let modelId = 'auto';
   let baseUrl: string | undefined;
   let apiKeyFile: string | undefined;
-  let endpointId: string | undefined;
   let hostIntegrity: IntegrityLevel | undefined;
   let taskGoalType = 'custom';
   let dryRun = false;
@@ -199,9 +189,6 @@ export function parseArgs(argv: readonly string[]): RunOptions {
   let unattended = false;
   let recognizer: RecognizerChoice = 'maa';
   let foreground = false;
-  let maxSteps = 12;
-  let maxDurationMs = 600_000;
-  let maxTokens = 200_000;
   let modelTimeoutMs = 30_000;
   let settleMs = 0;
   let readinessTimeoutMs: number | undefined;
@@ -246,23 +233,8 @@ export function parseArgs(argv: readonly string[]): RunOptions {
       case '--api-key-file':
         apiKeyFile = takeValue(argv, ++index, '--api-key-file');
         break;
-      case '--endpoint-id':
-        endpointId = takeValue(argv, ++index, '--endpoint-id');
-        break;
       case '--host-integrity':
         hostIntegrity = integrityLevel(takeValue(argv, ++index, '--host-integrity'));
-        break;
-      case '--max-steps':
-        maxSteps = positiveInt(takeValue(argv, ++index, '--max-steps'), '--max-steps');
-        break;
-      case '--max-duration-ms':
-        maxDurationMs = positiveInt(
-          takeValue(argv, ++index, '--max-duration-ms'),
-          '--max-duration-ms',
-        );
-        break;
-      case '--max-tokens':
-        maxTokens = positiveInt(takeValue(argv, ++index, '--max-tokens'), '--max-tokens');
         break;
       case '--model-timeout-ms':
         modelTimeoutMs = positiveInt(
@@ -363,13 +335,9 @@ export function parseArgs(argv: readonly string[]): RunOptions {
     modelId,
     ...(baseUrl === undefined ? {} : { baseUrl }),
     ...(apiKeyFile === undefined ? {} : { apiKeyFile }),
-    ...(endpointId === undefined ? {} : { endpointId }),
     ...(hostIntegrity === undefined ? {} : { hostIntegrity }),
     unattended,
     progressFields,
-    maxSteps,
-    maxDurationMs,
-    maxTokens,
     modelTimeoutMs,
     settleMs,
     ...(readinessTimeoutMs === undefined ? {} : { readinessTimeoutMs }),
@@ -440,6 +408,8 @@ export function describeEvent(event: RunEvent): string {
       return `steps=${event.stepsUsed} tokens=${event.tokensUsed} durationMs=${event.durationMs}`;
     case 'run.ended':
       return `terminal=${event.terminal}${event.reason === undefined ? '' : ` reason=${event.reason}`}${event.errorCode === undefined ? '' : ` code=${event.errorCode}`}`;
+    case 'worker.updated':
+      return `worker=${event.worker.agentId} role=${event.worker.role} status=${event.worker.status}`;
   }
 }
 
@@ -530,10 +500,6 @@ async function dryRun(options: RunOptions): Promise<number> {
   line('goalAssertions', String(options.goalAssertions.length));
   line('traceIn', options.traceIn ?? '(none)');
   line('traceOut', options.traceOut ?? `${options.dataRoot}/traces/<runId>/trace.jsonl`);
-  line(
-    'budget',
-    `steps=${options.maxSteps} duration=${options.maxDurationMs}ms tokens=${options.maxTokens}`,
-  );
   line('windowBindingId', '(filled from the binding at run time)');
 
   console.log('\nstores');
@@ -552,7 +518,6 @@ async function dryRun(options: RunOptions): Promise<number> {
       model: {
         ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
         ...(options.apiKeyFile === undefined ? {} : { apiKeyFile: options.apiKeyFile }),
-        ...(options.endpointId === undefined ? {} : { endpointId: options.endpointId }),
         modelId: options.modelId,
       },
       events: { emit: () => undefined },
@@ -575,13 +540,15 @@ async function dryRun(options: RunOptions): Promise<number> {
   if (ports !== undefined) {
     const capabilities = ports.ports.device.capabilities();
     console.log('\ndevice');
-    line(
-      'maaFramework',
-      `${capabilities.maaFrameworkVersion.major}.${capabilities.maaFrameworkVersion.minor}.${capabilities.maaFrameworkVersion.patch}`,
-    );
-    line('piVersion', capabilities.piVersion);
+    if (capabilities.platform === 'windows') {
+      line(
+        'maaFramework',
+        `${capabilities.maaFrameworkVersion.major}.${capabilities.maaFrameworkVersion.minor}.${capabilities.maaFrameworkVersion.patch}`,
+      );
+      line('piVersion', capabilities.piVersion);
+    } else line('backend', capabilities.backend);
     line('binding', `${capabilities.binding.package}@${capabilities.binding.version}`);
-    line('windowsBuild', capabilities.windowsBuild);
+    if (capabilities.platform === 'windows') line('windowsBuild', capabilities.windowsBuild);
     line('captureModes', capabilities.captureModes.join('|'));
     line('inputModes', capabilities.inputModes.join('|'));
 
@@ -653,7 +620,6 @@ async function dryRun(options: RunOptions): Promise<number> {
     }
 
     console.log('\nmodel');
-    line('endpointId', ports.model.endpointId);
     line('modelId', ports.model.modelId);
     line('imageInput', String(ports.model.imageInput));
     line('contextWindowTokens', String(ports.model.contextWindowTokens));
@@ -676,11 +642,6 @@ async function dryRun(options: RunOptions): Promise<number> {
         gameProfileRef: gameProfileRefOf(profile),
         goal: { text: options.goal, taskGoalType: options.taskGoalType },
         goalAssertions: options.goalAssertions,
-        budget: {
-          maxSteps: options.maxSteps,
-          maxDurationMs: options.maxDurationMs,
-          maxTokens: options.maxTokens,
-        },
         progressFields: options.progressFields,
         modelProfileId: ports.ports.model.profile.id,
       },
@@ -709,13 +670,13 @@ async function readResumeCheckpoint(options: RunOptions) {
   if (options.resumeRunId === undefined) return undefined;
   const checkpoint = await new FileCheckpointStore(options.dataRoot).read(options.resumeRunId);
   if (checkpoint === null) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
       `run ${options.resumeRunId} has no checkpoint under ${options.dataRoot}`,
     );
   }
   if (checkpoint.mode === 'rerun') {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       'rerun checkpoints resume through the GUI workflow replay, not the CLI run command',
     );
@@ -728,7 +689,7 @@ async function realRun(options: RunOptions): Promise<number> {
   const checkpoint = await readResumeCheckpoint(options);
   const mode = checkpoint?.mode ?? options.mode;
   if (mode !== 'explore' && options.traceIn === undefined) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.TRACE_INSUFFICIENT,
       `${mode} mode needs --trace-in: the action journal to replay`,
     );
@@ -743,7 +704,6 @@ async function realRun(options: RunOptions): Promise<number> {
     model: {
       ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
       ...(options.apiKeyFile === undefined ? {} : { apiKeyFile: options.apiKeyFile }),
-      ...(options.endpointId === undefined ? {} : { endpointId: options.endpointId }),
       modelId: options.modelId,
     },
     events: printer,
@@ -782,11 +742,6 @@ async function realRun(options: RunOptions): Promise<number> {
         gameProfileRef: gameProfileRefOf(profile),
         goal: { text: options.goal, taskGoalType: options.taskGoalType },
         goalAssertions: options.goalAssertions,
-        budget: {
-          maxSteps: options.maxSteps,
-          maxDurationMs: options.maxDurationMs,
-          maxTokens: options.maxTokens,
-        },
         progressFields: options.progressFields,
         mode,
         ...(checkpoint === undefined ? {} : { runId: checkpoint.runId, resume: true }),
@@ -866,7 +821,7 @@ export async function main(argv: readonly string[]): Promise<number> {
         console.log(USAGE);
         return 0;
       }
-      console.error(`[lingyi] ${error.message}\n`);
+      console.error(`[capyagent] ${error.message}\n`);
       console.error(USAGE);
       return 2;
     }
@@ -878,7 +833,9 @@ export async function main(argv: readonly string[]): Promise<number> {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(
-      error instanceof LingyiError ? `[lingyi] ${message} (${error.code})` : `[lingyi] ${message}`,
+      error instanceof CapyAgentError
+        ? `[capyagent] ${message} (${error.code})`
+        : `[capyagent] ${message}`,
     );
     return 1;
   }
@@ -904,7 +861,7 @@ if (invokedDirectly) {
       }, 100);
     })
     .catch((error: unknown) => {
-      console.error(`[lingyi] ${error instanceof Error ? error.message : String(error)}`);
+      console.error(`[capyagent] ${error instanceof Error ? error.message : String(error)}`);
       setTimeout(() => {
         process.exit(1);
       }, 100);

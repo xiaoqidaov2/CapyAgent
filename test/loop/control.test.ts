@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { FrameRef } from '../../src/contracts/common.js';
 import type { RunEvent, RunProgress, RunRequest } from '../../src/contracts/run.js';
 import type { TraceStep } from '../../src/contracts/trace.js';
+import type { WorkerResult } from '../../src/contracts/worker.js';
 import { LoopControl } from '../../src/core/loop/control.js';
 import type { LoopRunOptions } from '../../src/core/loop/loop.js';
 import { runLoop } from '../../src/core/loop/loop.js';
@@ -200,18 +201,56 @@ test('pause/resume: pauses before dispatch, writes a checkpoint, and excluded ti
   assert.ok(progress.some((value) => value.state === 'Observing'));
 });
 
-test('correct during Verifying: CorrectionPending re-observes, then injects at the next decision', async () => {
+test('correct while paused before the first decision reaches only that decision', async () => {
   const model = new FakeModel([
     { kind: 'action', action: tapAction(0.5, 0.5) },
     { kind: 'action', action: doneAction() },
   ]);
   const control = new LoopControl();
+  const paused = Promise.withResolvers<void>();
+  control.pause();
+  const running = run(
+    { model, control },
+    {
+      onProgress: ({ state }) => {
+        if (state === 'Paused') paused.resolve();
+      },
+    },
+  );
+
+  await paused.promise;
+  const text = '检查当前状态再操作';
+  control.correct({ text, applyAt: 'nextDecision' });
+  control.resume();
+  const { result, harness } = await running;
+
+  assert.equal(result.terminal, 'Done');
+  assert.deepEqual(
+    model.inputs.map((input) => input.lastResult?.correction),
+    [text, undefined],
+  );
+  assert.deepEqual(
+    harness.recorded.traceSteps.map((step) => step.correction),
+    [text, undefined],
+  );
+  assert.equal(eventsOfType(harness.recorded.events, 'verify.completed')[0]?.correction, undefined);
+});
+
+test('correct during Verifying: CorrectionPending re-observes, then injects at the next decision', async () => {
+  const model = new FakeModel([
+    { kind: 'action', action: tapAction(0.5, 0.5) },
+    { kind: 'action', action: tapAction(0.4, 0.4) },
+    { kind: 'action', action: doneAction() },
+  ]);
+  const control = new LoopControl();
+  const text = '先不要继续点，改成检查状态';
   const { result, harness } = await run({
     model,
     control,
+    assertionsPass: goalWhen(() => model.calls >= 3),
     onEvent: (event) => {
-      if (event.type === 'action.dispatched') {
-        control.correct({ text: '先不要继续点，改成检查状态', applyAt: 'nextDecision' });
+      if (event.type === 'action.dispatched' && model.calls === 1) {
+        control.correct({ text, applyAt: 'nextDecision' });
       }
     },
   });
@@ -223,10 +262,18 @@ test('correct during Verifying: CorrectionPending re-observes, then injects at t
   assert.equal(states[correctionAt + 1], 'CorrectionPending->Observing');
 
   const verified = eventsOfType(harness.recorded.events, 'verify.completed');
-  assert.equal(verified[0]?.correction, '先不要继续点，改成检查状态');
-
-  assert.equal(harness.recorded.traceSteps[1]?.correction, '先不要继续点，改成检查状态');
-  assert.equal(model.inputs[1]?.lastResult?.correction, '先不要继续点，改成检查状态');
+  assert.deepEqual(
+    verified.map((event) => event.correction),
+    [text, undefined, undefined],
+  );
+  assert.deepEqual(
+    harness.recorded.traceSteps.map((step) => step.correction),
+    [undefined, text, undefined],
+  );
+  assert.deepEqual(
+    model.inputs.map((input) => input.lastResult?.correction),
+    [undefined, text, undefined],
+  );
   assert.equal(
     harness.recorded.events.some(
       (event) => event.type === 'run.state' && event.from === 'Verifying' && event.to === 'Acting',
@@ -303,4 +350,68 @@ test('replay from a trace follows the recorded order and never calls a model', a
     eventsOfType(harness.recorded.events, 'decision.ready').map((event) => event.source),
     ['workflow', 'workflow'],
   );
+});
+
+test('cancelWorker cancels a joined worker and the loop continues', async () => {
+  const control = new LoopControl();
+  const model = new FakeModel([
+    {
+      kind: 'action',
+      action: {
+        kind: 'joinAgent',
+        agentId: 'worker-1',
+        expectedPost: [],
+        sideEffect: 'readOnly',
+        reason: 'wait for worker',
+      },
+    },
+    { kind: 'action', action: doneAction() },
+  ]);
+  let resolveJoin: ((result: WorkerResult) => void) | undefined;
+  let joinStarted: (() => void) | undefined;
+  const started = new Promise<void>((resolve) => {
+    joinStarted = resolve;
+  });
+  const joinPromise = new Promise<WorkerResult>((resolve) => {
+    resolveJoin = resolve;
+  });
+  const cancelled: string[] = [];
+  const harness = makeHarness({ assertionsPass: goalWhen(() => model.calls >= 2) });
+  const runPromise = runLoop(
+    {
+      ports: harness.ports,
+      model,
+      device: harness.device,
+      observer: makeObserver(),
+      workers: {
+        spawnAgent: async () => {
+          throw new Error('unused');
+        },
+        joinAgent: () => {
+          joinStarted?.();
+          return joinPromise;
+        },
+        cancelAgent: async (agentId) => {
+          cancelled.push(agentId);
+          resolveJoin?.({
+            agentId,
+            status: 'cancelled',
+            summary: 'cancelled by user',
+            evidenceRefs: [],
+            attemptIds: [],
+            unresolved: [],
+          });
+        },
+      },
+    },
+    request(),
+    { signal: new AbortController().signal, control },
+  );
+  await started;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(control.cancelWorker('worker-1'), true);
+  const result = await runPromise;
+  assert.equal(result.terminal, 'Done');
+  assert.deepEqual(cancelled, ['worker-1']);
+  assert.equal(model.calls, 2);
 });

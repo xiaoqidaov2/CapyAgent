@@ -1,244 +1,17 @@
-# GUI 真实服务与运行配置（Issue #27）
+# GUI 真实服务与运行配置
 
-最后核对：2026-12-11，`main` @ `531f813`；历史描述与当前代码冲突时以代码为准。
+CapyAgent GUI 默认走真实服务（`RealGuiService`）：把窗口/桌面设备、模型与运行循环接到同一套护栏、断言、Trace 与授权规则上，适用于 Windows 10/11 x64。演示数据只在显式 `--demo` 下使用；未接线的通道返回明确的「未接线」错误，不会静默改读演示数据。
 
-GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备、模型与运行循环。
-演示数据只在显式 `--demo` 下使用，任何未接线的能力都会返回带「未接线」说明的错误，
-不会回退到 `demo-fixtures.ts`。
-
-## 三种启动方式
+## 启动方式
 
 | 启动 | 服务 | 用途 |
-|---|---|---|
-| `npm run dev:gui` | `RealGuiService` | 本地开发与真实走查 |
+| --- | --- | --- |
+| `npm run dev:gui` | `RealGuiService` | 本地开发与真实走查（先 `npm run build`） |
 | `npm run dev:gui:demo` | `DemoGuiService`（`--demo`） | 设计评审、离线演示 |
-| `npm run start:gui` | `RealGuiService` | 真实设备/模型/Loop |
-| `灵弈.exe --smoke` | 不打开窗口 | 打包冒烟：加载 Maa 与 pi-ai，打印版本后退出 |
+| `npm run start:gui` | `RealGuiService` | 构建后启动真实 GUI |
+| `CapyAgent.exe --smoke` | 不打开窗口 | 安装版冒烟：加载原生与模型模块、初始化、识别/模板/hook 分项结果 |
 
-`--smoke` 把结果写到 `LINGYI_SMOKE_OUT`（缺省 `<userData>/smoke.json`），退出码 0/1
-比 stdout 可靠（Windows GUI 子系统进程没有稳定 stdout）。`piRuntimeLoaded` 无条件
-验证 pi-ai 的 OpenAI 兼容模块已被装进产物；`modelConfigured` 单独表示本机有没有配密钥，
-不影响 G0-6 的证据。
-
-## 数据根
-
-优先级：`LINGYI_DATA_ROOT` 环境变量 → Electron `userData/data`。
-目录布局（TRD §9.1）：
-
-```
-<dataRoot>/
-  gui-runtime.json          运行配置（下节）
-  gui/sessions.json         会话、对话投影与运行摘要（原子写）
-  schedules.json            定时任务（原子写；重启后恢复）
-  schedule-history.jsonl    调度尝试历史（追加写）
-  assets/                   本地资产库（CLI --root 指向同一个 dataRoot 即可共享）
-  skill-selection.jsonl     每次运行的 Skill 选择审计（追加写；候选、分量分、选中 section）
-  settings.json             非敏感设置（模型档案名称、默认预算、语言；原子写）
-  settings-audit.jsonl      设置审计（who/at/changed；只追加）
-  frames/blobs/sha256/      证据帧内容寻址存储
-  traces/  checkpoints/
-```
-
-资产与设置的 IPC 通道（`lingyi:asset:*`、`lingyi:settings:*`）、`settings.json` 字段、
-审计与密钥边界见 `docs/SETTINGS.md`。
-
-## `gui-runtime.json`
-
-放在 `<dataRoot>/gui-runtime.json`。相对路径按**配置文件所在目录**解析。
-
-```json
-{
-  "executable": "../../../game/SlayTheSpire2.exe",
-  "executableArgs": [],
-  "gameProfilePath": "../../../game/game-profile.json",
-  "allowRoots": ["../../../game"],
-  "hostIntegrity": "medium",
-  "recognizer": "maa",
-  "taskGoalType": "custom",
-  "goalAssertions": [
-    {
-      "kind": "pixel",
-      "mode": "point",
-      "color": "#7b1b15",
-      "region": { "x": 0, "y": 0, "width": 1, "height": 1 },
-      "point": { "x": 0.05, "y": 0.2 },
-      "ledgerField": "screen.settings_open"
-    }
-  ],
-  "budget": { "maxSteps": 12, "maxDurationMs": 600000, "maxTokens": 200000 },
-  "modelTimeoutMs": 120000,
-  "model": {
-    "baseUrl": "https://api.deepseek.com",
-    "endpointId": "local-endpoint",
-    "modelId": "auto",
-    "apiKeyFile": "model-key"
-  },
-  "settleMs": 0,
-  "foreground": false
-}
-```
-
-必填：`executable`、`gameProfilePath`、`goalAssertions`（至少一条；探索运行必须有目标
-断言）。`hostIntegrity` 缺省 `medium`；`budget` 缺省 12 步 / 600 秒 / 200k token。
-
-识别：`recognizer` 可选 `maa`（缺省）或 `none`。GUI 与 CLI `run` 走同一套识别引擎
-（Maa OCR/模板/特征/颜色）；`none` 只用于显式关闭识别，此时像素断言仍可用。缺省
-`maa` 时 OCR 模型必须就绪：模型目录缺文件会让运行在开始时失败，错误码
-`DEVICE_RECOGNITION_MODEL_MISSING`，错误 message 写明「OCR 模型缺失：<目录>」，
-不会静默降级成 `none`，也不会出现「运行成功但什么都没识别」。识别运行时的
-Tasker/Resource 在运行结束（含失败）时随端口 `close()` 释放。
-
-模型配置与 CLI 相同：`apiKeyFile` 是单行密钥文件；也可以走 `LINGYI_API_KEY` /
-`DEEPSEEK_API_KEY` / `.secrets/`。密钥只在主进程模型适配层读取，永不进入 IPC。
-
-## 首启配置（GUI「运行配置」）
-
-`gui-runtime.json` 不再需要手写。GUI 提供可视化编辑，入口有三处：
-
-- 标题栏「运行配置」（始终可见）；
-- 右栏「连接与能力」：文件缺失时显示警告与入口；
-- 空态：文件缺失时显示首启引导与入口。
-
-界面通过 `lingyi:runtime-config:get` 读取、`lingyi:runtime-config:save` 保存。缺文件是
-正常状态（`exists: false`、`config: null`、`error: null`）；文件存在但 JSON/字段/档案
-不可用时，`error: { code, message }` 给出结构化原因，表单仍可打开修正。
-
-表单字段（与服务端 `parseGuiRuntimeConfig` 共用同一套规则）：
-
-| 字段 | 说明 |
-|---|---|
-| `executable` | 必填；目标程序路径 |
-| `executableArgs` | 每行一个参数；空行忽略 |
-| `gameProfilePath` | 必填；游戏档案，保存前会读取并校验 |
-| `allowRoots` | 每行一个根目录；留空时按数据根 |
-| `hostIntegrity` | `untrusted` / `low` / `medium` / `high` / `system`，缺省 `medium` |
-| `recognizer` | `maa`（缺省）或 `none`；`none` 只关闭识别，像素断言仍可用 |
-| `taskGoalType` | 缺省 `custom` |
-| `goalAssertions` | 必填；JSON 数组，至少一条，保存前在表单里先解析 |
-| `model.baseUrl` / `endpointId` / `modelId` | 可选；`baseUrl` 仅接受 http(s) |
-| `model.apiKeyFile` | 只保存路径；界面与 IPC 都不读取、不显示密钥内容 |
-| `budget.maxSteps` / `maxDurationMs` / `maxTokens` | 正整数；缺省 12 步 / 600 秒 / 200k token |
-| `modelTimeoutMs` | 单次模型调用超时（毫秒）；正整数且 ≥ 1000，缺省 120000（Issue #91：带图调用实测 25–45 秒） |
-| `settleMs` | 可空；省略即不额外等待，填 0 表示显式等待 0ms |
-| `foreground` | 布尔；允许前台输入 |
-
-保存语义：
-
-1. 先按 `parseGuiRuntimeConfig` 完整校验（含读档案）；失败时**不落盘**，错误码
-   `CONTRACT_PARAM_INVALID`，`detail` 是字段名（如 `goalAssertions[0]`），界面据此指到
-   具体输入框。
-2. 校验通过后原子写 `<dataRoot>/gui-runtime.json`（同目录临时文件 + fsync + rename）；
-   用户输入的相对路径原样落盘，解析时按配置文件所在目录展开。
-3. 成功后清掉进程内配置缓存：下一次 `goal:submit` / `capability:get` / 预算读取立即使用
-   新值，**不需要重启**。保存回执显示落盘路径与时间。
-4. 取消或关闭弹窗不发请求，文件保持原样。`--demo` 模式只提供示例预填并明确拒绝保存，
-   不会创建任何真实文件。
-
-## 已接线 / 未接线
-
-已接线：会话与对话投影、目标提交（`explore` / `rerun`）、人工录制
-（`record:start/stop/status`）、运行事件（seq 合批 + 重放）、停止、运行中纠正 / 暂停 /
-恢复 / 立即中断、运行中快照（`run:snapshot`）、授权卡（危险动作逐项确认）、窗口能力/列表/
-绑定/重探测、预算、今日活动、调度列表/创建/取消、运行配置读取与原子保存、候选审查
-（`candidate:get/edit/reject/publish`，记录来自 `<dataRoot>/candidates/`）、发布前验证
-（`candidate:validate` / `candidate:validate:cancel`）、资产查询与设置
-读写（`asset:list/get/versions`、`settings:get/set`，界面入口见下）、真实识别引擎
-（`recognizer` 缺省 `maa`，与 CLI 同一条 `createCliPorts` 装配）。窗口绑定后的输入
-探测也用同一条真实装配：识别运行时 → 断言求值器 → `StateChangeVerifier`；没有
-verifier 的 `WindowsDevice` 会把所有输入方式判成拒绝（Issue #92），GUI 不得再走那条路。
-
-手动复跑（`goal:submit` 的 `rerun`）：按 `workflowRef{id,version,contentHash}` 解析已发布
-Workflow，哈希或版本不符在受理前拒绝；执行走 `runWorkflowReplay`，`modelCalls=0`。
-
-运行控制（TRD §4.3）：
-
-- `run:correct` 只入队到下一次决策（`applyAt: "nextDecision"`），回执 `boundary` 描述注入时
-  的位置；不撤回已发输入。
-- `run:pause` 在下一个安全点生效，冻结 duration 预算并写 checkpoint；`run:resume` 从暂停点
-  继续。存在 `pendingSideEffects` 时恢复被 `RUN_RESUME_BLOCKED` 拒绝，`detail` 列出待确认
-  步骤。
-- `run:interruptStep` 返回四种边界结果；`immediate` 只看守卫/发送状态，危险动作仍走待确认。
-- 运行中 `run:snapshot` 由循环最近发布的进度 + 事件代理（`lastSeq`/`recent`）拼装，不含
-  `terminal`；结束后仍返回终态报告。
-
-候选审查：
-
-- `candidate:get` 优先读审查库记录，找不到时兼容资产版本里的 `candidate.json`；证据帧的
-  `available` 按 `<dataRoot>/frames/` 现查。
-- `candidate:edit` 走白名单路径校验（参数默认值、阈值、超时、重试、窗口与进展字段），
-  生成新候选并保留父链；父记录只追加一条 `edited` 审计。
-- `candidate:reject` 写拒绝理由与审计；`candidate:publish` 在 `ready_for_review`、徽标
-  全部确认、无其他阻塞项后，先由验证执行器按候选 Workflow 连续复跑 3 次（`mode=rerun`，
-  `modelCalls=0`），把逐次结果、Trace 与时间写进候选 `validation`，全部通过才发布；
-  任一失败、取消或超时的 `passRate<1` 或不完整，发布被拒并保留候选。
-- `candidate:validate` 显式触发同一条验证执行器（并发请求汇合，不重复占用设备）；
-  `candidate:validate:cancel` 按候选标识中止正在进行的验证，返回后候选内容不变。
-- 会话重开（`session:open`）返回审查库里的全部候选；运行中还会带上 `activeRun` 快照。
-
-`goal:submit` 的 `record` 返回明确错误（`detail: "unwired"`），录制改走 `record:start`；
-这条不是缺口，其余通道均已接线。
-
-`schedule:list` 返回 `schedules.json` 中的真实任务；创建/取消写同一文件并更新内存调度，
-空列表就是真实空列表。左栏 Workflow 列表与资产/版本/日志/设置四个次级入口已接线（#42）：
-`asset:list/get/versions`、`settings:get/set`、`logs:list/read` 均有 Sheet；Workflow 列表只读
-已发布且为当前版本的资产，失败显示错误与重试。界面差异与走查表见
-`docs/ui/GUI-IMPLEMENTATION.md` §5、§7。
-
-## 定时任务（LY-13）
-
-- 右栏「定时任务 → 管理」调用 `lingyi:schedule:create` / `lingyi:schedule:cancel`；列表来自
-  `<dataRoot>/schedules.json`，写入走原子替换。
-- 创建参数：`name`、五段式 `cron`、显式 IANA `timeZone`、`goalText`、可选 `budget`。
-- 到点触发与 `goal:submit` 走同一个 `beginRun`：同一个运行锁、事件代理、授权门与
-  `finishRun`；未绑定 Workflow 的任务，触发产生的会话标题就是 `goalText`。
-- 与手动运行冲突：后到者立即得到 `RUN_ALREADY_ACTIVE`，不排队、不重试；调度历史记一条
-  `outcome: "blocked"`，并写一条 warning 通知。
-- 当前 GUI 轮询间隔 15 秒；只在真实服务进程内启动，`--demo` 不启动。
-- 可选 `workflowRef`：创建与每次启动加载时都从本地资产库读取，只接受「已发布且为当前
-  版本」的 Workflow；创建时先跑 `findUnattendedViolation`，含 `dangerous` 或
-  `unattendedAllowed=false` 的步骤直接拒绝（`AUTHORIZATION_REQUIRED` /
-  `dangerous_step_unconfirmed`），不写文件。
-- **执行范围**：绑定 Workflow 的任务到点按 `mode=rerun` 触发：goal 与断言来自该 Workflow，
-  执行体是确定性回放（`modelCalls=0`），预算缺省用 rerun 默认。重启加载时按 `workflowRef`
-  重新解析并恢复步骤，`findUnattendedViolation` 对恢复后的步骤继续生效；解析失败保留原记录
-  并显式报错，不降级 explore。
-- 未绑定 Workflow 的任务仍按 `goalText` 走 explore。
-
-## 证据帧协议（`lingyi-frame://`）
-
-- 只接受 `lingyi-frame://sha256/<64 位小写十六进制>`，读取
-  `<dataRoot>/frames/blobs/sha256/<前两位>/<hash>.png`。
-- 主进程在 ready 前登记为特权、标准、安全协议；`index.html` 的 CSP `img-src` 已放行。
-- 非法 URL/哈希 → 400；root 外或符号链接越界 → 403；文件不存在 → 404；非 PNG → 415。
-- 渲染层只在 `frameSha256` 合法且 `available=true` 时渲染 `<img>`；Candidate 证据与运行卡
-  当前帧都走该协议，不拼接绝对路径。
-
-## 打包
-
-`npm run build:gui` 会：
-
-1. 编译主进程/preload/渲染进程；
-2. `scripts/build/stage-gui.mjs` 复制运行时需要的文件到 `dist-pack/`。
-   `node_modules` 放在 `dist-pack/dist/node_modules`——Node 的解析会从
-   `dist/src/main` 逐级向上找到它，而 electron-builder 对 app 根下的 `node_modules`
-   有硬编码排除；
-3. 运行 electron-builder，产物在 `dist-gui/win-unpacked`；
-4. `check:directml` 扫描产物（DirectML.dll 不得出现）；
-5. `gui-package` 断言 `app.asar` 含 pi-ai/Maa JS、`app.asar.unpacked` 含
-   `MaaFramework.dll` / `MaaNode.node`。
-
-`beforeBuild` 返回 `false`：node_modules 由暂存脚本外部处理，跳过 electron-builder
-的依赖树校验（pi-ai 声明了本机未安装的可选 Provider，只有懒加载时才会 import）。
-
-## 验证命令
-
-```bash
-npm run verify          # lint/typecheck/boundaries/directml/faults + node --test
-npm run build:gui       # 含打包断言
-LINGYI_SMOKE_OUT=./smoke.json "dist-gui/win-unpacked/灵弈.exe" --smoke
-```
-
-`--smoke` 输出示例（无需密钥）：
+`--smoke` 把结果写到 `CAPYAGENT_SMOKE_OUT`（缺省 `<userData>/smoke.json`），退出码 0/1 比 stdout 可靠（Windows GUI 子系统进程没有稳定 stdout）。冒烟不接受密钥：不读取模型 API Key，也不发起外部模型请求。分项结果至少包含：
 
 ```json
 {
@@ -247,17 +20,112 @@ LINGYI_SMOKE_OUT=./smoke.json "dist-gui/win-unpacked/灵弈.exe" --smoke
   "binding": { "package": "@maaxyz/maa-node", "version": "5.14.2" },
   "piVersion": "1.8.0",
   "piRuntimeLoaded": true,
-  "modelConfigured": false
+  "maaInitialized": true,
+  "ocrRecognized": true,
+  "templateMatched": true,
+  "hookLifecycle": true,
+  "uiOpened": true
 }
 ```
 
-## 已知缺口（不属 #27 范围）
+每项必须来自真实调用（初始化、识别已知图、匹配模板、启停钩子、打开非 Demo UI），不能用文件存在代替。任一项失败时 `ok=false` 并记录错误码与脱敏原因，退出码 1。
 
-- 窗口选择器已接线：标题栏「选择窗口」调用 `lingyi:capability:listWindows` 并通过
-  `capability:bind` 绑定；提交目标前仍要求已有绑定，未绑定时界面提示先选择窗口。
-- 授权事件目前由 GUI 授权门先发、循环随后重复的那条按 `authId` 丢弃；长期应在
-  `runLoop` 里改为「先发事件、再等待决定」。
-- 运行中止时，循环可能在信号已中止后才丢弃设备查询；`raceAbort` / `raceWithTimeout`
-  的「已中止」早退分支现在会消费底层设备/模型 promise 的迟到拒绝（`src/core/loop/loop.ts`），
-  未处理拒绝不再结束主进程。`src/main` 里的空 catch 兜底仍保留，与循环层幂等。
-- G4 合规产物已生成：`resources/maa/`、`compliance/LICENSES`、`SBOM.json`、`LGPL-COMPLIANCE.json`、`BUILD-INFO.json` 均已入仓；OCR 模型等大文件仍需按 `check:ocr` 在本地补齐。
+## 数据根与目录布局
+
+优先级：显式数据根（配置/环境覆盖）→ Electron `userData/data`；CLI 与 GUI 共用同一布局，不靠产品名推断旧目录。旧版本（0.1.x）目录只由迁移入口在用户确认后导入，见 [`docs/MIGRATION-0.2.md`](MIGRATION-0.2.md)。
+
+```
+<dataRoot>/
+  gui-runtime.json          运行配置（模型端点、允许根、识别选择）
+  settings.json             非敏感设置（见 docs/SETTINGS.md）
+  settings-audit.jsonl      设置审计（只追加）
+  sessions / gui/sessions.json  会话与运行投影（原子写）
+  schedules.json            定时任务（原子写）
+  schedule-history.jsonl    调度尝试历史（追加写）
+  assets/                   本地资产库（Workflow/Skill/版本）
+  skill-selection.jsonl     Skill 选择审计
+  traces/<runId>/trace.jsonl
+  checkpoints/<runId>/<seq>.json
+  frames/blobs/sha256/      证据帧内容寻址存储
+  candidates/               候选审查记录
+  logs/runtime.jsonl        运行日志（白名单字段、轮转）
+```
+
+通道前缀统一为 `capyagent:`；完整通道表在 `src/contracts/ipc-channel-lists.ts` 与 `src/contracts/ipc.ts`。
+
+## 运行配置（`gui-runtime.json`）
+
+文件位于 `<dataRoot>/gui-runtime.json`；相对路径按**文件所在目录（数据根）**解析。GUI 的「运行配置」面板与 `capyagent:runtime-config:get/save` 读写同一文件，保存前完整校验（含读取游戏档案），校验通过才原子写。
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `executable` | 是 | 目标程序路径 |
+| `executableArgs` | 否 | 参数数组；空数组表示无参数 |
+| `gameProfilePath` | 是 | 游戏档案；保存前读取并校验 |
+| `allowRoots` | 否 | 允许根目录；留空时为数据根 |
+| `hostIntegrity` | 否 | `untrusted` / `low` / `medium`（缺省） / `high` / `system` |
+| `recognizer` | 否 | `maa`（缺省）或 `none`；`none` 只关闭识别，像素断言仍可用 |
+| `taskGoalType` | 否 | 缺省 `custom` |
+| `goalAssertions` | 是 | 非空断言数组；探索运行必须有目标断言 |
+| `model.baseUrl` | 否 | OpenAI 兼容端点基址（保留自定义前缀；本机回环支持 HTTP，远程要求 HTTPS） |
+| `model.modelId` | 否 | 模型 ID；`modelId=auto` 按发现结果选择 |
+| `model.apiKeyFile` | 否 | 密钥文件路径；只保存路径，IPC 与界面不读取、不回显内容 |
+| `model.contextWindowTokens` / `maxOutputTokens` | 否 | 能力覆盖；未报告时按保守值，不冒充服务承诺 |
+| `modelTimeoutMs` | 否 | 单次模型调用超时；缺省 120000ms，最小 1000ms |
+| `settleMs` | 否 | 动作后显式等待；省略不额外等待 |
+| `foreground` | 否 | 是否允许前台输入（仍须逐次授权） |
+
+保存语义：
+
+1. 先校验全部字段并读取游戏档案；失败不落盘，返回 `CONTRACT_PARAM_INVALID`，`detail` 指向字段名。未知/拼错字段直接拒绝（已退役的 `budget`、`model.endpointId/allowLoopback/apiKey` 识别后剥离）；`model` 必须是对象、`foreground` 必须是布尔、`allowRoots` 不能含空字符串。加载失败不缓存：按报错补好文件后下一次调用直接重试，不需要重启；只有真缺文件才报「未接线」，权限/IO 错误报读取失败。配置面全貌与审查记录见 [`docs/CONFIG-AUDIT-20261225.md`](CONFIG-AUDIT-20261225.md)。
+2. 通过后原子写 `<dataRoot>/gui-runtime.json`（同目录临时文件 + fsync + rename）；相对路径原样落盘。
+3. 成功后清进程内配置缓存，下一次 `goal:submit` / `capability:get`立即使用新值，不需要重启。
+4. 取消或关闭弹窗不发请求；`--demo` 只回示例并拒绝保存，不创建真实文件。
+
+模型端点发现与选择（`capyagent:model:discover`）只把用户输入送到指定地址；切换地址或 Key 时旧响应被版本淘汰，旧 Key 不发给新地址。凭据提交与保存以 T03 的凭据入口为准；`gui-runtime.json` 中的路径字段不替代系统凭据库。
+
+## 运行与控制
+
+- `capyagent:goal:submit` 支持 `explore`、`rerun`、`work` 三种模式；`record` 不再走提交，而是 `capyagent:record:start/stop/status`。
+- `rerun` 按 `workflowRef{id,version,contentHash}` 解析已发布 Workflow，执行确定性回放，`modelCalls=0`；哈希或版本不符在受理前拒绝。
+- 运行控制：`run:correct` 只入队到下一决策；`run:pause` 在下一安全点暂停计时并写 checkpoint；`run:resume` 区分暂停续跑与从 checkpoint 重建；`run:interruptStep` 返回四类边界结果，危险动作仍走逐项确认。
+- 待确认副作用存在时恢复返回 `RUN_RESUME_BLOCKED`，`detail` 列出待确认步骤；`run:snapshot` 返回最近进度与事件，不含终态。
+- 授权事件来自主进程授权门；拒绝、超时、关窗或撤销后效果计数必须为 0，迟到回执不重发。
+
+## 首次连接
+
+填写模型服务地址与 API Key 后自动发现模型。保存后重启无需再输入 Key，在主对话中发送任务，实际操作按风险单独授权。取消或失败时保留可解释错误（地址、状态码、重试/更换 Key），不预填假模型，不把 Key 写入日志、URL 查询或 IPC 回显。窗口/工作区的选择由目标解析与用户意图决定，不要求用户填写 HWND、PID、进程名或 exe 路径。
+
+## 窗口绑定与识别
+
+- 已绑定窗口的输入走 `WindowsDevice` + Maa；识别选择缺省 `maa`，OCR 模型缺失时运行在开始前失败（`DEVICE_RECOGNITION_MODEL_MISSING`），不静默降级为 `none`。
+- 目标窗口按语义目标解析；存在多个候选/同名账号且无法区分时停下询问意图，不选第一个。
+- 未绑定窗口的 Work 运行不启动设备、不截图，只用宿主与模型端口；接入设备后共用同一执行面。
+
+## 证据帧协议（`capyagent-frame://`）
+
+- 只接受 `capyagent-frame://sha256/<64 位小写十六进制>`，读取 `<dataRoot>/frames/blobs/sha256/<前两位>/<hash>.png`。
+- 非法 URL/哈希 → 400；数据根外或符号链接越界 → 403；文件不存在 → 404；非 PNG → 415。
+- 渲染层只在 `frameSha256` 合法且 `available=true` 时渲染 `<img>`；候选证据与运行卡当前帧都走该协议，不拼接绝对路径。
+
+## 运行资源解析
+
+GUI 与安装版 CLI 共用 `src/app/resources.ts` 的 `resolveResources({packaged, resourcesPath, devRoot})`，返回 `{root, maa, ocr, templates, hook, workers}`：
+
+- 安装版（`packaged=true`）的 `root === process.resourcesPath`，与启动 cwd 无关（TEMP、带空格/中文路径、开始菜单/桌面快捷方式均相同）。
+- 资源从 `resources/maa`（含实际 OCR 模型清单）、`resources/templates`、`resources/input-hook/hook.ps1` 定位；原生模块由 electron-builder 解包到 `app.asar.unpacked`，按 ABI 加载。
+- 被移走或缺失的打包资源返回明确的资源错误，**不回退**到开发目录；开发模式必须显式注入 `devRoot`（仓库根）。
+- worker 入口由解析结果给出并可启动；GUI 与 CLI 不各自拼路径。
+
+## 打包与冒烟
+
+`npm run build:gui` 依次：编译 → `scripts/build/stage-gui.mjs` 暂存运行时依赖 → electron-builder（`dist-gui/win-unpacked`）→ `check:directml` → `check:gui-package`（`app.asar` 含 pi-ai/Maa JS、`app.asar.unpacked` 含 `MaaFramework.dll`/`MaaNode.node`、渲染内联清单与 SBOM 一致）。
+
+`npm run package` 额外执行 `check:ocr`、`replace-check`、`compliance` 与 NSIS 打包，产出 `dist-gui/CapyAgent-0.2.0-setup.exe`；安装根目录随带 `LICENSE`、`NOTICE`、`LICENSES/`、`THIRD_PARTY_NOTICES.md`、`SBOM.json`、`BUILD-INFO.json`、`LGPL-COMPLIANCE.*` 与 `replacement-verification.json`。解释：`beforeBuild` 返回 false 是因为暂存脚本已处理运行时依赖，跳过 electron-builder 对未安装可选 Provider 的依赖树校验。
+
+## 已知边界
+
+- 只支持窗口化/无边框可视窗口；独占全屏与受保护内容不保证可用。
+- 授权、用量、取消与恢复只有一套规则；GUI、CLI、Work 与子代理不共享授权或句柄，只共享执行规则。
+- 定时轮询只在真实服务进程内启动，`--demo` 不启动调度与写入口。
+- 详细通道清单与失败码以 `src/contracts` 与相关测试为准：`test/main/runtime-config.test.ts`、`test/main/real-service.test.ts`、`test/renderer/ipc-router.test.ts`。

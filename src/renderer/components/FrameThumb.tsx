@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { frameUrl } from '../frame.js';
 
 /**
- * 证据帧缩略图：只接受内容哈希，由主进程的 `lingyi-frame://` 协议提供字节。
+ * 证据帧缩略图：只接受内容哈希，由主进程的 `capyagent-frame://` 协议提供字节。
  * 哈希缺失、格式不对或协议读不到内容时不渲染破图，改为哈希占位
  * （TRD §7.5.1「帧被清理显示哈希占位与帧不可用」）。
  */

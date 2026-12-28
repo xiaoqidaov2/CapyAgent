@@ -3,15 +3,15 @@ import path from 'node:path';
 import { isErrnoCode } from '../core/trace/fs-utils.js';
 
 /**
- * `lingyi-frame://` 协议（证据帧读取）。
+ * `capyagent-frame://` 协议（证据帧读取）。
  *
- * 只接受 `lingyi-frame://sha256/<64 位小写十六进制>`：协议、主机与路径都在白名单内，
+ * 只接受 `capyagent-frame://sha256/<64 位小写十六进制>`：协议、主机与路径都在白名单内，
  * 文件名完全由哈希推导，不拼接任何用户路径。读取前再用 `realpath` 校验一次，防止
  * 符号链接把文件指到 frameRoot 之外。错误一律返回明确的 HTTP 状态与短文本，不返回
  * 绝对路径或堆栈。
  */
 
-export const FRAME_SCHEME = 'lingyi-frame';
+export const FRAME_SCHEME = 'capyagent-frame';
 export const FRAME_HOST = 'sha256';
 export const FRAME_CONTENT_TYPE = 'image/png';
 const HASH_PATTERN = /^[0-9a-f]{64}$/;

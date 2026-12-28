@@ -18,7 +18,7 @@ import {
 } from '../build/renderer-manifest.mjs';
 
 function tempRoot() {
-  return mkdtempSync(path.join(tmpdir(), 'lingyi-85-'));
+  return mkdtempSync(path.join(tmpdir(), 'capyagent-85-'));
 }
 
 function makePackage(dir, name, version) {

@@ -1,0 +1,59 @@
+[
+  {
+    "traceId": "f0a9c45f37b683d658bcb19a68ff945d",
+    "spanId": "330b3ed03f339af6",
+    "name": "capyagent.plugin",
+    "kind": 1,
+    "startTimeUnixNano": "1798222928848624291",
+    "endTimeUnixNano": "1798222928857697913",
+    "status": {
+      "code": 1
+    }
+  },
+  {
+    "traceId": "01d42de003f449bc3656e438bebea463",
+    "spanId": "23a4eb6ae8f16262",
+    "name": "capyagent.worker",
+    "kind": 1,
+    "startTimeUnixNano": "1798222928871773255",
+    "endTimeUnixNano": "1798222929100640630",
+    "status": {
+      "code": 1
+    }
+  },
+  {
+    "traceId": "01d42de003f449bc3656e438bebea463",
+    "spanId": "2de4a4d6736e5541",
+    "parentSpanId": "23a4eb6ae8f16262",
+    "name": "capyagent.model.act",
+    "kind": 1,
+    "startTimeUnixNano": "1798222929013236738",
+    "endTimeUnixNano": "1798222929075680106",
+    "status": {
+      "code": 1
+    }
+  },
+  {
+    "traceId": "01d42de003f449bc3656e438bebea463",
+    "spanId": "e05bd0c64ad4fae8",
+    "parentSpanId": "23a4eb6ae8f16262",
+    "name": "capyagent.tool",
+    "kind": 1,
+    "startTimeUnixNano": "1798222929083318444",
+    "endTimeUnixNano": "1798222929087836126",
+    "status": {
+      "code": 1
+    }
+  },
+  {
+    "traceId": "48c9aeeaa00ea6e3f5655d2726956748",
+    "spanId": "7a2ee95c2747c3d0",
+    "name": "capyagent.run",
+    "kind": 1,
+    "startTimeUnixNano": "1798222931881205614",
+    "endTimeUnixNano": "1798222933608608835",
+    "status": {
+      "code": 1
+    }
+  }
+]

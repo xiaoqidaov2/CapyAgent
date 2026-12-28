@@ -11,10 +11,11 @@
  * 三类检查：
  *
  *   A. 真机参考任务：在已安装的 Slay the Spire 2 上跑一次 CLI `run`，要求
- *      terminal=Done、modelCalls≥1、步骤在预算内、至少一条 OCR/模板断言 passed、
- *      trace 与帧落盘。凭据只从 `.secrets/` 读，不打印。
+ *      terminal=Done、modelCalls≥1、步骤有记录、至少一条 OCR/模板断言 passed、
+ *      trace 与帧落盘。凭据只从 T03 显式会话环境
+ *      （CAPYAGENT_BASE_URL / CAPYAGENT_API_KEY_FILE）读取，不读 `.secrets/`、不打印。
  *   B. 打包检查：产物含 MaaFramework.dll/MaaNode.node、无 DirectML.dll、
- *      合规文件齐全且与 `compliance/` 同源；`灵弈.exe --smoke` 退出 0 且读到
+ *      合规文件齐全且与 `compliance/` 同源；`CapyAgent.exe --smoke` 退出 0 且读到
  *      Maa 版本；NSIS 安装包存在。
  *   C. LGPL 记录一致性：BUILD-INFO 的逐文件哈希、LGPL-COMPLIANCE 的
  *      distributedFiles 与替换验证证据，必须与产物实际文件一致。
@@ -69,9 +70,6 @@ const DIST = path.join(ROOT, 'dist', 'src');
 const DATA_ROOT = path.join(REPORT_DIR, 'live');
 const STARTED_AT = new Date().toISOString();
 const GAME_PROFILE = path.join(ROOT, 'docs', 'g0-evidence', 'game-profile.json');
-const MAX_STEPS = 6;
-const MAX_TOKENS = 80_000;
-const MAX_DURATION_MS = 240_000;
 const LIVE_TIMEOUT_MS = 420_000;
 /** 与 GUI 默认一致：真实端点单次带图调用可达 60s，30s 会误判 G4 失败。 */
 const MODEL_TIMEOUT_MS = 120_000;
@@ -357,8 +355,8 @@ function checkCompliance(productSmoke) {
 
 function findGameExe() {
   if (GAME_EXE_ARG !== undefined) return existsSync(GAME_EXE_ARG) ? GAME_EXE_ARG : undefined;
-  if (process.env.LINGYI_GAME_EXE !== undefined && existsSync(process.env.LINGYI_GAME_EXE)) {
-    return process.env.LINGYI_GAME_EXE;
+  if (process.env.CAPYAGENT_GAME_EXE !== undefined && existsSync(process.env.CAPYAGENT_GAME_EXE)) {
+    return process.env.CAPYAGENT_GAME_EXE;
   }
 
   const candidates = [];
@@ -405,54 +403,97 @@ function readTraceRecords(file) {
     .map((line) => JSON.parse(line));
 }
 
-const GAME_KILL_ROUNDS = 3;
-const GAME_EXIT_TIMEOUT_MS = 20_000;
 const GAME_RESTART_SETTLE_MS = 3_000;
+const PILOT_TARGET_RESOLVER = path.join(ROOT, 'dist', 'src', 'app', 'target-resolver.js');
+const PILOT_WINDOWS_DEVICE = path.join(
+  ROOT,
+  'dist',
+  'src',
+  'device',
+  'windows',
+  'windows-device.js',
+);
 
-/** 进程名列表走 CSV：不受系统语言影响（中文 tasklist 的上表头和提示行都不解析）。 */
-async function gameProcessIds(exeName) {
-  const listed = await run('tasklist', ['/FI', `IMAGENAME eq ${exeName}`, '/FO', 'CSV', '/NH'], {
-    timeoutMs: 20_000,
-  });
-  const pids = [];
-  for (const line of listed.stdout.split(/\r?\n/)) {
-    const match = /^"([^"]+)","(\d+)"/.exec(line.trim());
-    if (match !== null && match[1].toLowerCase() === exeName.toLowerCase()) {
-      pids.push(Number(match[2]));
-    }
+/**
+ * Resolve the pilot target through the production T10 resolver (never by
+ * string/process-name scanning or by picking candidates[0]).
+ */
+async function resolvePilotTarget(gameExe) {
+  if (!existsSync(PILOT_TARGET_RESOLVER) || !existsSync(PILOT_WINDOWS_DEVICE)) {
+    return {
+      status: 'missing',
+      candidates: [],
+      reason: 'built target-resolver/windows-device is missing',
+    };
   }
-  return pids;
-}
-
-async function waitForGameExit(exeName, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    if ((await gameProcessIds(exeName)).length === 0) return true;
-    if (Date.now() >= deadline) return false;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+  const [{ discoverTargetCandidates, resolveTargetCandidate }, { WindowsDevice }] =
+    await Promise.all([
+      import(pathToFileURL(PILOT_TARGET_RESOLVER).href),
+      import(pathToFileURL(PILOT_WINDOWS_DEVICE).href),
+    ]);
+  const profile = JSON.parse(readFileSync(GAME_PROFILE, 'utf8'));
+  const gameProfileRef = {
+    id: profile.id,
+    version: profile.version,
+    contentHash: profile.contentHash,
+  };
+  const device = new WindowsDevice();
+  try {
+    const candidates = await discoverTargetCandidates({
+      device,
+      gameProfileRef,
+      allowedExecutables: [gameExe],
+      spec: { executable: gameExe, launchIfMissing: false },
+    });
+    return resolveTargetCandidate(candidates);
+  } finally {
+    await device.dispose().catch(() => undefined);
   }
 }
 
 /**
- * 冷启动重试必须先把游戏退回已知状态。残留进程会让 CLI 复用上一次的窗口
- * （launched=false、readiness 不跑），继续点在上一次留下的界面上，必然失败。
- * 杀进程有上限；退不掉就如实报出来，绝不能把「已有窗口」当成冷启动。
+ * Cold-start precondition: no matching window may already exist. We never clean
+ * other instances by process name; ambiguous targets are refused explicitly.
  */
-async function stopGame(exeName, label) {
-  let pids = await gameProcessIds(exeName);
-  if (pids.length === 0) return { wasRunning: false, gone: true, pids: [] };
-  console.log(`[pilot] ${label}: terminating ${exeName} pid=${pids.join(',')} for a cold start`);
-  for (let round = 1; round <= GAME_KILL_ROUNDS; round += 1) {
-    const killed = await run('taskkill', ['/IM', exeName, '/F', '/T'], { timeoutMs: 20_000 });
-    if (await waitForGameExit(exeName, GAME_EXIT_TIMEOUT_MS)) {
-      return { wasRunning: true, gone: true, pids };
-    }
-    pids = await gameProcessIds(exeName);
-    console.log(
-      `[pilot] ${label}: ${exeName} still running (pid=${pids.join(',') || '?'}) after kill round ${round} exit=${killed.exitCode}; retrying`,
-    );
+async function assertCleanColdStart(gameExe) {
+  const resolution = await resolvePilotTarget(gameExe);
+  if (resolution.status === 'ambiguous') {
+    return {
+      clean: false,
+      reason: `ambiguous target (${resolution.candidates.length} windows); refusing to choose or clean by process name`,
+    };
   }
-  return { wasRunning: true, gone: false, pids };
+  if (resolution.status === 'resolved' && resolution.selected?.kind === 'window') {
+    return {
+      clean: false,
+      reason: `existing target window hwnd=${resolution.selected.hwndHex ?? '?'} pid=${resolution.selected.pid ?? '?'}; close it before the cold-start pilot (no process-name cleanup)`,
+    };
+  }
+  if (resolution.status === 'missing') {
+    return { clean: false, reason: resolution.reason ?? 'target resolution failed' };
+  }
+  return { clean: true };
+}
+
+/**
+ * Terminate only the uniquely resolved target process (never all instances of
+ * a process name). Ambiguous targets are left untouched and reported.
+ */
+async function stopResolvedTarget(gameExe, label) {
+  const resolution = await resolvePilotTarget(gameExe);
+  if (resolution.status === 'ambiguous') {
+    console.log(`[pilot] ${label}: ambiguous target; refusing to terminate any instance`);
+    return { gone: false, pids: [] };
+  }
+  if (resolution.status !== 'resolved' || resolution.selected?.kind !== 'window') {
+    return { gone: true, pids: [] };
+  }
+  const pid = resolution.selected.pid;
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+    return { gone: false, pids: [] };
+  }
+  const killed = await run('taskkill', ['/PID', String(pid), '/T', '/F'], { timeoutMs: 20_000 });
+  return { gone: killed.exitCode === 0, pids: [pid] };
 }
 
 /** 每次尝试都留一行可核对的结构化记录（runId/reason/launched/readiness），失败也在。 */
@@ -484,17 +525,32 @@ async function checkLive() {
     return;
   }
 
-  const baseUrlFile = path.join(ROOT, '.secrets', 'base-url');
-  const keyFile = path.join(ROOT, '.secrets', 'model-key');
-  if (!existsSync(baseUrlFile) || !existsSync(keyFile)) {
-    fail('live.reference-run', 'missing .secrets/base-url or .secrets/model-key');
+  const baseUrl = (process.env.CAPYAGENT_BASE_URL ?? '').trim();
+  const keyFile = (process.env.CAPYAGENT_API_KEY_FILE ?? '').trim();
+  if (baseUrl.length === 0 || keyFile.length === 0 || !existsSync(keyFile)) {
+    fail(
+      'live.reference-run',
+      'set CAPYAGENT_BASE_URL and CAPYAGENT_API_KEY_FILE (T03 session credential entry; .secrets is not read)',
+    );
+    return;
+  }
+  let parsedBase;
+  try {
+    parsedBase = new URL(baseUrl);
+  } catch {
+    fail('live.reference-run', `CAPYAGENT_BASE_URL is not a valid URL: ${baseUrl}`);
+    return;
+  }
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsedBase.hostname);
+  if (parsedBase.protocol !== 'https:' && !(parsedBase.protocol === 'http:' && loopback)) {
+    fail('live.reference-run', 'CAPYAGENT_BASE_URL must be HTTPS (or explicit loopback HTTP)');
     return;
   }
   const gameExe = findGameExe();
   if (gameExe === undefined) {
     fail(
       'live.reference-run',
-      'SlayTheSpire2.exe not found; pass --game-exe or set LINGYI_GAME_EXE',
+      'SlayTheSpire2.exe not found; pass --game-exe or set CAPYAGENT_GAME_EXE',
     );
     return;
   }
@@ -555,15 +611,9 @@ async function checkLive() {
       '--model',
       'auto',
       '--base-url',
-      readFileSync(baseUrlFile, 'utf8').trim(),
+      baseUrl,
       '--api-key-file',
       keyFile,
-      '--max-steps',
-      String(MAX_STEPS),
-      '--max-duration-ms',
-      String(MAX_DURATION_MS),
-      '--max-tokens',
-      String(MAX_TOKENS),
       '--model-timeout-ms',
       String(MODEL_TIMEOUT_MS),
       '--settle-ms',
@@ -588,45 +638,44 @@ async function checkLive() {
   let coldStartBlocked;
   const gameProcess = path.basename(gameExe);
   rmSync(path.join(REPORT_DIR, 'attempts.jsonl'), { force: true });
+  const pre = await assertCleanColdStart(gameExe);
+  if (!pre.clean) {
+    coldStartBlocked = pre.reason;
+    console.error(`[pilot] ${coldStartBlocked}`);
+  } else {
+    for (attempt = 1; attempt <= 2; attempt += 1) {
+      if (attempt > 1) {
+        const stopped = await stopResolvedTarget(gameExe, `before attempt ${attempt}`);
+        if (!stopped.gone) {
+          coldStartBlocked = `could not terminate the uniquely resolved target pid=${stopped.pids.join(',') || '?'}; refusing to bind a stale window`;
+          console.error(`[pilot] ${coldStartBlocked}`);
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, GAME_RESTART_SETTLE_MS));
+      }
 
-  for (attempt = 1; attempt <= 2; attempt += 1) {
-    // 每次尝试都必须从「游戏没在跑」开始，否则 CLI 会绑定上一次留下的窗口：
-    // launched=false、readiness 不跑，探测点在上一次改过的界面上。
-    const cleared = await stopGame(
-      gameProcess,
-      attempt === 1 ? 'pre-run' : `before attempt ${attempt}`,
-    );
-    if (!cleared.gone) {
-      coldStartBlocked = `${gameProcess} still running (pid=${cleared.pids.join(',') || '?'}) after ${GAME_KILL_ROUNDS} kill round(s); refusing to bind a stale window`;
-      console.error(`[pilot] ${coldStartBlocked}`);
-      break;
+      const runRoot = path.join(DATA_ROOT, `attempt-${attempt}`);
+      rmSync(runRoot, { recursive: true, force: true });
+      mkdirSync(runRoot, { recursive: true });
+      const traceOut = path.join(runRoot, 'trace.jsonl');
+      console.log(`[pilot] live run ${attempt}/2: ${gameProcess} (maa, model auto)`);
+      live = await run(process.execPath, buildArgs(runRoot, traceOut), {
+        timeoutMs: LIVE_TIMEOUT_MS,
+        echo: false,
+      });
+      result = parseResultBlock(live.stdout);
+      const tail = `${live.stdout}\n${live.stderr}`.trim().split(/\r?\n/).slice(-25).join('\n');
+      console.log(tail);
+      logAttempt(attempt, result, live.exitCode, live.timedOut === true);
+      const coldStartFailure =
+        result.terminal === 'Failed' &&
+        result.launched === 'true' &&
+        /no input mode|ENVIRONMENT_UNSUPPORTED|DEVICE_GEOMETRY_UNSUPPORTED/.test(
+          `${result.reason ?? ''}${result.errorCode ?? ''}`,
+        );
+      if (result.terminal === 'Done' || !coldStartFailure || live.timedOut) break;
+      console.log('[pilot] cold launch: window was not ready for the probe; restarting the game');
     }
-    if (cleared.wasRunning) {
-      // 单实例锁和句柄要一点时间才放干净。
-      await new Promise((resolve) => setTimeout(resolve, GAME_RESTART_SETTLE_MS));
-    }
-
-    const runRoot = path.join(DATA_ROOT, `attempt-${attempt}`);
-    rmSync(runRoot, { recursive: true, force: true });
-    mkdirSync(runRoot, { recursive: true });
-    const traceOut = path.join(runRoot, 'trace.jsonl');
-    console.log(`[pilot] live run ${attempt}/2: ${gameProcess} (maa, model auto)`);
-    live = await run(process.execPath, buildArgs(runRoot, traceOut), {
-      timeoutMs: LIVE_TIMEOUT_MS,
-      echo: false,
-    });
-    result = parseResultBlock(live.stdout);
-    const tail = `${live.stdout}\n${live.stderr}`.trim().split(/\r?\n/).slice(-25).join('\n');
-    console.log(tail);
-    logAttempt(attempt, result, live.exitCode, live.timedOut === true);
-    const coldStartFailure =
-      result.terminal === 'Failed' &&
-      result.launched === 'true' &&
-      /no input mode|ENVIRONMENT_UNSUPPORTED|DEVICE_GEOMETRY_UNSUPPORTED/.test(
-        `${result.reason ?? ''}${result.errorCode ?? ''}`,
-      );
-    if (result.terminal === 'Done' || !coldStartFailure || live.timedOut) break;
-    console.log('[pilot] cold launch: window was not ready for the probe; restarting the game');
   }
 
   const steps = Number.parseInt(result.steps ?? '', 10);
@@ -652,10 +701,10 @@ async function checkLive() {
   if (Number.isInteger(modelCalls) && modelCalls >= 1) pass('live.model-calls', String(modelCalls));
   else fail('live.model-calls', `modelCalls=${result.modelCalls ?? '?'}`);
 
-  if (Number.isInteger(steps) && steps >= 1 && steps <= MAX_STEPS) {
-    pass('live.steps', `${steps} <= ${MAX_STEPS}`);
+  if (Number.isInteger(steps) && steps >= 1) {
+    pass('live.steps', String(steps));
   } else {
-    fail('live.steps', `steps=${result.steps ?? '?'} budget=${MAX_STEPS}`);
+    fail('live.steps', `steps=${result.steps ?? '?'}`);
   }
 
   const tracePath = result.trace ?? path.join(DATA_ROOT, `attempt-${attempt}`, 'trace.jsonl');
@@ -675,14 +724,12 @@ async function checkLive() {
     const durationMs = records
       .filter((record) => record.type === 'step')
       .reduce((total, record) => total + (record.step?.durationMs ?? 0), 0);
-    if (tokens <= MAX_TOKENS) pass('live.tokens', `${tokens} <= ${MAX_TOKENS}`);
-    else fail('live.tokens', `${tokens} > ${MAX_TOKENS}`);
-    if (durationMs <= MAX_DURATION_MS) {
-      pass('live.duration', `${durationMs}ms <= ${MAX_DURATION_MS}ms`);
-    } else {
-      fail('live.duration', `${durationMs}ms > ${MAX_DURATION_MS}ms`);
-    }
-    pass('live.cost', `$${cost.toFixed(6)} across ${modelCallsInTrace} model call(s)`);
+    if (Number.isFinite(tokens) && tokens >= 0) pass('live.tokens', String(tokens));
+    else fail('live.tokens', 'invalid token count');
+    if (Number.isFinite(durationMs) && durationMs >= 0) pass('live.duration', `${durationMs}ms`);
+    else fail('live.duration', 'invalid duration');
+    const amount = calls.some((call) => call.cost == null) ? 'unknown' : `$${cost.toFixed(6)}`;
+    pass('live.cost', `${amount} across ${modelCallsInTrace} model call(s)`);
     const assertions = records
       .filter((record) => record.type === 'step')
       .flatMap((record) => record.step?.assertionResults ?? []);
@@ -754,8 +801,13 @@ async function checkLive() {
   );
 
   if (!KEEP_GAME) {
-    // 验收要的是冷启动：留着一个跑过的游戏，下一次就会绑定旧窗口。
-    await stopGame(gameProcess, 'cleanup');
+    // Stop only the uniquely resolved target PID; never all instances by name.
+    const stopped = await stopResolvedTarget(gameExe, 'cleanup');
+    if (!stopped.gone) {
+      console.log(
+        `[pilot] cleanup: resolved target was not terminated (pids=${stopped.pids.join(',') || 'none'})`,
+      );
+    }
   }
 }
 

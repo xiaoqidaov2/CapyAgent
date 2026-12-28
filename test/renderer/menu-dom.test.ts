@@ -38,7 +38,6 @@ test('「更多」用 Portal 菜单：方向键移动、Enter 执行中断、Esc
   const mounted = await renderUi(
     createElement(RunCard, {
       view: deriveRunCard(run),
-      budgetPolicy: run.budgetPolicy,
       stepLabel: undefined,
       expanded: false,
       onToggleEvidence: () => undefined,

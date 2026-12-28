@@ -2,6 +2,7 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 jobs:
@@ -11,21 +12,91 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+            sudo apt-get update
+            sudo apt-get install -y pkg-config libx11-dev x11proto-dev libpng-dev
       - run: npm ci
-      # 只审运行时依赖：全量 audit 的高危项都在 electron-builder 开发链，不阻塞构建。
       - run: npm audit --omit=dev --audit-level=high
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm run check:boundaries
+      - run: npm run verify
+      - run: node scripts/check/release-docs.mjs --version 0.3.0-preview.1
       - run: npm run build
-      - run: npm run check:directml
-      - run: npm run check:faults
-      - run: npm test
+      - run: node --test scripts/check/release-020.test.mjs
       - run: npm run accept:compile
+      - name: TAP and skip/only/retry inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/ci
+          node --test --test-reporter=tap dist/test > artifacts/ci/tests.tap || { code=$?; cat artifacts/ci/tests.tap; exit $code; }
+          node - <<'NODE' | tee artifacts/ci/skip-matrix.json
+          const fs = require('node:fs');
+          const tap = fs.readFileSync('artifacts/ci/tests.tap', 'utf8');
+          const lines = tap.split(/\r?\n/);
+          const skip = lines.filter((line) => /# SKIP/i.test(line));
+          const todo = lines.filter((line) => /# TODO/i.test(line));
+          const only = lines.filter((line) => /\.only\b|\{ only:/i.test(line));
+          const retry = lines.filter((line) => /\bretr(y|ies|ied)\b/i.test(line));
+          console.log(JSON.stringify({
+            platform: process.platform,
+            node: process.version,
+            tests: Number((tap.match(/^# tests (\d+)/m) ?? [])[1] ?? 0),
+            pass: Number((tap.match(/^# pass (\d+)/m) ?? [])[1] ?? 0),
+            fail: Number((tap.match(/^# fail (\d+)/m) ?? [])[1] ?? 0),
+            skip: { count: skip.length, items: skip.slice(0, 50) },
+            todo: { count: todo.length, items: todo.slice(0, 50) },
+            only: { count: only.length, items: only.slice(0, 50) },
+            retry: { count: retry.length, items: retry.slice(0, 50) },
+          }, null, 2));
+          NODE
+      - name: Directory link permission comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/ci
+          node - <<'NODE' | tee artifacts/ci/link-permissions.json
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const base = fs.mkdtempSync(path.join(os.tmpdir(), 'capyagent-link-'));
+          const target = path.join(base, 'target');
+          const link = path.join(base, 'link');
+          fs.mkdirSync(target);
+          let created = false;
+          let error;
+          try {
+            fs.symlinkSync(target, link, 'junction');
+            created = true;
+          } catch (cause) {
+            error = cause.message;
+          }
+          const stat = created ? fs.lstatSync(link) : undefined;
+          const real = created ? fs.realpathSync(link) : undefined;
+          console.log(JSON.stringify({
+            platform: process.platform,
+            symlinkCreated: created,
+            isSymbolicLink: stat ? stat.isSymbolicLink() : false,
+            realpathMatches: real === fs.realpathSync(target),
+            targetMode: (fs.statSync(target).mode & 0o777).toString(8),
+            error: error ?? null,
+          }, null, 2));
+          fs.rmSync(base, { recursive: true, force: true });
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capyagent-ci-${{ matrix.os }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            artifacts/ci/tests.tap
+            artifacts/ci/skip-matrix.json
+            artifacts/ci/link-permissions.json

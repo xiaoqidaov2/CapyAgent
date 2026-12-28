@@ -4,205 +4,523 @@ export { PI_AI_VERSION } from '@earendil-works/pi-ai';
 
 import { createModels, createProvider } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
-import { DEEPSEEK_MODELS } from '@earendil-works/pi-ai/providers/deepseek.models';
-import type { ModelConfig } from './config.js';
-import { loadModelConfig } from './config.js';
+import { CapyAgentError, ERROR, type ErrorCode } from '../contracts/errors.js';
+import type { ModelConfig, ModelConfigSnapshot } from './config.js';
+import { loadModelConfig, loadModelConfigFromSnapshot } from './config.js';
+import {
+  configuredFact,
+  DEFAULT_REQUIRED_CAPABILITIES,
+  type Discovery,
+  discoverWithApiKey,
+  factsOfChoice,
+  type ModelChoice,
+  type ModelChoiceView,
+  type ModelProbe,
+  type ModelRecommendation,
+  type ModelRuntimeChoice,
+  probeWithApiKey,
+  type RequiredModelCapabilities,
+  recommendModel,
+  toModelChoice,
+  unknownFact,
+  viewOfChoice,
+} from './discovery.js';
+import { fetchModelEndpoint } from './endpoint-fetch.js';
+import { type EffectiveModelLimits, resolveEffectiveModelLimits } from './tokens.js';
+
+export type {
+  Discovery,
+  DiscoveryAction,
+  DiscoveryErrorCode,
+  DiscoveryStatus,
+  Fact,
+  FactSource,
+  ModelCacheFact,
+  ModelChoice,
+  ModelChoiceFacts,
+  ModelChoiceStatus,
+  ModelChoiceView,
+  ModelPricingFact,
+  ModelProbe,
+  ModelRuntimeChoice,
+  ModelVerification,
+  RequiredModelCapabilities,
+} from './discovery.js';
 
 /**
- * 模型运行时（TRD §5.7）：端点注册、模型发现、模型选择。
+ * 模型运行时（TRD §5.7）：端点注册、真实模型发现、统一选择。
  *
- * pi-ai 的 `createModels` 管目录与鉴权，`getAvailable` 只返回凭据齐全的模型。
- * 本层只做三件事：注册一个 OpenAI 兼容端点、拉真实模型列表、按 `auto` 或显式
- * id 选一个。业务代码拿到的是 `ModelPort`，看不到这些细节。
+ * 发现与推荐完全走 `discovery.ts` 的同一适配器：没有内置厂商目录回退，
+ * 也没有“刷新失败就假装空列表/成功”的旧路径。`pinned` 模型不会静默替换。
  */
 
-/** 一条可供选择的模型（去掉内部字段，只留人能看懂与决策要用的）。 */
-export type ModelChoice = {
-  readonly id: string;
-  readonly name: string;
-  readonly contextWindow: number;
-  readonly maxOutputTokens: number;
-  readonly imageInput: boolean;
-  readonly inputPerMTok: number | null;
-  readonly outputPerMTok: number | null;
-  /** Prompt-cache prices when the catalog knows them; null otherwise. */
-  readonly cacheReadPerMTok: number | null;
-  readonly cacheWritePerMTok: number | null;
+export type ModelListOptions = {
+  /** `refresh === false` may reuse only this runtime's last successful fetch. */
+  readonly refresh?: boolean;
+  readonly signal?: AbortSignal;
+  /** Drop entries reflecting the active authorization credential in their identity. */
+  readonly excludeCredentialEcho?: boolean;
+  /** Run a minimal verification request (cost is estimated in the result). */
+  readonly probe?: boolean;
+  readonly probeModelId?: string;
+  readonly requiredCapabilities?: RequiredModelCapabilities;
 };
 
-/** `auto` 的偏好顺序：先找视觉 + 大上下文的，再退到任意可用模型。 */
-const AUTO_PREFERENCE: readonly string[] = ['deepseek-flash', 'deepseek-v4-pro'];
+export type ModelVerifyOptions = {
+  readonly signal: AbortSignal;
+  readonly requiredCapabilities?: RequiredModelCapabilities;
+  readonly timeoutMs?: number;
+};
 
 export type ModelRuntime = {
-  /** 当前端点下所有可用模型。`refresh` 会触发真实网络拉取。 */
-  list(options?: { refresh?: boolean }): Promise<ModelChoice[]>;
-  /** 选中的模型；`auto` 在列表里按 `AUTO_PREFERENCE` 挑。 */
-  select(modelId: string, available: readonly ModelChoice[]): ModelChoice;
+  /** 当前端点下所有可用模型。默认触发真实网络拉取；失败会抛出。 */
+  list(options?: ModelListOptions): Promise<ModelRuntimeChoice[]>;
+  /** 选中的模型；`auto` 按能力/上下文/费用/稳定 ID 选，`pinned` 精确匹配。 */
+  select(
+    modelId: string,
+    available: readonly ModelChoice[],
+    options?: { readonly requiredCapabilities?: RequiredModelCapabilities },
+  ): ModelChoice;
+  /** T09 effective limits with conservative-guard notice for unknown facts. */
+  limitsFor(choice: ModelChoice | ModelChoiceView): EffectiveModelLimits;
+  /** 最小无副作用探测，区分“目录可读”与“模型可用”。 */
+  verify(choice: ModelChoice | ModelChoiceView, options: ModelVerifyOptions): Promise<ModelProbe>;
   /** 拿到 pi-ai 的模型对象，供 `complete()` 用。 */
   modelFor(choice: ModelChoice): AnyModel;
   readonly models: MutableModels;
   readonly config: ModelConfig;
+  readonly lastDiscovery?: Discovery | undefined;
 };
 
-function toChoice(model: AnyModel): ModelChoice {
-  const chat = model as {
-    id: string;
-    name?: string;
-    contextWindow: number;
-    maxTokens: number;
-    input?: readonly string[];
-    cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
-  };
-  return {
-    id: chat.id,
-    name: chat.name ?? chat.id,
-    contextWindow: chat.contextWindow,
-    maxOutputTokens: chat.maxTokens,
-    imageInput: (chat.input ?? []).includes('image'),
-    inputPerMTok: chat.cost?.input ?? null,
-    outputPerMTok: chat.cost?.output ?? null,
-    cacheReadPerMTok: chat.cost?.cacheRead ?? null,
-    cacheWritePerMTok: chat.cost?.cacheWrite ?? null,
+function errorForDiscovery(discovery: Discovery): CapyAgentError {
+  const code = discovery.errorCode;
+  let errorCode: ErrorCode = ERROR.MODEL_REQUEST_FAILED;
+  if (
+    code === 'credential_missing' ||
+    code === 'credential_expired' ||
+    code === 'credential_scope_mismatch' ||
+    code === 'credential_stale' ||
+    code === 'credential_rejected' ||
+    code === 'access_denied'
+  ) {
+    errorCode = ERROR.MODEL_AUTH_FAILED;
+  } else if (code === 'timeout') {
+    errorCode = ERROR.MODEL_TIMEOUT;
+  } else if (
+    code === 'no_compatible_model' ||
+    code === 'model_not_found' ||
+    code === 'model_not_usable' ||
+    code === 'probe_rejected' ||
+    code === 'models_not_supported'
+  ) {
+    errorCode = ERROR.MODEL_CAPABILITY_UNSUPPORTED;
+  }
+  return new CapyAgentError(
+    errorCode,
+    discovery.message ?? `model discovery failed: ${code ?? 'unknown'}`,
+    { detail: code ?? 'model_discovery_failed' },
+  );
+}
+
+function keyResolver(config: ModelConfig): () => Promise<string> {
+  return async () => {
+    if (config.resolveApiKey !== undefined) {
+      try {
+        const key = (await config.resolveApiKey()).trim();
+        if (key.length > 0) return key;
+        throw new CapyAgentError(
+          ERROR.MODEL_AUTH_FAILED,
+          'no model API key: 当前端点没有配置凭据',
+          { detail: 'credential_missing' },
+        );
+      } catch (error) {
+        if (error instanceof CapyAgentError) throw error;
+        throw new CapyAgentError(
+          ERROR.MODEL_AUTH_FAILED,
+          'no model API key: 无法读取当前端点凭据',
+          {
+            detail: 'credential_missing',
+            cause: error,
+          },
+        );
+      }
+    }
+    const key = config.apiKey.trim();
+    if (key.length === 0) {
+      throw new CapyAgentError(ERROR.MODEL_AUTH_FAILED, 'no model API key: 当前端点没有配置凭据', {
+        detail: 'credential_missing',
+      });
+    }
+    return key;
   };
 }
 
-/**
- * 从配置值解析的 api-key 鉴权。
- *
- * `resolve()` 只在真的没有 key 时返回 undefined，让 `getAvailable()` 如实过滤；
- * 有 key 就返回它，并给出一个能显示在状态栏的来源标签（引用名，不是密钥）。
- */
-function apiKeyAuth(apiKey: string, credentialRef: string): ApiKeyAuth {
+function apiKeyAuth(resolveKey: () => Promise<string>, credentialRef: string): ApiKeyAuth {
   return {
     name: 'Model API key',
     async resolve() {
+      const apiKey = await resolveKey();
       if (apiKey.length === 0) return undefined;
       return { auth: { apiKey }, source: credentialRef };
     },
   };
 }
 
-/**
- * 把端点报上来的一个模型 id 变成完整 Model 对象。
- *
- * pi-ai 的流式路径要读 `cost.tiers`、`input`、`compat` 等元数据；只给 id 会在
- * 第一次请求就崩（实测：`Cannot read properties of undefined (reading 'tiers')`）。
- * 所以：**目录里有同 id 就用那份**（成本、输入能力、上下文全是准的），
- * 没有就克隆一份目录模板再覆盖 id 与 name。克隆是诚实的近似——端点自己
- * 没有报成本与上下文时，我们没有更好的来源。
- */
-function discoveredModel(id: string, base: string, config: ModelConfig): AnyModel {
-  const known = (DEEPSEEK_MODELS as Record<string, AnyModel | undefined>)[id];
-  if (known !== undefined) return { ...known, baseUrl: base, provider: config.endpointId };
-  const template = (DEEPSEEK_MODELS as Record<string, AnyModel | undefined>)['deepseek-flash'];
-  if (template === undefined) throw new Error('no model catalog template available');
-  return {
-    ...template,
-    id,
-    name: id,
-    baseUrl: base,
-    provider: config.endpointId,
-    input: config.imageInput ? (['text', 'image'] as const) : (['text'] as const),
-    contextWindow: config.contextWindowTokens,
-    maxTokens: config.maxOutputTokens,
-  } as AnyModel;
+function choiceViewOf(choice: ModelChoice | ModelChoiceView): ModelChoiceView {
+  const maybeView = choice as ModelChoiceView;
+  if (
+    typeof maybeView.contextWindow === 'object' &&
+    maybeView.contextWindow !== null &&
+    'source' in maybeView.contextWindow
+  ) {
+    return maybeView;
+  }
+  return viewOfChoice(choice as ModelChoice);
 }
 
-function buildProvider(config: ModelConfig): Provider {
+function effectiveLimitsOf(
+  choice: ModelChoice | ModelChoiceView,
+  config: ModelConfig,
+): EffectiveModelLimits {
+  const view = choiceViewOf(choice);
+  const contextValue = view.contextWindow.value ?? config.contextWindowTokens ?? null;
+  const outputValue = view.maxOutputTokens.value ?? config.maxOutputTokens ?? null;
+  return resolveEffectiveModelLimits({
+    contextWindowTokens: contextValue,
+    maxOutputTokens: outputValue,
+    contextWindowSource:
+      view.contextWindow.value !== null
+        ? view.contextWindow.source
+        : config.contextWindowTokens !== undefined
+          ? 'configured'
+          : view.contextWindow.source === 'unknown'
+            ? 'unknown'
+            : view.contextWindow.source,
+    maxOutputSource:
+      view.maxOutputTokens.value !== null
+        ? view.maxOutputTokens.source
+        : config.maxOutputTokens !== undefined
+          ? 'configured'
+          : view.maxOutputTokens.source === 'unknown'
+            ? 'unknown'
+            : view.maxOutputTokens.source,
+  });
+}
+
+function modelForChoice(choice: ModelChoice, config: ModelConfig): AnyModel {
+  const facts = factsOfChoice(choice);
+  const view = choiceViewOf(choice);
+  const limits = effectiveLimitsOf(choice, config);
+  const context = limits.contextWindowTokens;
+  const maxTokens = limits.maxOutputTokens;
+  const image = facts.imageInput.value ?? config.imageInput ?? choice.imageInput;
+  const pricing = facts.pricing.value;
+  const cache = facts.cache.value;
+  const compat =
+    cache?.mode === 'cache_control'
+      ? { cacheControlFormat: 'anthropic' as const }
+      : cache?.mode === 'prompt_cache_key'
+        ? { promptCacheKeyMode: 'enabled' as const }
+        : undefined;
+  const model = {
+    id: choice.id,
+    name: choice.name,
+    api: 'openai-completions' as const,
+    provider: config.endpointId,
+    baseUrl: config.baseUrl,
+    input: image ? (['text', 'image'] as const) : (['text'] as const),
+    cost: {
+      input: pricing?.inputPerMTok ?? 0,
+      output: pricing?.outputPerMTok ?? 0,
+      cacheRead: pricing?.cacheReadPerMTok ?? 0,
+      cacheWrite: pricing?.cacheWritePerMTok ?? 0,
+    },
+    reasoning: view.verification?.reasoning.value ?? false,
+    contextWindow: Math.max(1, Math.floor(context)),
+    maxTokens: Math.max(1, Math.floor(maxTokens)),
+    ...(compat === undefined ? {} : { compat }),
+  };
+  return model as unknown as AnyModel;
+}
+
+function buildProvider(
+  config: ModelConfig,
+  resolveKey: () => Promise<string>,
+  runtimeModel: (choice: ModelChoice) => AnyModel,
+): Provider {
+  const api = openAICompletionsApi();
   return createProvider({
     id: config.endpointId,
     name: `endpoint ${config.endpointId}`,
     baseUrl: config.baseUrl,
-    // 鉴权直接取配置里的 key：环境变量只是配置的来源之一，不是唯一来源。
-    // 用 `envApiKeyAuth` 会让显式传入的 key（文件、参数）在 `getAvailable()` 时
-    // 被判成「未配置」，模型列表因此为空——这是实测到的问题。
-    auth: { apiKey: apiKeyAuth(config.apiKey, config.credentialRef) },
-    // 静态基线留空：模型列表完全来自端点，避免把过期的目录当成真实能力。
+    auth: { apiKey: apiKeyAuth(resolveKey, config.credentialRef) },
+    // Static catalog is intentionally empty: every model comes from the real
+    // endpoint discovery below, never from a bundled vendor catalog.
     models: [],
-    api: openAICompletionsApi(),
-    /**
-     * 真实模型发现：`GET {base}/models` 是 OpenAI 兼容端点的标准接口。
-     * 失败时不编造列表——返回空，让调用方看到「没有可用模型」而不是假的。
-     */
+    api: {
+      stream(model, context, options) {
+        return api.stream(
+          model,
+          context,
+          options?.fetch === undefined ? { ...options, fetch: fetchModelEndpoint } : options,
+        );
+      },
+      streamSimple(model, context, options) {
+        return api.streamSimple(
+          model,
+          context,
+          options?.fetch === undefined ? { ...options, fetch: fetchModelEndpoint } : options,
+        );
+      },
+    },
     fetchModels: async (context) => {
-      const base = (context.baseUrl ?? config.baseUrl).replace(/\/+$/, '');
-      const headers: Record<string, string> = { accept: 'application/json' };
-      if (config.apiKey.length > 0) headers.authorization = `Bearer ${config.apiKey}`;
-      let response: Response;
-      try {
-        response = await fetch(`${base}/models`, { headers, signal: context.signal });
-      } catch (error) {
-        if (context.signal.aborted) return [];
-        throw error;
+      const key = await resolveKey();
+      const discovery = await discoverWithApiKey(
+        {
+          baseUrl: config.baseUrl,
+          endpointId: config.endpointId,
+          apiKey: key,
+          revision: config.revision ?? 0,
+          ...(config.requestTimeoutMs === undefined ? {} : { timeoutMs: config.requestTimeoutMs }),
+          ...(config.maxResponseBytes === undefined
+            ? {}
+            : { maxResponseBytes: config.maxResponseBytes }),
+          ...(config.requiredCapabilities === undefined
+            ? {}
+            : { requiredCapabilities: config.requiredCapabilities }),
+        },
+        context.signal ?? new AbortController().signal,
+      );
+      if (discovery.status === 'failed') {
+        // Do not swallow refresh errors or turn them into an empty catalog.
+        throw errorForDiscovery(discovery);
       }
-      if (!response.ok) {
-        throw new Error(`model list failed: HTTP ${response.status} from ${base}/models`);
-      }
-      const payload = (await response.json()) as { data?: { id?: string }[] };
-      const ids = (payload.data ?? [])
-        .map((entry) => entry.id)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0);
-      return ids.map((id) => discoveredModel(id, base, config));
+      if (discovery.status === 'empty') return [];
+      return discovery.models.map((entry) =>
+        runtimeModel(toModelChoice(entry, fallbackOf(config))),
+      );
     },
   });
 }
 
+function manualPinnedChoice(config: ModelConfig): ModelRuntimeChoice | undefined {
+  if (config.selection !== 'pinned' || config.modelId === 'auto') return undefined;
+  const id = config.modelId.trim();
+  if (id.length === 0) return undefined;
+  const view: ModelChoiceView = {
+    id,
+    name: id,
+    contextWindow: configuredFact(config.contextWindowTokens ?? null),
+    maxOutputTokens: configuredFact(config.maxOutputTokens ?? null),
+    imageInput: configuredFact(config.imageInput ?? null),
+    tools: unknownFact<boolean>(),
+    pricing: unknownFact(),
+    cache: unknownFact(),
+    status: 'candidate',
+  };
+  return toModelChoice(view, fallbackOf(config));
+}
+
+function fallbackOf(config: ModelConfig): {
+  readonly contextWindowTokens?: number;
+  readonly maxOutputTokens?: number;
+  readonly imageInput?: boolean;
+} {
+  return {
+    ...(config.contextWindowTokens === undefined
+      ? {}
+      : { contextWindowTokens: config.contextWindowTokens }),
+    ...(config.maxOutputTokens === undefined ? {} : { maxOutputTokens: config.maxOutputTokens }),
+    ...(config.imageInput === undefined ? {} : { imageInput: config.imageInput }),
+  };
+}
+
 /**
  * 冒烟专用：强制加载 OpenAI 兼容 API 模块。
- *
- * 正常路径由 pi-ai 的 `lazyApi` 在第一次请求时才 import；打包冒烟需要在没有
- * 真实请求的情况下证明该模块被装进了产物，所以这里主动加载一次。
  */
 export async function loadOpenAICompletions(): Promise<void> {
   await import('@earendil-works/pi-ai/api/openai-completions');
 }
 
-export function createModelRuntime(overrides: Partial<ModelConfig> = {}): ModelRuntime {
-  const config = loadModelConfig(overrides);
+/**
+ * Discover models from an OpenAI-compatible endpoint (`GET {base}/models`).
+ * Thin wrapper so GUI wizard/settings can list choices without selecting one.
+ */
+export async function discoverModelChoices(
+  overrides: Partial<ModelConfig>,
+): Promise<ModelChoice[]> {
+  const runtime = createModelRuntime(overrides);
+  return runtime.list({ refresh: true });
+}
+
+function runtimeFromConfig(config: ModelConfig): ModelRuntime {
+  const resolveKey = keyResolver(config);
   const models = createModels();
-  const provider = buildProvider(config);
-  models.setProvider(provider);
+  let lastDiscovery: Discovery | undefined;
 
-  const list: ModelRuntime['list'] = async (options = {}) => {
-    if (options.refresh !== false) {
-      // refresh 把端点返回的模型写进目录；错误不 reject，返回在 errors 里。
-      await models.refresh({ force: true });
-    }
-    const available = await models.getAvailable();
-    return available.map(toChoice);
-  };
+  const runtime: ModelRuntime = {
+    async list(options = {}) {
+      if (
+        options.refresh === false &&
+        lastDiscovery !== undefined &&
+        options.excludeCredentialEcho !== true
+      ) {
+        if (lastDiscovery.status === 'failed') throw errorForDiscovery(lastDiscovery);
+        if (lastDiscovery.status === 'empty') return [];
+        return lastDiscovery.models.map((entry) => toModelChoice(entry, fallbackOf(config)));
+      }
+      const signal = options.signal ?? new AbortController().signal;
+      const key = await resolveKey();
+      const discovery = await discoverWithApiKey(
+        {
+          baseUrl: config.baseUrl,
+          endpointId: config.endpointId,
+          apiKey: key,
+          revision: config.revision ?? 0,
+          ...(config.requestTimeoutMs === undefined ? {} : { timeoutMs: config.requestTimeoutMs }),
+          ...(config.maxResponseBytes === undefined
+            ? {}
+            : { maxResponseBytes: config.maxResponseBytes }),
+          ...(options.requiredCapabilities === undefined &&
+          config.requiredCapabilities === undefined
+            ? { requiredCapabilities: DEFAULT_REQUIRED_CAPABILITIES }
+            : {
+                requiredCapabilities:
+                  options.requiredCapabilities ??
+                  config.requiredCapabilities ??
+                  DEFAULT_REQUIRED_CAPABILITIES,
+              }),
+          ...(options.excludeCredentialEcho === true ? { excludeCredentialEcho: true } : {}),
+          ...(options.probe === undefined ? {} : { probe: options.probe }),
+          ...(options.probeModelId === undefined ? {} : { probeModelId: options.probeModelId }),
+          ...(config.discoveryRecordPath === undefined
+            ? {}
+            : { recordPath: config.discoveryRecordPath }),
+        },
+        signal,
+      );
+      lastDiscovery = discovery;
+      if (discovery.status === 'failed') {
+        if (discovery.errorCode === 'models_not_supported') {
+          const manual = manualPinnedChoice(config);
+          if (manual !== undefined) return [manual];
+        }
+        throw errorForDiscovery(discovery);
+      }
+      if (discovery.status === 'empty') return [];
+      return discovery.models.map((entry) => toModelChoice(entry, fallbackOf(config)));
+    },
 
-  const select: ModelRuntime['select'] = (modelId, available) => {
-    if (modelId !== 'auto') {
-      const exact = available.find((choice) => choice.id === modelId);
-      if (exact === undefined) {
-        throw new Error(
-          `model ${modelId} is not offered by the endpoint; available: ${
-            available.map((choice) => choice.id).join(', ') || '(none)'
-          }`,
+    limitsFor(choice) {
+      return effectiveLimitsOf(choice, config);
+    },
+
+    select(modelId, available, options = {}) {
+      const required =
+        options.requiredCapabilities ??
+        config.requiredCapabilities ??
+        DEFAULT_REQUIRED_CAPABILITIES;
+      const exactId =
+        modelId !== 'auto'
+          ? modelId
+          : config.selection === 'pinned' && config.modelId !== 'auto'
+            ? config.modelId
+            : undefined;
+      if (exactId !== undefined) {
+        const exact = available.find((choice) => choice.id === exactId);
+        if (exact === undefined) {
+          throw new CapyAgentError(
+            ERROR.MODEL_CAPABILITY_UNSUPPORTED,
+            `model ${exactId} is not offered by the endpoint; available: ${
+              available.map((choice) => choice.id).join(', ') || '(none)'
+            }; reselect a model`,
+            { detail: 'model_not_available' },
+          );
+        }
+        return exact;
+      }
+      if (available.length === 0) {
+        throw new CapyAgentError(
+          ERROR.MODEL_CAPABILITY_UNSUPPORTED,
+          'endpoint returned no models; check baseUrl and api key',
+          { detail: 'no_models' },
         );
       }
-      return exact;
-    }
-    for (const preferred of AUTO_PREFERENCE) {
-      const hit = available.find((choice) => choice.id === preferred);
-      if (hit !== undefined) return hit;
-    }
-    const firstVision = available.find((choice) => choice.imageInput);
-    if (firstVision !== undefined) return firstVision;
-    if (available.length === 0) {
-      throw new Error('endpoint returned no models; check baseUrl and api key');
-    }
-    return available[0] as ModelChoice;
+      const recommendation: ModelRecommendation = recommendModel(
+        available.map((choice) => viewOfChoice(choice)),
+        required,
+      );
+      const chosenId = recommendation.recommendedId;
+      if (chosenId === undefined) {
+        throw new CapyAgentError(
+          ERROR.MODEL_CAPABILITY_UNSUPPORTED,
+          'no model satisfies required capabilities; check endpoint or enter an exact model ID',
+          { detail: 'no_compatible_model' },
+        );
+      }
+      const chosen = available.find((choice) => choice.id === chosenId);
+      if (chosen === undefined) {
+        throw new CapyAgentError(
+          ERROR.MODEL_CAPABILITY_UNSUPPORTED,
+          `recommended model ${chosenId} disappeared from the endpoint list; refresh and retry`,
+          { detail: 'model_not_available' },
+        );
+      }
+      return chosen;
+    },
+
+    async verify(choice, options) {
+      const view = choiceViewOf(choice);
+      const key = await resolveKey();
+      return probeWithApiKey(
+        {
+          baseUrl: config.baseUrl,
+          endpointId: config.endpointId,
+          apiKey: key,
+          revision: config.revision ?? 0,
+          modelId: view.id,
+          ...(config.requestTimeoutMs === undefined && options.timeoutMs === undefined
+            ? {}
+            : { timeoutMs: options.timeoutMs ?? config.requestTimeoutMs }),
+          ...(config.maxResponseBytes === undefined
+            ? {}
+            : { maxResponseBytes: config.maxResponseBytes }),
+          requiredCapabilities:
+            options.requiredCapabilities ??
+            config.requiredCapabilities ??
+            DEFAULT_REQUIRED_CAPABILITIES,
+          pricing: view.pricing.value,
+        },
+        options.signal,
+      );
+    },
+
+    modelFor(choice) {
+      return modelForChoice(choice, config);
+    },
+
+    models,
+    config,
+    get lastDiscovery() {
+      return lastDiscovery;
+    },
   };
 
-  const modelFor: ModelRuntime['modelFor'] = (choice) => {
-    const model = models.getModel(config.endpointId, choice.id);
-    if (model === undefined) {
-      throw new Error(`model ${choice.id} disappeared from the catalog; refresh and retry`);
-    }
-    return model;
-  };
+  const provider = buildProvider(config, resolveKey, (choice) => modelForChoice(choice, config));
+  models.setProvider(provider);
+  return runtime;
+}
 
-  return { list, select, modelFor, models, config };
+export function createModelRuntime(overrides: Partial<ModelConfig> = {}): ModelRuntime {
+  return runtimeFromConfig(loadModelConfig(overrides));
+}
+
+/**
+ * T03 快照适配器：走同一个运行时与发现适配器，动态凭据每次重新校验撤销。
+ */
+export async function createModelRuntimeFromSnapshot(
+  snapshot: ModelConfigSnapshot,
+): Promise<ModelRuntime> {
+  const config = await loadModelConfigFromSnapshot(snapshot);
+  return runtimeFromConfig(config);
 }

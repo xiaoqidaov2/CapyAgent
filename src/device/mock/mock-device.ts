@@ -39,7 +39,7 @@ import {
   windowSummarySchema,
 } from '../../contracts/device.js';
 import type { ErrorCode } from '../../contracts/errors.js';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import { rememberFrameDigest } from '../../contracts/frame-hash.js';
 import type { ProbeTarget, WindowMode } from '../../contracts/game.js';
 import type { AssertionResult } from '../../contracts/workflow.js';
@@ -128,6 +128,10 @@ export type MockMethod =
   | 'click'
   | 'drag'
   | 'key'
+  | 'hold'
+  | 'move'
+  | 'wheel'
+  | 'chord'
   | 'wait'
   | 'queryWindowState'
   | 'probeInput'
@@ -319,7 +323,7 @@ function regionToPixels(
   space: { width: number; height: number },
 ): { x: number; y: number; width: number; height: number } {
   if (region.x + region.width > 1 || region.y + region.height > 1) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_VALIDATION_FAILED,
       'screenshot region exceeds the screenshot space',
     );
@@ -331,7 +335,7 @@ function regionToPixels(
   const width = x1 - x0;
   const height = y1 - y0;
   if (width <= 0 || height <= 0) {
-    throw new LingyiError(ERROR.CONTRACT_VALIDATION_FAILED, 'screenshot region is empty');
+    throw new CapyAgentError(ERROR.CONTRACT_VALIDATION_FAILED, 'screenshot region is empty');
   }
   return { x: x0, y: y0, width, height };
 }
@@ -395,6 +399,7 @@ export class MockDevice implements DevicePort {
   private bindingSeq = 0;
   private callSeq = 0;
   private lastSendAtMs: number | undefined;
+  private readonly pressed = new Set<string>();
 
   constructor(options: MockDeviceOptions = {}) {
     this.clock = options.clock ?? Date.now;
@@ -483,7 +488,7 @@ export class MockDevice implements DevicePort {
       this.assertNotCancelled();
       const includeMinimized = filter.includeMinimized ?? false;
       if (!this.windowMatches(filter, includeMinimized)) {
-        throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches the filter');
+        throw new CapyAgentError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'no window matches the filter');
       }
       return [windowSummarySchema.parse(this.toSummary())];
     });
@@ -493,17 +498,17 @@ export class MockDevice implements DevicePort {
     return this.invoke('bind', target, async () => {
       this.assertNotCancelled();
       if (this.windowLost || target.hwndHex !== this.windowDef.hwndHex) {
-        throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'target window does not exist');
+        throw new CapyAgentError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'target window does not exist');
       }
       const expected = target.expected;
       if (
         expected?.processName !== undefined &&
         expected.processName.toLowerCase() !== this.windowDef.processName.toLowerCase()
       ) {
-        throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'process name changed');
+        throw new CapyAgentError(ERROR.DEVICE_BINDING_MISMATCH, 'process name changed');
       }
       if (expected?.className !== undefined && expected.className !== this.windowDef.className) {
-        throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'window class changed');
+        throw new CapyAgentError(ERROR.DEVICE_BINDING_MISMATCH, 'window class changed');
       }
 
       this.bindingSeq += 1;
@@ -536,15 +541,15 @@ export class MockDevice implements DevicePort {
       this.assertNotCancelled();
       this.assertWindow();
       if (opts.signal?.aborted) {
-        throw new LingyiError(ERROR.DEVICE_CANCELLED, 'screenshot aborted');
+        throw new CapyAgentError(ERROR.DEVICE_CANCELLED, 'screenshot aborted');
       }
 
       const fault = this.consumeFault('screenshot');
       if (fault?.type === 'timeout') {
-        throw new LingyiError(ERROR.DEVICE_TIMEOUT, fault.message ?? 'screenshot timed out');
+        throw new CapyAgentError(ERROR.DEVICE_TIMEOUT, fault.message ?? 'screenshot timed out');
       }
       if (fault?.type === 'error') {
-        throw new LingyiError(
+        throw new CapyAgentError(
           fault.code ?? ERROR.DEVICE_CAPTURE_FAILED,
           fault.message ?? 'screenshot failed',
           fault.detail !== undefined ? { detail: fault.detail } : {},
@@ -586,7 +591,7 @@ export class MockDevice implements DevicePort {
           ? this.cancellation.signal
           : AbortSignal.any([parsed.signal, this.cancellation.signal]);
       if (signal.aborted) {
-        throw new LingyiError(ERROR.DEVICE_CANCELLED, 'screenshotStable aborted');
+        throw new CapyAgentError(ERROR.DEVICE_CANCELLED, 'screenshotStable aborted');
       }
       return captureStableFrame({
         capture: () => this.screenshot({ signal }),
@@ -615,7 +620,7 @@ export class MockDevice implements DevicePort {
       const px = this.mapPoint(point);
       const fault = this.consumeFault('click');
       if (fault?.type === 'reject') {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.DEVICE_INPUT_UNAVAILABLE,
           fault.message ?? 'input method rejected by the target',
         );
@@ -656,7 +661,7 @@ export class MockDevice implements DevicePort {
       const px = this.mapPoint(from);
       const fault = this.consumeFault('drag');
       if (fault?.type === 'reject') {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.DEVICE_INPUT_UNAVAILABLE,
           fault.message ?? 'drag rejected by the target',
         );
@@ -687,7 +692,7 @@ export class MockDevice implements DevicePort {
     return this.invoke('key', { keys, opts }, async () => {
       this.assertNotCancelled();
       if (keys.length === 0 || keys.some((value) => value.length === 0)) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'key() needs at least one key');
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'key() needs at least one key');
       }
       const blocked = this.blockedInput(opts.mode);
       if (blocked !== undefined) return blocked;
@@ -697,7 +702,7 @@ export class MockDevice implements DevicePort {
       const started = this.clock();
       const fault = this.consumeFault('key');
       if (fault?.type === 'reject') {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.DEVICE_INPUT_UNAVAILABLE,
           fault.message ?? 'input method rejected by the target',
         );
@@ -729,11 +734,98 @@ export class MockDevice implements DevicePort {
     });
   }
 
+  /** Contract-test seam: keys currently left pressed after hold/chord finished. */
+  pressedKeys(): string[] {
+    return [...this.pressed].sort();
+  }
+
+  async hold(key: string, durationMs: number, opts: InputOptions): Promise<InputDispatchResult> {
+    return this.invoke('hold', { key, durationMs, opts }, async () => {
+      this.assertNotCancelled();
+      if (durationMs <= 0 || durationMs > 10_000) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'hold durationMs out of range');
+      }
+      const blocked = this.blockedInput(opts.mode);
+      if (blocked !== undefined) return blocked;
+      this.assertInputAllowed(opts);
+      this.assertCapture();
+      const started = this.clock();
+      const combined = opts.signal
+        ? AbortSignal.any([opts.signal, this.cancellation.signal])
+        : this.cancellation.signal;
+      this.pressed.add(key);
+      try {
+        await this.sleep(durationMs, combined);
+      } finally {
+        this.pressed.delete(key);
+      }
+      this.recordSend();
+      return this.dispatchResult(opts.mode, true, 'sent', started);
+    });
+  }
+
+  async chord(keys: string[], opts: InputOptions): Promise<InputDispatchResult> {
+    return this.invoke('chord', { keys, opts }, async () => {
+      this.assertNotCancelled();
+      if (keys.length < 2 || keys.some((value) => value.length === 0)) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'chord() needs at least two keys');
+      }
+      const blocked = this.blockedInput(opts.mode);
+      if (blocked !== undefined) return blocked;
+      this.assertInputAllowed(opts);
+      this.assertCapture();
+      const started = this.clock();
+      for (const key of keys) this.pressed.add(key);
+      try {
+        // Hold all keys briefly, then release all in finally (no residual keys).
+      } finally {
+        for (const key of [...keys].reverse()) this.pressed.delete(key);
+      }
+      this.recordSend();
+      return this.dispatchResult(opts.mode, true, 'sent', started);
+    });
+  }
+
+  async move(delta: { dx: number; dy: number }, opts: InputOptions): Promise<InputDispatchResult> {
+    return this.invoke('move', { delta, opts }, async () => {
+      this.assertNotCancelled();
+      if (delta.dx === 0 && delta.dy === 0) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'move needs a non-zero delta');
+      }
+      const blocked = this.blockedInput(opts.mode);
+      if (blocked !== undefined) return blocked;
+      this.assertInputAllowed(opts);
+      this.assertCapture();
+      const started = this.clock();
+      this.recordSend();
+      return this.dispatchResult(opts.mode, true, 'sent', started);
+    });
+  }
+
+  async wheel(delta: { dx: number; dy: number }, opts: InputOptions): Promise<InputDispatchResult> {
+    return this.invoke('wheel', { delta, opts }, async () => {
+      this.assertNotCancelled();
+      if (delta.dx === 0 && delta.dy === 0) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'wheel needs a non-zero delta');
+      }
+      const blocked = this.blockedInput(opts.mode);
+      if (blocked !== undefined) return blocked;
+      this.assertInputAllowed(opts);
+      this.assertCapture();
+      const started = this.clock();
+      this.recordSend();
+      return this.dispatchResult(opts.mode, true, 'sent', started);
+    });
+  }
+
   async wait(ms: number, signal?: AbortSignal): Promise<void> {
     return this.invoke('wait', { ms }, async () => {
       this.assertNotCancelled();
       if (!Number.isFinite(ms) || ms < 0) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'wait() needs a non-negative duration');
+        throw new CapyAgentError(
+          ERROR.CONTRACT_PARAM_INVALID,
+          'wait() needs a non-negative duration',
+        );
       }
       const combined = signal
         ? AbortSignal.any([signal, this.cancellation.signal])
@@ -788,12 +880,12 @@ export class MockDevice implements DevicePort {
         return await this.performProbe(plan, plan.target, cacheKeyHash, signal);
       } catch (error) {
         if (
-          error instanceof LingyiError &&
+          error instanceof CapyAgentError &&
           (error.code === ERROR.DEVICE_CANCELLED || error.code === ERROR.DEVICE_PROBE_FAILED)
         ) {
           throw error;
         }
-        throw new LingyiError(ERROR.DEVICE_PROBE_FAILED, 'probe failed', { cause: error });
+        throw new CapyAgentError(ERROR.DEVICE_PROBE_FAILED, 'probe failed', { cause: error });
       }
     });
   }
@@ -812,7 +904,7 @@ export class MockDevice implements DevicePort {
     for (const mode of this.probeModes(plan)) {
       this.assertNotCancelled();
       if (signal?.aborted) {
-        throw new LingyiError(ERROR.DEVICE_CANCELLED, 'probe aborted');
+        throw new CapyAgentError(ERROR.DEVICE_CANCELLED, 'probe aborted');
       }
 
       const opts: InputOptions =
@@ -830,7 +922,7 @@ export class MockDevice implements DevicePort {
         outcome = result.outcome;
         errorCode = result.errorCode;
       } catch (error) {
-        if (!(error instanceof LingyiError)) throw error;
+        if (!(error instanceof CapyAgentError)) throw error;
         errorCode = error.code;
         if (error.code === ERROR.DEVICE_CANCELLED) throw error;
       }
@@ -938,7 +1030,7 @@ export class MockDevice implements DevicePort {
       this.record(method, args, 'ok', result, started);
       return result;
     } catch (error) {
-      const code = error instanceof LingyiError ? error.code : undefined;
+      const code = error instanceof CapyAgentError ? error.code : undefined;
       this.record(method, args, 'error', undefined, started, code);
       throw error;
     }
@@ -972,7 +1064,7 @@ export class MockDevice implements DevicePort {
 
   private assertNotCancelled(): void {
     if (this.cancelled) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_CANCELLED,
         `device cancelled (${this.cancelReasonValue ?? 'unknown'})`,
       );
@@ -981,7 +1073,7 @@ export class MockDevice implements DevicePort {
 
   private assertWindow(): void {
     if (this.windowLost) {
-      throw new LingyiError(ERROR.DEVICE_WINDOW_LOST, 'bound window no longer exists');
+      throw new CapyAgentError(ERROR.DEVICE_WINDOW_LOST, 'bound window no longer exists');
     }
   }
 
@@ -1008,19 +1100,19 @@ export class MockDevice implements DevicePort {
 
   private assertInputAllowed(opts: InputOptions): void {
     if (opts.signal?.aborted) {
-      throw new LingyiError(ERROR.DEVICE_CANCELLED, 'input aborted before dispatch');
+      throw new CapyAgentError(ERROR.DEVICE_CANCELLED, 'input aborted before dispatch');
     }
     if (!this.caps.inputModes.includes(opts.mode)) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_INPUT_UNAVAILABLE,
         `input mode ${opts.mode} is not exposed by the binding layer`,
       );
     }
     if (opts.mode === 'anchored_touch' && this.caps.anchoredTouchAvailability !== 'available') {
-      throw new LingyiError(ERROR.DEVICE_INPUT_UNAVAILABLE, 'anchored_touch is unavailable');
+      throw new CapyAgentError(ERROR.DEVICE_INPUT_UNAVAILABLE, 'anchored_touch is unavailable');
     }
     if (opts.mode === 'foreground' && opts.foregroundConsent === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_FOREGROUND_NOT_ALLOWED,
         'foreground input needs explicit consent for this run',
       );
@@ -1029,7 +1121,7 @@ export class MockDevice implements DevicePort {
 
   private assertCapture(): void {
     if (this.lastCapture === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_GEOMETRY_UNSUPPORTED,
         'no screenshot yet; observe before acting',
         { detail: 'frame_size_changed' },
@@ -1039,7 +1131,7 @@ export class MockDevice implements DevicePort {
       this.lastCapture.width !== this.frame.width ||
       this.lastCapture.height !== this.frame.height
     ) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_GEOMETRY_UNSUPPORTED,
         'frame size changed since the last screenshot',
         { detail: 'frame_size_changed' },
@@ -1063,7 +1155,7 @@ export class MockDevice implements DevicePort {
       point.y < 0 ||
       point.y > 1
     ) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_COORDINATE_OUT_OF_BOUNDS,
         `relative point (${point.x}, ${point.y}) is outside 0-1`,
       );
@@ -1153,7 +1245,7 @@ export class MockDevice implements DevicePort {
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
-      reject(new LingyiError(ERROR.DEVICE_CANCELLED, 'wait aborted'));
+      reject(new CapyAgentError(ERROR.DEVICE_CANCELLED, 'wait aborted'));
       return;
     }
     const timer = setTimeout(() => {
@@ -1162,7 +1254,7 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
     }, ms);
     const onAbort = (): void => {
       clearTimeout(timer);
-      reject(new LingyiError(ERROR.DEVICE_CANCELLED, 'wait aborted'));
+      reject(new CapyAgentError(ERROR.DEVICE_CANCELLED, 'wait aborted'));
     };
     signal.addEventListener('abort', onAbort, { once: true });
   });

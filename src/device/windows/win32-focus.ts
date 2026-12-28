@@ -84,7 +84,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-public static class LingyiFocusRecovery
+public static class CapyAgentFocusRecovery
 {
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr processId);
@@ -146,7 +146,7 @@ public static class LingyiFocusRecovery
 }
 '@
 Add-Type -TypeDefinition $source
-[Console]::Out.WriteLine([LingyiFocusRecovery]::Run([long]__TARGET__, __SETTLE_MS__))
+[Console]::Out.WriteLine([CapyAgentFocusRecovery]::Run([long]__TARGET__, __SETTLE_MS__))
 `;
 
 export class Win32Focus implements FocusRecoveryBackend {
@@ -260,6 +260,141 @@ export class Win32Focus implements FocusRecoveryBackend {
   async close(): Promise<void> {
     this.closed = true;
   }
+}
+
+/**
+ * Read-only foreground query (T11): observes `GetForegroundWindow()` only.
+ * It never calls AttachThreadInput/SetForegroundWindow/BringWindowToTop, so
+ * the desktop coordinator can verify the user has not switched away before
+ * granting or dispatching without ever stealing focus back.
+ */
+export type ForegroundQueryResult =
+  | { readonly ok: true; readonly hwndHex: string | null; readonly elapsedMs: number }
+  | {
+      readonly ok: false;
+      readonly reason: FocusRecoveryFailureReason;
+      readonly elapsedMs: number;
+      readonly detail?: string;
+    };
+
+const FOREGROUND_QUERY_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+$source = @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class CapyAgentForegroundQuery
+{
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+
+    public static string Run()
+    {
+        IntPtr h = GetForegroundWindow();
+        return "{\"foreground\":\"0x" + ((ulong)h.ToInt64()).ToString("X8") + "\"}";
+    }
+}
+'@
+Add-Type -TypeDefinition $source
+[Console]::Out.WriteLine([CapyAgentForegroundQuery]::Run())
+`;
+
+export class Win32ForegroundObserver {
+  private readonly timeoutMs: number;
+  private readonly powershellPath: string;
+  private readonly runPowerShell: FocusPowerShellRunner;
+  private readonly platform: NodeJS.Platform;
+  private readonly clock: () => number;
+  private closed = false;
+
+  constructor(options: Win32FocusOptions = {}) {
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.powershellPath = options.powershellPath ?? 'powershell.exe';
+    this.platform = options.platform ?? process.platform;
+    this.clock = options.clock ?? Date.now;
+    this.runPowerShell =
+      options.runPowerShell ??
+      ((script) => defaultPowerShell(script, this.timeoutMs, this.powershellPath));
+  }
+
+  /** `null` means unknown/unsupported/failed; callers must fail closed. */
+  async currentForeground(): Promise<string | null> {
+    const result = await this.query();
+    return result.ok ? result.hwndHex : null;
+  }
+
+  async query(): Promise<ForegroundQueryResult> {
+    const started = this.clock();
+    const elapsed = (): number => Math.max(0, this.clock() - started);
+    if (this.closed) {
+      return {
+        ok: false,
+        reason: 'host_unavailable',
+        elapsedMs: elapsed(),
+        detail: 'observer closed',
+      };
+    }
+    if (this.platform !== 'win32') {
+      return { ok: false, reason: 'unsupported_platform', elapsedMs: elapsed() };
+    }
+    let output: FocusPowerShellOutput;
+    try {
+      output = await this.runPowerShell(FOREGROUND_QUERY_SCRIPT);
+    } catch (error) {
+      return {
+        ok: false,
+        reason: 'host_unavailable',
+        elapsedMs: elapsed(),
+        detail: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
+      };
+    }
+    if (output.timedOut) {
+      return { ok: false, reason: 'timeout', elapsedMs: elapsed() };
+    }
+    if (output.spawnError !== undefined) {
+      return {
+        ok: false,
+        reason: 'host_unavailable',
+        elapsedMs: elapsed(),
+        detail: output.spawnError.slice(0, 300),
+      };
+    }
+    const parsed = parseForegroundOutput(output.stdout);
+    if (parsed === undefined) {
+      const detail = output.stderr.trim().slice(0, 300);
+      return {
+        ok: false,
+        reason: 'host_unavailable',
+        elapsedMs: elapsed(),
+        ...(detail === '' ? {} : { detail: `exit ${String(output.exitCode)}: ${detail}` }),
+      };
+    }
+    return { ok: true, hwndHex: parsed, elapsedMs: elapsed() };
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+  }
+}
+
+function parseForegroundOutput(stdout: string): string | null | undefined {
+  const lines = stdout.split(/\r?\n/);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index]?.trim() ?? '';
+    if (line === '' || !line.startsWith('{')) continue;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (raw === null || typeof raw !== 'object') continue;
+    const record = raw as Record<string, unknown>;
+    if (typeof record.foreground !== 'string') continue;
+    if (!HWND_PATTERN.test(record.foreground)) return undefined;
+    const normalized = BigInt(record.foreground) === 0n ? null : record.foreground;
+    return normalized;
+  }
+  return undefined;
 }
 
 function buildFocusScript(hwndHex: string, settleMs: number): string {

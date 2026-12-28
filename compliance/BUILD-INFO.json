@@ -1,21 +1,21 @@
 {
   "schemaVersion": 1,
-  "product": "灵弈 (LingYi)",
-  "version": "0.1.0",
-  "commit": "dae527e8d30c80ea484490015dafdfb2cff0d39f",
-  "commitShort": "dae527e",
-  "branch": "fix/69-sbom-renderer",
-  "sourceState": "modified",
-  "builtAt": "2026-12-11T00:28:22.189Z",
+  "product": "CapyAgent (CapyAgent)",
+  "version": "0.3.0-preview.1",
+  "commit": "a389b58dbe20ee8416d8dc0fbe1db075273b63f1",
+  "commitShort": "a389b58",
+  "branch": "xiaoqidao/capyagent-0.3-ui",
+  "sourceState": "clean",
+  "builtAt": "2026-12-26T08:18:46.965Z",
   "toolchain": {
-    "node": "v25.8.0",
+    "node": "v24.22.1",
     "electron": "45.6.1",
     "electronBuilder": "26.18.0",
     "maaBinding": "5.14.2",
     "maaFramework": "5.14.2",
     "piAi": "1.8.0"
   },
-  "lockfileSha256": "9832c34b6607a3d4be96cf654ded8588ac07506d33b5fd9fbe9032b3b3aa5126",
+  "lockfileSha256": "49e67634ad4f9f0cd64079c2e79098629379619c52755b8dcd20a85aee588535",
   "runtimePackages": [
     {
       "name": "zod",
@@ -56,13 +56,108 @@
       "name": "@earendil-works/pi-telemetry",
       "version": "1.8.0",
       "license": "MIT"
+    },
+    {
+      "name": "@modelcontextprotocol/sdk",
+      "version": "1.32.3",
+      "license": "MIT"
+    },
+    {
+      "name": "ajv",
+      "version": "8.20.0",
+      "license": "MIT"
+    },
+    {
+      "name": "ajv-formats",
+      "version": "3.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "content-type",
+      "version": "1.0.5",
+      "license": "MIT"
+    },
+    {
+      "name": "cross-spawn",
+      "version": "7.1.2",
+      "license": "MIT"
+    },
+    {
+      "name": "eventsource",
+      "version": "3.0.7",
+      "license": "MIT"
+    },
+    {
+      "name": "eventsource-parser",
+      "version": "3.1.1",
+      "license": "MIT"
+    },
+    {
+      "name": "pkce-challenge",
+      "version": "5.0.2",
+      "license": "MIT"
+    },
+    {
+      "name": "zod-to-json-schema",
+      "version": "3.25.2",
+      "license": "ISC"
+    },
+    {
+      "name": "fast-deep-equal",
+      "version": "3.1.3",
+      "license": "MIT"
+    },
+    {
+      "name": "fast-uri",
+      "version": "3.1.9",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "json-schema-traverse",
+      "version": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "require-from-string",
+      "version": "2.0.2",
+      "license": "MIT"
+    },
+    {
+      "name": "path-key",
+      "version": "3.1.1",
+      "license": "MIT"
+    },
+    {
+      "name": "shebang-command",
+      "version": "2.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "shebang-regex",
+      "version": "3.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@babel/parser",
+      "version": "7.29.18",
+      "license": "MIT"
+    },
+    {
+      "name": "@napi-rs/keyring",
+      "version": "2.1.3",
+      "license": "MIT"
+    },
+    {
+      "name": "@napi-rs/keyring-win32-x64-msvc",
+      "version": "2.1.3",
+      "license": "MIT"
     }
   ],
   "rendererBundle": {
     "path": "dist/renderer/app.js",
-    "sha256": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5",
-    "bytes": 497693,
-    "generatedAt": "2026-12-11T00:27:50.587Z"
+    "sha256": "d4c8f089024e4f169c10edba077a2b8107ca0d26a13be670c9b8cc1959d2acc9",
+    "bytes": 969794,
+    "generatedAt": "2026-12-26T08:18:24.206Z"
   },
   "bundledPackages": [
     {
@@ -298,6 +393,11 @@
     {
       "name": "use-sidecar",
       "version": "1.1.3",
+      "license": "MIT"
+    },
+    {
+      "name": "zod",
+      "version": "4.6.7",
       "license": "MIT"
     },
     {

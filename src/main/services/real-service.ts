@@ -1,13 +1,35 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, type Stats } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import {
+  access,
+  appendFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { PolicyAuthorizationGate } from '../../app/authorization.js';
+import { EffectAuthorizationGate, PolicyAuthorizationGate } from '../../app/authorization.js';
 import { validateCandidate as executeCandidateValidation } from '../../app/candidate-validation.js';
+import {
+  type RunConfig as AuthorityRunConfig,
+  ConfigAuthority,
+  type ConfigPatch,
+  type ConfigView,
+} from '../../app/config-authority.js';
+import { type CredentialVault, createCredentialVault } from '../../app/credential-vault.js';
+import { McpTransport } from '../../app/mcp-transport.js';
+import { type PluginDisclosure, PluginHost, pluginIsolation } from '../../app/plugin-host.js';
 import { buildEnvFingerprint, buildProbeCacheKey } from '../../app/probe.js';
 import { StateChangeVerifier } from '../../app/probe-verifier.js';
+import { listStoredSessions, restoreSession } from '../../app/restore-session.js';
 import { snapshotFromProgress } from '../../app/run-progress.js';
+import type { GuiWindowIdentity } from '../../app/target-resolver.js';
 import {
   assertRecognitionReady,
   type CliModelOptions,
@@ -23,6 +45,7 @@ import {
   runComposition,
   runWorkComposition,
   runWorkflowReplayComposition,
+  type WorkRunConfig,
 } from '../../cli/composition.js';
 import {
   candidateSchema,
@@ -30,7 +53,7 @@ import {
   type WorkflowCandidate,
 } from '../../contracts/candidate.js';
 import type { CandidateRecord } from '../../contracts/candidate-record.js';
-import type { RunMode, TerminalState } from '../../contracts/common.js';
+import { type RunMode, type TerminalState, terminalStateSchema } from '../../contracts/common.js';
 import type {
   DevicePort,
   Frame,
@@ -43,8 +66,18 @@ import type {
   WindowSummary,
 } from '../../contracts/device.js';
 import { probePlanSchema } from '../../contracts/device.js';
-import { ERROR, type ErrorCode, LingyiError } from '../../contracts/errors.js';
+import type {
+  AuthorizationPrompt,
+  Effect,
+  EffectDecision,
+  PersistedPolicyState,
+  PolicyMode,
+} from '../../contracts/effect.js';
+import { persistedPolicyStateSchema } from '../../contracts/effect.js';
+import { CapyAgentError, ERROR, type ErrorCode } from '../../contracts/errors.js';
+import type { Scope } from '../../contracts/execution.js';
 import type { GameProfile, GameProfileRef, ProbeTarget } from '../../contracts/game.js';
+import { redactSensitiveText } from '../../contracts/host.js';
 import type {
   AuthReceipt,
   CandidateView,
@@ -56,6 +89,8 @@ import type {
   GoalSubmitRequest,
   InvokeRequestOf,
   InvokeResponseOf,
+  ModelSettings,
+  PolicyView,
   RunRecovery,
   RunSnapshot,
   ScheduleCreateRequest,
@@ -65,10 +100,23 @@ import type {
   StoredSchedule,
   WorkspaceCheckResponse,
 } from '../../contracts/ipc.js';
-import { authorizationDecisionSchema } from '../../contracts/ipc.js';
+import {
+  authorizationDecisionSchema,
+  conversationItemSchema,
+  resumeViewSchema,
+} from '../../contracts/ipc.js';
 import type { HistoryLayer } from '../../contracts/model.js';
+import type { Plan, PlanEvent } from '../../contracts/plan.js';
+import {
+  type PersistedPluginServers,
+  type PluginDisclosureView,
+  type PluginServerListing,
+  persistedPluginServersSchema,
+  type ServerSpec,
+  type ServerView,
+} from '../../contracts/plugin.js';
+import type { PluginManifest } from '../../contracts/plugin-manifest.js';
 import type {
-  BudgetPolicy,
   BudgetSnapshot,
   PendingSideEffect,
   RunCheckpoint,
@@ -82,10 +130,17 @@ import { runRequestSchema, workspaceContextSchema } from '../../contracts/run.js
 import type { Assertion, Workflow, WorkflowRef } from '../../contracts/workflow.js';
 import { assertionSchema, workflowSchema } from '../../contracts/workflow.js';
 import { LocalLogReader } from '../../core/logs/log-reader.js';
+import { sanitizeSummaryText } from '../../core/loop/context.js';
 import { LoopControl, type LoopControlChannel } from '../../core/loop/control.js';
 import { RunController, type RunHandle } from '../../core/loop/controller.js';
-import { ledgerDigest } from '../../core/loop/integrity.js';
+import { isPathInsideRoots } from '../../core/loop/host-guard.js';
 import type { LoopResult } from '../../core/loop/loop.js';
+import {
+  type PlanAuthorizationPort,
+  PlanModeController,
+  planEventJsonl,
+} from '../../core/loop/plan-mode.js';
+import { defaultScopeForRoots, EffectRuleStore } from '../../core/loop/policy.js';
 import type {
   AssertionEvaluator,
   AuthorizationDecision,
@@ -94,6 +149,7 @@ import type {
   Clock,
   EventSink as LoopEventSink,
 } from '../../core/loop/ports.js';
+import { ToolRegistry } from '../../core/loop/tool-registry.js';
 import { ScheduleHistory } from '../../core/scheduler/history.js';
 import {
   findUnattendedViolation,
@@ -101,23 +157,26 @@ import {
   Scheduler,
 } from '../../core/scheduler/scheduler.js';
 import { deriveHistoryLayer } from '../../core/session/history.js';
+import { type WorkSession, WorkSessionStore } from '../../core/session/work-session.js';
 import type { AssetSummary as StoredAssetSummary } from '../../core/store/asset-store.js';
 import { AssetStore } from '../../core/store/asset-store.js';
 import { CandidateStore, workflowCandidateOf } from '../../core/store/candidate-store.js';
+import { MemoryStore } from '../../core/store/memory-store.js';
 import { validationIsMachinePassing } from '../../core/store/publish-gate.js';
 import { SettingsStore } from '../../core/store/settings-store.js';
+import { FileArtifactStore } from '../../core/trace/artifact-store.js';
 import { FileCheckpointStore } from '../../core/trace/checkpoint.js';
 import { FileFrameStore } from '../../core/trace/frame-store.js';
-import { isErrnoCode, writeFileAtomic } from '../../core/trace/fs-utils.js';
+import {
+  appendLineDurable,
+  assertSafeSegment,
+  isErrnoCode,
+  writeFileAtomic,
+} from '../../core/trace/fs-utils.js';
 import { isRecord } from '../../core/trace/json.js';
-import { assertCheckpointResumable } from '../../core/trace/resume.js';
 import { FileTraceSink, readTrace } from '../../core/trace/trace-sink.js';
 import { createAssertionEvaluator } from '../../core/verify/assertions.js';
-import {
-  buildRerunRequest,
-  DEFAULT_RERUN_BUDGET,
-  RERUN_TASK_GOAL_TYPE,
-} from '../../core/workflow/runner.js';
+import { buildRerunRequest, RERUN_TASK_GOAL_TYPE } from '../../core/workflow/runner.js';
 import {
   createPowerShellHookLauncher,
   type RecordingOptions,
@@ -126,6 +185,20 @@ import {
 } from '../../device/windows/input-recorder.js';
 import { Win32Query, type WindowQueryBackend } from '../../device/windows/win32-query.js';
 import { WindowsDevice } from '../../device/windows/windows-device.js';
+import { sessionCredentialFromEnv } from '../../model/config.js';
+import {
+  checkDiscoveryBaseUrl,
+  type Discovery,
+  type DiscoveryAction,
+  type DiscoveryErrorCode,
+  discoverModels as discoverModelsFromEndpoint,
+  discoverWithApiKey,
+  revokeModelCredentialsBelowRevision,
+  revokeModelCredentialsForAddress,
+  revokeModelCredentialsForSender,
+  stageModelCredential,
+  writeDiscoveryRecord,
+} from '../../model/discovery.js';
 import type { EventSink, GuiService } from './gui-service.js';
 import { RunEventBroker } from './run-broker.js';
 import { ScheduleStore } from './schedule-store.js';
@@ -148,6 +221,8 @@ import { ScheduleStore } from './schedule-store.js';
 
 /* --------------------------------------------------------------- runtime config */
 
+type GuiModelOptions = Omit<CliModelOptions, 'apiKey'>;
+
 export type GuiRuntimeConfig = {
   readonly dataRoot: string;
   readonly executable: string;
@@ -159,8 +234,7 @@ export type GuiRuntimeConfig = {
   readonly recognizer: RecognizerChoice;
   readonly taskGoalType: string;
   readonly goalAssertions: readonly Assertion[];
-  readonly model: CliModelOptions;
-  readonly budget: BudgetPolicy;
+  readonly model: GuiModelOptions;
   /**
    * 单次模型调用超时。GUI 走带图上下文时实测 25–45s，固定 30s 会在首次决策前
    * 超时（Issue #91）；缺省 120s，与 CLI `--model-timeout-ms` 同义。
@@ -182,12 +256,6 @@ const INTEGRITY_LEVELS: readonly IntegrityLevel[] = [
   'system',
 ];
 
-const DEFAULT_BUDGET: BudgetPolicy = {
-  maxSteps: 12,
-  maxDurationMs: 600_000,
-  maxTokens: 200_000,
-};
-
 /**
  * GUI 模型调用缺省超时：带图调用实测 25–45s，30s 会在首次决策前超时（#91）。
  * 下限 1s 只挡 0/负数/小数；需要更短超时的测试走 `LoopRunOptions` 直接注入。
@@ -204,8 +272,8 @@ export const RUNTIME_CONFIG_FILE = 'gui-runtime.json';
  * 配置校验错误统一带 `detail: <字段名>`：渲染层据此把服务端拒绝定位到具体输入框，
  * 同时保留中文 message 给日志与 CLI。缺文件的 `unwired` 是唯一例外（路由会透传文案）。
  */
-function configFieldError(key: string, message: string): LingyiError {
-  return new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `gui-runtime.json: ${message}`, {
+function configFieldError(key: string, message: string): CapyAgentError {
+  return new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `gui-runtime.json: ${message}`, {
     detail: key,
   });
 }
@@ -240,24 +308,72 @@ function resolveFrom(base: string, value: string): string {
   return path.isAbsolute(value) ? value : path.resolve(base, value);
 }
 
+/**
+ * 已知字段白名单，与 `settings.json` 的严格校验对齐：拼错/过时的字段名必须当场
+ * 报错定位到字段，不能静默忽略、更不能在保存时被白名单悄悄删掉还报成功。
+ * `budget` 与 `model.endpointId/allowLoopback/apiKey` 是已退役的旧字段：识别后
+ * 剥离（`apiKey` 明文绝不落盘），不算未知；其余一律拒绝。
+ */
+const RUNTIME_CONFIG_KEYS: readonly string[] = [
+  'executable',
+  'executableArgs',
+  'gameProfilePath',
+  'allowRoots',
+  'hostIntegrity',
+  'recognizer',
+  'taskGoalType',
+  'goalAssertions',
+  'model',
+  'modelTimeoutMs',
+  'settleMs',
+  'foreground',
+  'budget',
+];
+const RUNTIME_MODEL_KEYS: readonly string[] = [
+  'baseUrl',
+  'modelId',
+  'apiKeyFile',
+  'contextWindowTokens',
+  'maxOutputTokens',
+  'endpointId',
+  'allowLoopback',
+  'apiKey',
+];
+
+function assertKnownConfigKeys(
+  source: Record<string, unknown>,
+  allowed: readonly string[],
+  prefix: string,
+): void {
+  for (const key of Object.keys(source)) {
+    if (!allowed.includes(key)) {
+      throw configFieldError(
+        prefix === '' ? key : `${prefix}.${key}`,
+        `含未知字段 ${prefix === '' ? key : `${prefix}.${key}`}（拼写错误或已退役，改掉或删掉再保存）`,
+      );
+    }
+  }
+}
+
 type GuiConfigCommon = {
   readonly dataRoot: string;
   readonly allowRoots: readonly string[];
   readonly hostIntegrity: IntegrityLevel;
-  readonly budget: BudgetPolicy;
-  readonly model: CliModelOptions;
+  readonly model: GuiModelOptions;
   readonly modelTimeoutMs: number;
   readonly foreground: boolean;
 };
 
 /** Fields shared by window and work runs; `work` never needs a game profile. */
-function parseGuiConfigCommon(
-  raw: Record<string, unknown>,
-  dataRoot: string,
-  defaultBudget: BudgetPolicy = DEFAULT_BUDGET,
-): GuiConfigCommon {
+function parseGuiConfigCommon(raw: Record<string, unknown>, dataRoot: string): GuiConfigCommon {
   const base = dataRoot;
-  const allowRoots = optionalStringArray(raw, 'allowRoots').map((root) => resolveFrom(base, root));
+  const allowRoots = optionalStringArray(raw, 'allowRoots').map((root) => {
+    // 空字符串按相对路径解析会静默变成数据根，等于悄悄放宽允许范围，必须拒绝。
+    if (root.trim().length === 0) {
+      throw configFieldError('allowRoots', 'allowRoots 不能含空字符串');
+    }
+    return resolveFrom(base, root.trim());
+  });
 
   const hostIntegrityRaw = optionalString(raw, 'hostIntegrity') ?? 'medium';
   const hostIntegrity = INTEGRITY_LEVELS.find((level) => level === hostIntegrityRaw);
@@ -268,37 +384,33 @@ function parseGuiConfigCommon(
     );
   }
 
-  const budgetRaw = raw.budget;
-  const budgetSource = isRecord(budgetRaw) ? budgetRaw : {};
-  const positive = (key: keyof BudgetPolicy, fallback: number): number => {
-    const value = budgetSource[key];
-    if (value === undefined) return fallback;
-    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
-      throw configFieldError(`budget.${key}`, `budget.${key} 必须是正整数`);
-    }
-    return value;
-  };
-  const budget: BudgetPolicy = {
-    maxSteps: positive('maxSteps', defaultBudget.maxSteps),
-    maxDurationMs: positive('maxDurationMs', defaultBudget.maxDurationMs),
-    maxTokens: positive('maxTokens', defaultBudget.maxTokens),
-  };
-
   const modelRaw = raw.model;
+  if (modelRaw !== undefined && !isRecord(modelRaw)) {
+    throw configFieldError('model', 'model 必须是对象');
+  }
   const modelSource = isRecord(modelRaw) ? modelRaw : {};
-  const model: CliModelOptions = {
-    ...(optionalString(modelSource, 'baseUrl') === undefined
-      ? {}
-      : { baseUrl: optionalString(modelSource, 'baseUrl') as string }),
-    ...(optionalString(modelSource, 'endpointId') === undefined
-      ? {}
-      : { endpointId: optionalString(modelSource, 'endpointId') as string }),
-    ...(optionalString(modelSource, 'modelId') === undefined
-      ? {}
-      : { modelId: optionalString(modelSource, 'modelId') as string }),
-    ...(optionalString(modelSource, 'apiKeyFile') === undefined
-      ? {}
-      : { apiKeyFile: resolveFrom(base, optionalString(modelSource, 'apiKeyFile') as string) }),
+  assertKnownConfigKeys(modelSource, RUNTIME_MODEL_KEYS, 'model');
+  const optionalPositive = (
+    key: 'contextWindowTokens' | 'maxOutputTokens',
+  ): { [K in typeof key]?: number } => {
+    const value = modelSource[key];
+    if (value === undefined) return {};
+    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+      throw configFieldError(`model.${key}`, `model.${key} 必须是正整数`);
+    }
+    return { [key]: value } as { [K in typeof key]?: number };
+  };
+  const baseUrlText = optionalString(modelSource, 'baseUrl');
+  const endpoint = baseUrlText === undefined ? undefined : checkDiscoveryBaseUrl(baseUrlText);
+  if (endpoint?.ok === false) throw configFieldError('model.baseUrl', endpoint.message);
+  const modelId = optionalString(modelSource, 'modelId');
+  const apiKeyFile = optionalString(modelSource, 'apiKeyFile');
+  const model: GuiModelOptions = {
+    ...(endpoint === undefined ? {} : { baseUrl: endpoint.normalized }),
+    ...(modelId === undefined ? {} : { modelId }),
+    ...(apiKeyFile === undefined ? {} : { apiKeyFile: resolveFrom(base, apiKeyFile) }),
+    ...optionalPositive('contextWindowTokens'),
+    ...optionalPositive('maxOutputTokens'),
   };
 
   const modelTimeoutRaw = raw.modelTimeoutMs;
@@ -317,11 +429,13 @@ function parseGuiConfigCommon(
     modelTimeoutMs = modelTimeoutRaw;
   }
 
+  if (raw.foreground !== undefined && typeof raw.foreground !== 'boolean') {
+    throw configFieldError('foreground', 'foreground 必须是布尔值（true/false）');
+  }
   return {
     dataRoot,
     allowRoots: allowRoots.length > 0 ? allowRoots : [dataRoot],
     hostIntegrity,
-    budget,
     model,
     modelTimeoutMs,
     foreground: raw.foreground === true,
@@ -342,6 +456,7 @@ export async function parseGuiRuntimeConfig(
     throw configFieldError('<root>', '必须是对象');
   }
   const raw = source;
+  assertKnownConfigKeys(raw, RUNTIME_CONFIG_KEYS, '');
   const base = dataRoot;
   const executable = resolveFrom(base, requireString(raw, 'executable'));
   const gameProfilePath = resolveFrom(base, requireString(raw, 'gameProfilePath'));
@@ -381,7 +496,7 @@ export async function parseGuiRuntimeConfig(
   try {
     profile = await readGameProfile(gameProfilePath);
   } catch (cause) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       `gui-runtime.json: gameProfilePath 无法读取或不是合法档案：${gameProfilePath}`,
       { cause, detail: 'gameProfilePath' },
@@ -413,17 +528,9 @@ export async function parseGuiRuntimeConfig(
 }
 
 /**
- * `work` 运行只需要模型、预算与允许根：没有 executable、游戏档案或目标断言也能启动
- * （PRD LY-24）。配置文件缺省时用 work 默认预算；存在时只校验 work 用到的字段，
- * 不因为窗口字段缺失而拒绝。
+ * `work` 不需要 executable、游戏档案或目标断言。配置文件存在时只校验 work 使用的字段。
  */
 export type GuiWorkConfig = GuiConfigCommon;
-
-const DEFAULT_WORK_BUDGET: BudgetPolicy = {
-  maxSteps: 20,
-  maxDurationMs: 1_800_000,
-  maxTokens: 400_000,
-};
 
 export async function loadGuiWorkConfig(dataRoot: string): Promise<GuiWorkConfig> {
   let text: string;
@@ -431,9 +538,9 @@ export async function loadGuiWorkConfig(dataRoot: string): Promise<GuiWorkConfig
     text = await readFile(path.join(dataRoot, RUNTIME_CONFIG_FILE), 'utf8');
   } catch (cause) {
     if (isErrnoCode(cause, 'ENOENT')) {
-      return parseGuiConfigCommon({}, dataRoot, DEFAULT_WORK_BUDGET);
+      return parseGuiConfigCommon({}, dataRoot);
     }
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '读取 gui-runtime.json 失败', {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '读取 gui-runtime.json 失败', {
       cause,
       detail: '<root>',
     });
@@ -442,13 +549,15 @@ export async function loadGuiWorkConfig(dataRoot: string): Promise<GuiWorkConfig
   try {
     raw = JSON.parse(text);
   } catch (cause) {
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'gui-runtime.json 不是合法 JSON', {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'gui-runtime.json 不是合法 JSON', {
       cause,
       detail: '<root>',
     });
   }
   if (!isRecord(raw)) throw configFieldError('<root>', '必须是对象');
-  return parseGuiConfigCommon(raw, dataRoot, DEFAULT_WORK_BUDGET);
+  // 与窗口配置同一文件格式：未知字段同样拒绝，不能因为 work 不用就放过拼写错误。
+  assertKnownConfigKeys(raw, RUNTIME_CONFIG_KEYS, '');
+  return parseGuiConfigCommon(raw, dataRoot);
 }
 
 /** 读文件并委托 `parseGuiRuntimeConfig`；缺文件保留可操作的「未接线」文案。 */
@@ -458,7 +567,14 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
   try {
     text = await readFile(file, 'utf8');
   } catch (cause) {
-    throw new LingyiError(
+    // 只有真缺文件才是「未接线」；权限/IO 错误误报成缺文件会把人带偏去重填配置。
+    if (!isErrnoCode(cause, 'ENOENT')) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '读取 gui-runtime.json 失败', {
+        cause,
+        detail: '<root>',
+      });
+    }
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       '未接线：缺少 gui-runtime.json。请在标题栏「运行配置」中填写 executable、gameProfilePath 与目标断言，详见 docs/GUI-RUNTIME.md。',
       { cause, detail: 'unwired' },
@@ -469,7 +585,7 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
   try {
     raw = JSON.parse(text);
   } catch (cause) {
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'gui-runtime.json 不是合法 JSON', {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'gui-runtime.json 不是合法 JSON', {
       cause,
       detail: '<root>',
     });
@@ -500,7 +616,7 @@ export async function checkWorkspacePath(input: string): Promise<WorkspaceCheckR
   // The run's FilesystemWorkspaceProbe proves writability the same way: create
   // a temp directory and remove it. `access(W_OK)` is unreliable for Windows
   // ACLs, so the check must exercise the write itself.
-  const probeDir = await mkdtemp(path.join(resolved, '.lingyi-probe-')).catch(() => undefined);
+  const probeDir = await mkdtemp(path.join(resolved, '.capyagent-probe-')).catch(() => undefined);
   if (probeDir === undefined) return { ok: false, reason: 'not_writable' };
   await rm(probeDir, { recursive: true, force: true }).catch(() => undefined);
   return { ok: true, path: resolved };
@@ -519,8 +635,7 @@ export type GuiRuntimeConfigDocument = {
   recognizer: RecognizerChoice;
   taskGoalType: string;
   goalAssertions: readonly Assertion[];
-  model: CliModelOptions;
-  budget: BudgetPolicy;
+  model: GuiModelOptions;
   modelTimeoutMs: number;
   settleMs?: number;
   foreground: boolean;
@@ -537,15 +652,49 @@ export function runtimeConfigDocumentOf(config: GuiRuntimeConfig): GuiRuntimeCon
     taskGoalType: config.taskGoalType,
     goalAssertions: [...config.goalAssertions],
     model: { ...config.model },
-    budget: { ...config.budget },
     modelTimeoutMs: config.modelTimeoutMs,
     ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
     foreground: config.foreground,
   };
 }
 
+/** Keep validated settings, preserving any user-supplied relative paths on disk. */
+function runtimeConfigDocumentForSave(
+  raw: Record<string, unknown>,
+  parsed: GuiRuntimeConfig,
+): Record<string, unknown> {
+  const { baseUrl, modelId, apiKeyFile, contextWindowTokens, maxOutputTokens } = parsed.model;
+  const rawModel = isRecord(raw.model) ? raw.model : undefined;
+  return {
+    executable: raw.executable,
+    gameProfilePath: raw.gameProfilePath,
+    goalAssertions: parsed.goalAssertions,
+    ...(raw.executableArgs === undefined ? {} : { executableArgs: parsed.executableArgs }),
+    ...(raw.allowRoots === undefined ? {} : { allowRoots: raw.allowRoots }),
+    ...(raw.hostIntegrity === undefined ? {} : { hostIntegrity: parsed.hostIntegrity }),
+    ...(raw.recognizer === undefined ? {} : { recognizer: parsed.recognizer }),
+    ...(raw.taskGoalType === undefined ? {} : { taskGoalType: parsed.taskGoalType }),
+    ...(raw.modelTimeoutMs === undefined ? {} : { modelTimeoutMs: parsed.modelTimeoutMs }),
+    ...(parsed.settleMs === undefined ? {} : { settleMs: parsed.settleMs }),
+    ...(raw.foreground === undefined ? {} : { foreground: parsed.foreground }),
+    ...(rawModel === undefined
+      ? {}
+      : {
+          model: {
+            ...(baseUrl === undefined ? {} : { baseUrl }),
+            ...(modelId === undefined ? {} : { modelId }),
+            ...(apiKeyFile === undefined ? {} : { apiKeyFile: rawModel.apiKeyFile }),
+            ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+            ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+          },
+        }),
+  };
+}
+
 /** 资产库摘要 → IPC 视图（`assetId` 字段名与 `asset:get` 请求一致）。 */
-function assetSummaryOf(asset: StoredAssetSummary): InvokeResponseOf<'lingyi:asset:list'>[number] {
+function assetSummaryOf(
+  asset: StoredAssetSummary,
+): InvokeResponseOf<'capyagent:asset:list'>[number] {
   return {
     assetId: asset.id,
     kind: asset.kind,
@@ -580,6 +729,8 @@ export type StoredRunExtras = {
   readonly gameProfileRef?: GameProfileRef;
   /** 本 run 的目标原文；恢复时用它重建请求，避免从会话项猜错（Issue #40）。 */
   goalText?: string;
+  /** work only: chosen folder; restore rebuilds the workspace context from it. */
+  workspaceRoot?: string;
   /** 恢复运行时续接的 Trace 序号（Issue #40）。 */
   resumedFrom?: number;
   terminated?: {
@@ -616,7 +767,7 @@ type SessionsFile = {
 
 function parseSessionsFile(raw: unknown): StoredSession[] {
   if (!isRecord(raw) || raw.schemaVersion !== 1 || !Array.isArray(raw.sessions)) {
-    throw new LingyiError(ERROR.CONTRACT_VALIDATION_FAILED, '会话记录文件结构不合法');
+    throw new CapyAgentError(ERROR.CONTRACT_VALIDATION_FAILED, '会话记录文件结构不合法');
   }
   for (const entry of raw.sessions) {
     if (
@@ -628,7 +779,7 @@ function parseSessionsFile(raw: unknown): StoredSession[] {
       !Array.isArray(entry.runs) ||
       !isRecord(entry.runExtras)
     ) {
-      throw new LingyiError(ERROR.CONTRACT_VALIDATION_FAILED, '会话记录条目结构不合法');
+      throw new CapyAgentError(ERROR.CONTRACT_VALIDATION_FAILED, '会话记录条目结构不合法');
     }
   }
   return raw.sessions as unknown as StoredSession[];
@@ -654,8 +805,14 @@ type PendingAuthorization = {
 class GuiAuthorizationGate implements AuthorizationGate {
   private sequence = 0;
   private readonly pending = new Map<string, PendingAuthorization>();
+  private readonly promptPending = new Map<
+    string,
+    { runId: string; stepId: string; resolve: (decision: EffectDecision) => void }
+  >();
+  private readonly stepByAuthId = new Map<string, string>();
   private readonly receipts = new Map<string, AuthReceipt>();
   private readonly emitted = new Set<string>();
+  private readonly exact: EffectAuthorizationGate;
 
   constructor(
     private readonly deps: {
@@ -664,9 +821,98 @@ class GuiAuthorizationGate implements AuthorizationGate {
       emit: (event: RunEvent) => boolean;
       state: () => RunState | undefined;
       now: () => string;
+      clock: Clock;
+      mode: PolicyMode;
+      scope: Scope;
+      rules: EffectRuleStore;
+      recheck?: ((effect: Effect) => boolean) | undefined;
+      onRuleCreated?: (() => void) | undefined;
+      onStop?: (() => void) | undefined;
     },
-  ) {}
+  ) {
+    this.exact = new EffectAuthorizationGate({
+      clock: deps.clock,
+      mode: deps.mode,
+      scope: deps.scope,
+      rules: deps.rules,
+      ...(deps.recheck === undefined ? {} : { recheck: deps.recheck }),
+      ...(deps.onRuleCreated === undefined ? {} : { onRuleCreated: deps.onRuleCreated }),
+      ...(deps.onStop === undefined ? {} : { onStop: deps.onStop }),
+      onPrompt: (prompt: AuthorizationPrompt, _signal, effect) => {
+        this.stepByAuthId.set(prompt.authId, effect?.stepId ?? '');
+        this.emitted.add(prompt.authId);
+        const emitted = this.deps.emit({
+          runId: prompt.requester.runId,
+          stepId: effect?.stepId ?? '',
+          state: this.deps.state() ?? 'AwaitingAuthorization',
+          timestamp: this.deps.now(),
+          type: 'authorization.required',
+          authId: prompt.authId,
+          actionDigest: effect?.normalizedArgsHash ?? prompt.effectId,
+          sideEffect: prompt.risk,
+          prompt,
+          ...(this.deps.workflowVersion === undefined
+            ? {}
+            : { workflowVersion: this.deps.workflowVersion }),
+        });
+        if (!emitted) {
+          throw new CapyAgentError(ERROR.AUTHORIZATION_REQUIRED, '授权事件未送达', {
+            detail: 'event_rejected',
+          });
+        }
+      },
+      confirm: async (prompt, signal) => {
+        const deferred = Promise.withResolvers<EffectDecision>();
+        this.promptPending.set(prompt.authId, {
+          runId: prompt.requester.runId,
+          stepId: this.stepByAuthId.get(prompt.authId) ?? '',
+          resolve: deferred.resolve,
+        });
+        const onAbort = (): void => {
+          this.promptPending.delete(prompt.authId);
+          deferred.resolve('deny');
+        };
+        if (signal.aborted) deferred.resolve('deny');
+        else signal.addEventListener('abort', onAbort, { once: true });
+        try {
+          return await deferred.promise;
+        } finally {
+          signal.removeEventListener('abort', onAbort);
+        }
+      },
+    });
+  }
 
+  get scopeRev(): number {
+    return this.exact.scopeRev;
+  }
+
+  async authorizeEffect(effect: Effect, signal: AbortSignal): Promise<AuthorizationDecision> {
+    return await this.exact.authorizeEffect(effect, signal);
+  }
+
+  consumeEffect(grantId: string, effect: Effect): void {
+    this.exact.consumeEffect(grantId, effect);
+  }
+
+  /** PlanModeController adapter over the same exact-effect gate (single source of grants). */
+  planAuthorization(): PlanAuthorizationPort {
+    return {
+      authorize: (effect, signal) => this.exact.service.authorize(effect, signal),
+      consume: (grantId, effect) => this.exact.service.consume(grantId, effect),
+      setPlanMode: (enabled) => this.exact.service.setPlanMode(enabled),
+    };
+  }
+
+  setMode(mode: PolicyMode): void {
+    this.exact.service.setMode(mode);
+  }
+
+  revokeAll(): void {
+    this.exact.service.revokeAll();
+  }
+
+  /** Legacy step-level path kept for old executors and tests. */
   async request(request: AuthorizationRequest): Promise<AuthorizationDecision> {
     if (request.sideEffect === 'readOnly' || request.sideEffect === 'reversible') {
       return {
@@ -694,9 +940,7 @@ class GuiAuthorizationGate implements AuthorizationGate {
     if (!emitted) {
       return { authId, granted: false, reason: 'event_rejected' };
     }
-    // 只有真正转发进 broker 后才登记；否则 emitRunEvent 会把首条当重复丢弃。
     this.emitted.add(authId);
-
     const decision = Promise.withResolvers<boolean>();
     this.pending.set(authId, {
       runId: request.runId,
@@ -709,26 +953,33 @@ class GuiAuthorizationGate implements AuthorizationGate {
 
   /** 循环随后发出的同 `authId` 事件由服务层跳过。 */
   owns(authId: string): boolean {
-    return this.emitted.has(authId);
+    return this.emitted.has(authId) || this.exact.owns(authId);
   }
 
-  respond(input: InvokeRequestOf<'lingyi:auth:respond'>): AuthReceipt {
+  respond(input: InvokeRequestOf<'capyagent:auth:respond'>): AuthReceipt {
     const parsed = authorizationDecisionSchema.parse(input);
     const existing = this.receipts.get(parsed.authId);
     if (existing !== undefined) return existing;
 
-    const entry = this.pending.get(parsed.authId);
-    if (entry === undefined) {
-      throw new LingyiError(ERROR.AUTHORIZATION_REQUIRED, '授权已失效或不存在', {
+    const prompt = this.promptPending.get(parsed.authId);
+    const legacy = this.pending.get(parsed.authId);
+    if (prompt === undefined && legacy === undefined) {
+      throw new CapyAgentError(ERROR.AUTHORIZATION_REQUIRED, '授权已失效或不存在', {
         detail: 'dangerous_step_unconfirmed',
       });
     }
+    const entry = prompt ?? legacy!;
     if (parsed.scope.runId !== entry.runId || parsed.scope.stepId !== entry.stepId) {
-      throw new LingyiError(ERROR.AUTHORIZATION_REQUIRED, '授权范围与待确认步骤不匹配');
+      throw new CapyAgentError(ERROR.AUTHORIZATION_REQUIRED, '授权范围与待确认步骤不匹配');
     }
-
-    this.pending.delete(parsed.authId);
-    entry.resolve(parsed.decision === 'approve_once');
+    if (prompt !== undefined) {
+      this.promptPending.delete(parsed.authId);
+      this.stepByAuthId.delete(parsed.authId);
+      prompt.resolve(parsed.decision);
+    } else {
+      this.pending.delete(parsed.authId);
+      legacy!.resolve(parsed.decision === 'approve_once');
+    }
     const receipt: AuthReceipt = {
       authId: parsed.authId,
       decision: parsed.decision,
@@ -744,10 +995,16 @@ class GuiAuthorizationGate implements AuthorizationGate {
       this.pending.delete(authId);
       entry.resolve(false);
     }
+    for (const [authId, entry] of this.promptPending) {
+      this.promptPending.delete(authId);
+      this.stepByAuthId.delete(authId);
+      entry.resolve('deny');
+    }
+    this.exact.service.stop();
   }
 
   hasPending(): boolean {
-    return this.pending.size > 0;
+    return this.pending.size > 0 || this.promptPending.size > 0;
   }
 }
 
@@ -755,14 +1012,16 @@ class GuiAuthorizationGate implements AuthorizationGate {
 
 /** 默认执行器：真实组合根。测试可注入替身，但服务层语义不变。 */
 export type GuiRunExecutorArgs = {
+  readonly guiWindow?: WorkRunConfig['guiWindow'];
   readonly runId: string;
   readonly sessionId: string;
   readonly mode: RunMode;
   readonly goalText: string;
   readonly taskGoalType: string;
   readonly goalAssertions: readonly Assertion[];
-  readonly budget: BudgetPolicy;
   readonly config: GuiRuntimeConfig | GuiWorkConfig;
+  /** Committed endpoint, model selection and credential scope for this run. */
+  readonly modelSnapshot?: AuthorityRunConfig;
   /** `work` only: built by the service from the chosen folder. */
   readonly workspace?: WorkspaceContext;
   /** `work` only: completed rounds of the same session. */
@@ -780,8 +1039,12 @@ export type GuiRunExecutorArgs = {
     readonly workflow: Workflow;
     readonly workflowRef: WorkflowRef;
   };
-  /** 从 checkpoint 重建（Issue #40）；组合根据此重新观察并续接预算。 */
+  /** 从 checkpoint 重建（Issue #40）；组合根据此重新观察并延续用量统计。 */
   readonly resume?: RunCheckpoint;
+  /** Plan mode gate for this run, when started in plan mode. */
+  readonly planMode?: PlanModeController;
+  /** MCP/plugin invocation facade for this run. */
+  readonly pluginHost?: Pick<PluginHost, 'invokePlugin'>;
 };
 
 export type GuiRunExecutorResult = {
@@ -826,16 +1089,23 @@ function assertGuiRecognitionReady(summary: RecognitionSummary): void {
   try {
     assertRecognitionReady(summary);
   } catch (error) {
-    if (!(error instanceof LingyiError) || error.code !== ERROR.DEVICE_RECOGNITION_MODEL_MISSING) {
+    if (
+      !(error instanceof CapyAgentError) ||
+      error.code !== ERROR.DEVICE_RECOGNITION_MODEL_MISSING
+    ) {
       throw error;
     }
     const dir = summary.ocrModelDir ?? '(未知目录)';
     const hint =
       summary.ocrUnavailableMessage === undefined ? '' : `；${summary.ocrUnavailableMessage}`;
-    throw new LingyiError(ERROR.DEVICE_RECOGNITION_MODEL_MISSING, `OCR 模型缺失：${dir}${hint}`, {
-      cause: error,
-      ...(error.detail === undefined ? {} : { detail: error.detail }),
-    });
+    throw new CapyAgentError(
+      ERROR.DEVICE_RECOGNITION_MODEL_MISSING,
+      `OCR 模型缺失：${dir}${hint}`,
+      {
+        cause: error,
+        ...(error.detail === undefined ? {} : { detail: error.detail }),
+      },
+    );
   }
 }
 
@@ -863,74 +1133,64 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
   const createWork = deps.createWorkPorts ?? createWorkPorts;
   const runWork = deps.runWork ?? runWorkComposition;
   return async (args) => {
+    const snapshot = args.modelSnapshot === undefined ? {} : { snapshot: args.modelSnapshot };
+    const model = args.modelSnapshot === undefined ? args.config.model : {};
     if (args.mode === 'work') {
       const workspace = args.workspace;
       if (workspace === undefined) {
-        throw new LingyiError(ERROR.IPC_INTERNAL_ERROR, 'work 运行缺少工作区上下文');
+        throw new CapyAgentError(ERROR.IPC_INTERNAL_ERROR, 'work 运行缺少工作区上下文');
       }
-      // No device, no recognizer, no window: work only wires the host and model.
       const created = await createWork({
+        guiRun: { runId: args.runId, signal: args.signal },
         dataRoot: args.config.dataRoot,
         allowRoots: [...workspace.allowedRoots],
         allowedExecutables: [],
-        model: {
-          ...(args.config.model.baseUrl === undefined
-            ? {}
-            : { baseUrl: args.config.model.baseUrl }),
-          ...(args.config.model.apiKeyFile === undefined
-            ? {}
-            : { apiKeyFile: args.config.model.apiKeyFile }),
-          ...(args.config.model.endpointId === undefined
-            ? {}
-            : { endpointId: args.config.model.endpointId }),
-          modelId: args.config.model.modelId ?? 'auto',
-        },
+        model,
+        ...snapshot,
         events: args.events,
         clock: args.clock,
         unattended: false,
         foreground: args.config.foreground,
         authorization: args.authorization,
       });
-      const outcome = await runWork({
-        config: {
-          dataRoot: args.config.dataRoot,
-          workspaceRoot: workspace.root,
-          allowedRoots: [...workspace.allowedRoots],
-          goal: args.goalText,
-          sessionId: args.sessionId,
-          runId: args.runId,
-          budget: args.budget,
-          modelProfileId: created.ports.model.profile.id,
-          modelTimeoutMs: args.config.modelTimeoutMs,
-          ...(args.history === undefined ? {} : { history: args.history }),
-        },
-        ports: created.ports,
-        signal: args.signal,
-        ...(args.control === undefined ? {} : { control: args.control }),
-      });
-      return { result: outcome.result, tracePath: outcome.tracePath };
+      try {
+        const outcome = await runWork({
+          config: {
+            dataRoot: args.config.dataRoot,
+            guiWindow: args.guiWindow ?? {},
+            workspaceRoot: workspace.root,
+            allowedRoots: [...workspace.allowedRoots],
+            goal: args.goalText,
+            sessionId: args.sessionId,
+            runId: args.runId,
+            ...snapshot,
+            modelProfileId: created.ports.model.profile.id,
+            modelTimeoutMs: args.config.modelTimeoutMs,
+            ...(args.history === undefined ? {} : { history: args.history }),
+          },
+          ports: created.ports,
+          signal: args.signal,
+          ...(args.control === undefined ? {} : { control: args.control }),
+          ...(args.planMode === undefined ? {} : { planMode: args.planMode }),
+          ...(args.pluginHost === undefined ? {} : { pluginHost: args.pluginHost }),
+        });
+        return { result: outcome.result, tracePath: outcome.tracePath };
+      } finally {
+        await created.close?.();
+      }
     }
 
     const windowConfig = args.config;
     if (!('executable' in windowConfig)) {
-      throw new LingyiError(ERROR.IPC_INTERNAL_ERROR, '窗口运行缺少 gui-runtime.json 配置');
+      throw new CapyAgentError(ERROR.IPC_INTERNAL_ERROR, '窗口运行缺少 gui-runtime.json 配置');
     }
     const ports = await createPorts({
       dataRoot: windowConfig.dataRoot,
       allowRoots: windowConfig.allowRoots,
       executable: windowConfig.executable,
-      model: {
-        ...(windowConfig.model.baseUrl === undefined
-          ? {}
-          : { baseUrl: windowConfig.model.baseUrl }),
-        ...(windowConfig.model.apiKeyFile === undefined
-          ? {}
-          : { apiKeyFile: windowConfig.model.apiKeyFile }),
-        ...(windowConfig.model.endpointId === undefined
-          ? {}
-          : { endpointId: windowConfig.model.endpointId }),
-        modelId: windowConfig.model.modelId ?? 'auto',
-      },
+      model,
+      ...snapshot,
+      skipModel: args.rerun !== undefined,
       events: args.events,
       clock: args.clock,
       unattended: false,
@@ -952,7 +1212,7 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
         gameProfileRef: windowConfig.gameProfileRef,
         goal: { text: args.goalText, taskGoalType: args.taskGoalType },
         goalAssertions: args.goalAssertions,
-        budget: args.budget,
+        ...snapshot,
         sessionId: args.sessionId,
         runId: args.runId,
         ...(args.resume === undefined ? {} : { resume: true }),
@@ -997,6 +1257,8 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
         launch,
         signal: args.signal,
         control: args.control,
+        ...(args.planMode === undefined ? {} : { planMode: args.planMode }),
+        ...(args.pluginHost === undefined ? {} : { pluginHost: args.pluginHost }),
       });
       return { result: outcome.result, tracePath: outcome.tracePath };
     } finally {
@@ -1010,6 +1272,52 @@ export const defaultGuiRunExecutor: GuiRunExecutor = createGuiRunExecutor();
 
 /* ------------------------------------------------------------------- service */
 
+type ModelVerification = {
+  readonly baseUrl: string;
+  readonly revision: number;
+  readonly modelIds: Set<string>;
+};
+
+function modelBaseUrlOrThrow(baseUrl: string): string {
+  const checked = checkDiscoveryBaseUrl(baseUrl);
+  if (!checked.ok) {
+    throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, checked.message, {
+      detail: checked.code,
+    });
+  }
+  return checked.normalized;
+}
+
+function discoveryResponseOf(discovery: Discovery): InvokeResponseOf<'capyagent:model:discover'> {
+  const response: InvokeResponseOf<'capyagent:model:discover'> = {
+    revision: discovery.revision,
+    status: discovery.status,
+    models: discovery.models as unknown as InvokeResponseOf<'capyagent:model:discover'>['models'],
+    requestId: discovery.requestId,
+    path: discovery.path,
+    reasons: [...discovery.reasons],
+    catalogReadable: discovery.catalogReadable,
+    at: discovery.at,
+  };
+  return {
+    ...response,
+    ...(discovery.recommendedId === undefined ? {} : { recommendedId: discovery.recommendedId }),
+    ...(discovery.errorCode === undefined ? {} : { errorCode: discovery.errorCode }),
+    ...(discovery.message === undefined ? {} : { message: discovery.message }),
+    ...(discovery.actions === undefined ? {} : { actions: [...discovery.actions] }),
+    ...(discovery.usable === undefined ? {} : { usable: discovery.usable }),
+    ...(discovery.requestedModelId === undefined
+      ? {}
+      : { requestedModelId: discovery.requestedModelId }),
+    ...(discovery.probe === undefined
+      ? {}
+      : {
+          probe:
+            discovery.probe as unknown as InvokeResponseOf<'capyagent:model:discover'>['probe'],
+        }),
+  };
+}
+
 type ActiveRun = {
   readonly runId: string;
   readonly sessionId: string;
@@ -1022,14 +1330,19 @@ type ActiveRun = {
   readonly history?: HistoryLayer;
   readonly goalText: string;
   readonly goalAssertions: readonly Assertion[];
-  readonly budget: BudgetPolicy;
   /** 复跑时存在：请求的 goal/断言来自 Workflow，执行体走 replay。 */
   readonly rerun?: { readonly workflow: Workflow; readonly workflowRef: WorkflowRef };
-  /** 从 checkpoint 重建时存在；执行器据此续接账本与预算。 */
+  /** 从 checkpoint 重建时存在；执行器据此续接账本与用量统计。 */
   readonly resume?: RunCheckpoint;
+  /** Plan mode controller for this run, when started with planMode. */
+  readonly planMode?: PlanModeController;
+  /** Run-start ConfigAuthority snapshot (never serialized to model or persisted). */
+  readonly modelSnapshot?: AuthorityRunConfig;
   readonly gate: GuiAuthorizationGate;
   readonly controller: RunController;
   readonly stopActions: (() => void)[];
+  reply?: string;
+  endStepId?: string;
   stopReceipt: StopReceipt | undefined;
   tracePath: string | undefined;
 };
@@ -1085,6 +1398,16 @@ export type RealGuiServiceOptions = {
   /** 测试注入 Workflow 解析；缺省从本地资产库读取已发布版本。 */
   readonly resolveWorkflow?: (ref: WorkflowRef) => Promise<Workflow>;
   readonly recording?: GuiRecordingSeams;
+  /** 测试注入 T03 配置权威；缺省用 CredentialVault + ConfigAuthority 懒创建。 */
+  readonly authority?: ConfigAuthority;
+  /** 测试注入凭据库；缺省按平台 keyring 创建，失败不回退明文。 */
+  readonly vault?: CredentialVault;
+  /** 已审核的插件 manifest 列表（主机侧存储加载）；缺省读 `<dataRoot>/plugin-manifests.json`。 */
+  readonly pluginManifests?: readonly PluginManifest[];
+  /** 测试注入插件宿主（真实 MCP 传输）；缺省由服务按 dataRoot 创建。 */
+  readonly pluginHost?: PluginHost;
+  /** 测试注入插件传输；仅在未注入 pluginHost 时使用。 */
+  readonly pluginTransport?: McpTransport;
 };
 
 type DevicePortLike = Pick<
@@ -1130,7 +1453,7 @@ const DEFAULT_HOOK_SCRIPT = resolveDefaultHookScript();
 const RECORD_RESULT_LIMIT = 20;
 
 type RecordOutcome =
-  | { readonly ok: true; readonly receipt: InvokeResponseOf<'lingyi:record:stop'> }
+  | { readonly ok: true; readonly receipt: InvokeResponseOf<'capyagent:record:stop'> }
   | { readonly ok: false; readonly error: unknown };
 
 type ActiveRecording = {
@@ -1139,7 +1462,7 @@ type ActiveRecording = {
   /** `record()` 起来后交回的停止入口；钩子没起来时以 `record()` 的失败兑现。 */
   readonly stopControl: Promise<{ stop(): Promise<void> }>;
   readonly done: Promise<RecordingResult>;
-  stopping: Promise<InvokeResponseOf<'lingyi:record:stop'>> | undefined;
+  stopping: Promise<InvokeResponseOf<'capyagent:record:stop'>> | undefined;
 };
 
 /** 发布阻塞项里由验证执行器负责的 detail；其余阻塞项必须先解决。 */
@@ -1152,18 +1475,112 @@ const VALIDATION_BLOCKER_DETAILS: Readonly<Record<string, true>> = {
   validation_unverified: true,
 };
 
+/* ------------------------------------------------------- plugin disclosure */
+
+function toDisclosureView(disclosure: PluginDisclosure): PluginDisclosureView {
+  return {
+    serverId: disclosure.serverId,
+    version: disclosure.version,
+    manifestHash: disclosure.manifestHash,
+    reviewedBy: disclosure.reviewedBy,
+    reviewedAt: disclosure.reviewedAt,
+    dataDestinations: [...disclosure.dataDestinations],
+    possiblePowers: [...disclosure.possiblePowers],
+    serverEffects: [...disclosure.serverEffects],
+    effectCeilings: disclosure.effectCeilings.map((ceiling) => ({
+      capability: ceiling.capability,
+      maxRisk: ceiling.maxRisk,
+      description: ceiling.description,
+      ...(ceiling.dataDestination === undefined
+        ? {}
+        : { dataDestination: ceiling.dataDestination }),
+    })),
+    toolId: disclosure.toolId,
+    toolName: disclosure.toolName,
+    declaredEffects: disclosure.declaredEffects.map((effect) => ({
+      capability: effect.capability,
+      risk: effect.risk,
+      ...(effect.dataDestination === undefined ? {} : { dataDestination: effect.dataDestination }),
+    })),
+    requiredRisk: disclosure.requiredRisk,
+    unknownEffect: disclosure.unknownEffect,
+    enforcement: disclosure.enforcement,
+    sandboxEnforced: disclosure.sandboxEnforced,
+    note: disclosure.note,
+  };
+}
+
+function serverDisclosureOf(
+  manifest: PluginManifest,
+  view: ServerView,
+  registry: ToolRegistry,
+  host: PluginHost,
+): InvokeResponseOf<'capyagent:plugin:disclosure'> {
+  const descriptors = registry.listPluginTools(manifest.serverId);
+  const tools = [];
+  for (const descriptor of descriptors) {
+    const one = host.disclosureFor(descriptor.serverId, descriptor.toolId);
+    if (one !== undefined) tools.push(one);
+  }
+  return {
+    serverId: manifest.serverId,
+    version: manifest.version,
+    manifestHash: manifest.manifestHash,
+    reviewedBy: manifest.reviewedBy,
+    reviewedAt: manifest.reviewedAt,
+    dataDestinations: [...manifest.dataDestinations],
+    possiblePowers: [...manifest.possiblePowers],
+    serverEffects: [...manifest.serverEffects],
+    effectCeilings: manifest.effectCeilings.map((ceiling) => ({
+      capability: ceiling.capability,
+      maxRisk: ceiling.maxRisk,
+      description: ceiling.description,
+      ...(ceiling.dataDestination === undefined
+        ? {}
+        : { dataDestination: ceiling.dataDestination }),
+    })),
+    tools: tools.map((one) => ({
+      toolId: one.toolId,
+      toolName: one.toolName,
+      declaredEffects: one.declaredEffects.map((effect) => ({
+        capability: effect.capability,
+        risk: effect.risk,
+        ...(effect.dataDestination === undefined
+          ? {}
+          : { dataDestination: effect.dataDestination }),
+      })),
+      requiredRisk: one.requiredRisk,
+      unknownEffect: one.unknownEffect,
+    })),
+    ...pluginIsolation(manifest, view),
+  };
+}
+
 export class RealGuiService implements GuiService {
   private readonly sink: EventSink;
   private readonly dataRoot: string;
   private readonly clock: Clock;
   private readonly executor: GuiRunExecutor;
+  private readonly planControllers: PlanModeController[] = [];
   private readonly broker: RunEventBroker;
   private readonly sessionsFile: string;
   private readonly assetStore: AssetStore;
-  private readonly checkpointStore: FileCheckpointStore;
   private readonly candidateStore: CandidateStore;
   private readonly settingsStore: SettingsStore;
+  private readonly policyRules: EffectRuleStore;
+  private policyMode: PolicyMode = 'ask';
+  private policyLoadPromise: Promise<void> | undefined;
+  private policyWriteChain: Promise<void> = Promise.resolve();
   private readonly logReader: LocalLogReader;
+  /** T21/T22: shared registry, MCP transport, reviewed-manifest host and plugin store. */
+  private readonly pluginRegistry: ToolRegistry;
+  private readonly pluginTransport: McpTransport;
+  private readonly pluginHost: PluginHost;
+  private readonly pluginStorePath: string;
+  private readonly pluginManifestsPath: string;
+  private pluginStoreLoaded: Promise<void> | undefined;
+  private pluginStoreServers: ServerSpec[] = [];
+  private pluginWriteChain: Promise<void> = Promise.resolve();
   private readonly scheduleStore: ScheduleStore;
   private readonly scheduler: Scheduler;
   private readonly schedulerController: RunController;
@@ -1174,9 +1591,18 @@ export class RealGuiService implements GuiService {
   private scheduleSequence = 0;
   private scheduleMutation: Promise<void> = Promise.resolve();
   private scheduleTicker: NodeJS.Timeout | undefined;
-  private pendingStarts = 0;
+  private starting: Promise<unknown> | undefined;
+  private closing = false;
   private writeChain: Promise<void> = Promise.resolve();
   private readonly activeRuns = new Map<string, ActiveRun>();
+  // Main-process evidence and display metadata only; run-owned leases and approvals are not retained.
+  private readonly workWindows = new Map<
+    string,
+    {
+      identity: GuiWindowIdentity;
+      binding: NonNullable<CapabilitySnapshot['binding']>;
+    }
+  >();
   /** 正在进行的候选发布验证；`candidate:validate:cancel` 按候选标识中止。 */
   private readonly candidateValidations = new Map<string, AbortController>();
   /** 同一候选的并发验证请求汇到同一条 Promise，不重复占用设备。 */
@@ -1197,13 +1623,19 @@ export class RealGuiService implements GuiService {
   private readonly deviceSeams: GuiDeviceSeams;
   private query: WindowQueryBackend | undefined;
   private rawBinding: WindowBinding | undefined;
-  private binding: InvokeResponseOf<'lingyi:capability:get'>['binding'];
-  private lastProbe: InvokeResponseOf<'lingyi:capability:get'>['probe'];
-  private lastCapabilityError: InvokeResponseOf<'lingyi:capability:get'>['lastError'];
+  private binding: InvokeResponseOf<'capyagent:capability:get'>['binding'];
+  private lastProbe: InvokeResponseOf<'capyagent:capability:get'>['probe'];
+  private lastCapabilityError: InvokeResponseOf<'capyagent:capability:get'>['lastError'];
   /** 最近错误的来源：设备加载错误在设备恢复后清除，探测错误保留到下一次探测成功。 */
   private lastCapabilityErrorSource: 'device' | 'probe' | 'config' | undefined;
   private runSequence = 0;
   private readonly recordingSeams: GuiRecordingSeams;
+  private readonly injectedAuthority: ConfigAuthority | undefined;
+  private readonly injectedVault: CredentialVault | undefined;
+  private authorityPromise: Promise<ConfigAuthority> | undefined;
+  private readonly modelDiscoveryControllers = new Map<string | undefined, AbortController>();
+  private readonly modelVerifications = new Map<string | undefined, ModelVerification>();
+  private readonly modelSenders = new Set<string>();
   private readonly activeRecordings = new Map<string, ActiveRecording>();
   private readonly recordOutcomes = new Map<string, RecordOutcome>();
   private lastRecording: { recordingId: string; tracePath: string } | undefined;
@@ -1223,12 +1655,54 @@ export class RealGuiService implements GuiService {
     this.openPathFile = options.openPath;
     this.resolveWorkflowOverride = options.resolveWorkflow;
     this.recordingSeams = options.recording ?? {};
+    this.injectedAuthority = options.authority;
+    this.injectedVault = options.vault;
     this.sessionsFile = path.join(this.dataRoot, 'gui', 'sessions.json');
     this.assetStore = new AssetStore(this.dataRoot);
-    this.checkpointStore = new FileCheckpointStore(this.dataRoot);
     this.candidateStore = new CandidateStore(this.dataRoot, { clock: this.clock });
     this.settingsStore = new SettingsStore(this.dataRoot, { clock: this.clock, actor: 'gui' });
+    this.policyRules = new EffectRuleStore();
     this.logReader = new LocalLogReader(this.dataRoot);
+    this.pluginStorePath = path.join(this.dataRoot, 'plugins.json');
+    this.pluginManifestsPath = path.join(this.dataRoot, 'plugin-manifests.json');
+    this.pluginRegistry = new ToolRegistry();
+    this.pluginTransport =
+      options.pluginTransport ??
+      new McpTransport({ registry: this.pluginRegistry, clock: this.clock });
+    this.pluginHost =
+      options.pluginHost ??
+      new PluginHost({
+        registry: this.pluginRegistry,
+        transport: this.pluginTransport,
+        // Every plugin effect is authorized against the active GUI run's exact
+        // gate, so it shares that run's policy mode, scope, rules and prompt.
+        authorization: {
+          authorizeEffect: async (effect, signal) => {
+            const active = this.activeRuns.get(effect.runId);
+            if (active === undefined) {
+              return {
+                authId: `auth-${effect.id}`,
+                granted: false,
+                reason: 'no_active_run',
+              };
+            }
+            return await active.gate.authorizeEffect(effect, signal);
+          },
+          consumeEffect: (grantId, effect) => {
+            const active = this.activeRuns.get(effect.runId);
+            if (active === undefined) {
+              throw new CapyAgentError(ERROR.AUTHORIZATION_REQUIRED, '插件运行已结束', {
+                detail: 'no_active_run',
+              });
+            }
+            active.gate.consumeEffect(grantId, effect);
+          },
+        },
+        artifacts: new FileArtifactStore(this.dataRoot),
+        clock: this.clock,
+        ...(options.pluginManifests === undefined ? {} : { manifests: options.pluginManifests }),
+        onLifecycle: (record) => this.recordPluginLifecycle(record),
+      });
     this.broker = new RunEventBroker({
       sink: options.sink,
       now: () => this.clock.now(),
@@ -1240,7 +1714,7 @@ export class RealGuiService implements GuiService {
       clock: this.clock,
       run: (args) =>
         this.startReserved(async () => {
-          // 绑定 Workflow 的定时任务按 rerun 触发：goal、断言与预算来自 Workflow，
+          // 绑定 Workflow 的定时任务按 rerun 触发：goal 与断言来自 Workflow，
           // 执行体是确定性回放，不经过模型；绝不能在触发时退回 explore，让模型把
           // 已发布的流程重新探索一遍。危险步骤在加载时已由调度核心拦截；这里在
           // 启动前再解析一次，覆盖「加载时解析失败、触发时又能解析」的空步骤窗口。
@@ -1250,16 +1724,19 @@ export class RealGuiService implements GuiService {
             const workflow = await this.resolveWorkflow(ref);
             const violation = findUnattendedViolation(workflow.steps);
             if (violation !== undefined) {
-              throw new LingyiError(ERROR.AUTHORIZATION_REQUIRED, `定时任务未启动：${violation}`, {
-                detail: 'dangerous_step_unconfirmed',
-              });
+              throw new CapyAgentError(
+                ERROR.AUTHORIZATION_REQUIRED,
+                `定时任务未启动：${violation}`,
+                {
+                  detail: 'dangerous_step_unconfirmed',
+                },
+              );
             }
           }
           return this.beginRun({
             text: request.goal.text,
             mode: request.mode === 'rerun' ? 'rerun' : 'explore',
             ...(ref === undefined ? {} : { workflowRef: ref }),
-            budget: request.budget,
             ...(args.options.runId === undefined ? {} : { runId: args.options.runId }),
           });
         }).then((started) => started.done),
@@ -1275,15 +1752,108 @@ export class RealGuiService implements GuiService {
 
   /* ------------------------------------------------------------------ session */
 
-  async listSessions(): Promise<InvokeResponseOf<'lingyi:session:list'>> {
+  async listSessions(): Promise<InvokeResponseOf<'capyagent:session:list'>> {
     const sessions = await this.loadSessions();
-    return sessions
-      .map((session) => this.summaryOf(session))
-      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    const summaries = sessions.map((session) => this.summaryOf(session));
+    const known = new Set(summaries.map((entry) => entry.sessionId));
+    // Work rounds live in `work/sessions.json`; merge them through the shared
+    // stored-session lister so restart shows both sources in one list.
+    for (const row of await listStoredSessions({ dataRoot: this.dataRoot })) {
+      if (row.source !== 'work' || known.has(row.sessionId)) continue;
+      if (row.title === undefined || row.updatedAt === undefined) continue;
+      summaries.push({
+        sessionId: row.sessionId,
+        title: row.title,
+        mode: 'work',
+        updatedAt: row.updatedAt,
+      });
+      known.add(row.sessionId);
+    }
+    return summaries.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
 
-  async openSession(payload: InvokeRequestOf<'lingyi:session:open'>): Promise<SessionView> {
-    const session = await this.mustSession(payload.sessionId);
+  async openSession(payload: InvokeRequestOf<'capyagent:session:open'>): Promise<SessionView> {
+    const session = (await this.loadSessions()).find(
+      (entry) => entry.sessionId === payload.sessionId,
+    );
+    if (session === undefined) {
+      const work = await new WorkSessionStore(this.dataRoot).load(payload.sessionId);
+      if (work === undefined) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `会话不存在：${payload.sessionId}`);
+      }
+      return this.openWorkSessionView(work);
+    }
+    return this.openStoredSessionView(session);
+  }
+
+  async resumeSession(
+    payload: InvokeRequestOf<'capyagent:session:resume'>,
+  ): Promise<InvokeResponseOf<'capyagent:session:resume'>> {
+    return this.restoreView(payload.sessionId, payload.runId);
+  }
+
+  /** T16 authoritative restore view for GUI/Work sessions; read-only and side-effect free. */
+  private async restoreView(
+    sessionId: string,
+    runId: string,
+  ): Promise<InvokeResponseOf<'capyagent:session:resume'>> {
+    const context = await this.restoreContextOf(sessionId, runId);
+    const view = await restoreSession(sessionId, runId, {
+      dataRoot: this.dataRoot,
+      clock: this.clock,
+      ...(context.workspace === undefined ? {} : { workspace: context.workspace }),
+      ...(context.probe === undefined ? {} : { probe: context.probe }),
+    });
+    return resumeViewSchema.parse(view);
+  }
+
+  /** Work runs rebuild their workspace digest from the persisted chosen folder, then re-probe. */
+  private async restoreContextOf(
+    sessionId: string,
+    runId: string,
+  ): Promise<{
+    workspace?: WorkspaceContext;
+    probe?: { run(args: { workspace: WorkspaceContext; signal: AbortSignal }): Promise<void> };
+  }> {
+    const active = this.activeRuns.get(runId);
+    let workspaceRoot = active?.sessionId === sessionId ? active.workspace?.root : undefined;
+    if (workspaceRoot === undefined) {
+      try {
+        const sessions = await this.loadSessions();
+        const session = sessions.find((entry) => entry.sessionId === sessionId);
+        workspaceRoot = session?.runExtras[runId]?.workspaceRoot;
+      } catch {
+        return {};
+      }
+    }
+    if (workspaceRoot === undefined) return {};
+    const workspace = workspaceContextSchema.parse({
+      root: workspaceRoot,
+      cwd: workspaceRoot,
+      allowedRoots: [workspaceRoot],
+    });
+    return {
+      workspace,
+      probe: {
+        run: async ({ workspace: target, signal }) => {
+          if (signal.aborted) throw signal.reason;
+          for (const root of target.allowedRoots) {
+            const checked = await checkWorkspacePath(root);
+            if (!checked.ok || checked.path !== root) {
+              throw new CapyAgentError(
+                ERROR.ENVIRONMENT_UNSUPPORTED,
+                `工作区不可用：${checked.reason ?? 'unknown'}`,
+                { detail: 'workspace_unavailable' },
+              );
+            }
+          }
+          if (signal.aborted) throw signal.reason;
+        },
+      },
+    };
+  }
+
+  private async openStoredSessionView(session: StoredSession): Promise<SessionView> {
     // 重开窗口时用真实快照恢复运行卡；探测/绑定阶段还没有进度，就先不开卡，
     // 由事件流建立，避免伪造一份空报告。
     const active = [...this.activeRuns.values()].find(
@@ -1294,7 +1864,7 @@ export class RealGuiService implements GuiService {
       session.runs.map(async (run) => {
         const extras = session.runExtras[run.runId];
         const terminated = extras?.terminated;
-        // 已完成运行：只读重建所需的终止信息与冻结预算随摘要返回（Issue #82）。
+        // 已完成运行：只读重建所需的终止信息与最终用量随摘要返回（Issue #82）。
         const frozen =
           terminated === undefined
             ? {}
@@ -1306,7 +1876,10 @@ export class RealGuiService implements GuiService {
         if (run.terminal !== undefined || terminated !== undefined || run.runId === active?.runId) {
           return { ...run, ...frozen };
         }
-        return { ...run, recovery: await this.recoveryOf(run.runId, run.mode) };
+        return {
+          ...run,
+          recovery: await this.recoveryOf(session.sessionId, run.runId, run.mode),
+        };
       }),
     );
     return {
@@ -1318,52 +1891,104 @@ export class RealGuiService implements GuiService {
     };
   }
 
-  /** 只读 checkpoint，为重启后的运行卡给出可重建状态；损坏不影响会话打开。 */
-  private async recoveryOf(runId: string, mode: SessionRecordRun['mode']): Promise<RunRecovery> {
-    let checkpoint: RunCheckpoint | null;
+  private async openWorkSessionView(session: WorkSession): Promise<SessionView> {
+    const active = [...this.activeRuns.values()].find(
+      (entry) => entry.sessionId === session.sessionId,
+    );
+    const activeRun = active === undefined ? undefined : this.liveSnapshotOf(active);
+    const items: ConversationItem[] = session.items.map((item) =>
+      conversationItemSchema.parse(item.kind === 'user_goal' ? { ...item, mode: 'work' } : item),
+    );
+    const runs = await Promise.all(
+      session.runs.map(async (run) => {
+        const extras = session.runExtras[run.runId];
+        const base = {
+          runId: run.runId,
+          mode: 'work' as const,
+          startedAt: run.startedAt,
+          ...(run.terminal === undefined ? {} : { terminal: run.terminal }),
+        };
+        if (
+          run.terminal !== undefined ||
+          extras?.terminated !== undefined ||
+          run.runId === active?.runId
+        ) {
+          return base;
+        }
+        return {
+          ...base,
+          recovery: await this.recoveryOf(session.sessionId, run.runId, 'work'),
+        };
+      }),
+    );
+    const lastRun = runs.at(-1);
+    return {
+      session: {
+        sessionId: session.sessionId,
+        title: session.title.length > 0 ? session.title : session.sessionId,
+        mode: 'work',
+        ...(lastRun === undefined
+          ? {}
+          : {
+              lastRun: {
+                runId: lastRun.runId,
+                ...(lastRun.terminal === undefined ? {} : { terminal: lastRun.terminal }),
+                at: lastRun.startedAt,
+              },
+            }),
+        updatedAt: session.updatedAt,
+      },
+      items,
+      runs,
+      candidates: await this.candidateViews(),
+      ...(activeRun === undefined ? {} : { activeRun }),
+    };
+  }
+
+  /** 只读恢复分类，为重启后的运行卡给出可重建状态；损坏不影响会话打开。 */
+  private async recoveryOf(
+    sessionId: string,
+    runId: string,
+    mode: SessionRecordRun['mode'],
+  ): Promise<RunRecovery> {
+    let view: InvokeResponseOf<'capyagent:session:resume'>;
     try {
-      checkpoint = await this.checkpointStore.read(runId);
+      view = await this.restoreView(sessionId, runId);
     } catch {
       return { available: false, pendingSideEffects: [], blockedReason: 'checkpoint_invalid' };
     }
-    if (checkpoint === null) {
+    const resumedFrom = view.resumedFrom ?? view.checkpoint?.traceSeq;
+    const base = {
+      ...(resumedFrom === undefined ? {} : { resumedFrom }),
+      ...(view.workflowRef === undefined ? {} : { workflowRef: view.workflowRef }),
+      pendingSideEffects: [...view.pendingSideEffects],
+    };
+    if (view.status === 'ready') {
+      if (mode !== 'explore' && mode !== 'rerun') {
+        return { ...base, available: false, blockedReason: 'mode_unwired' };
+      }
+      return { ...base, available: true };
+    }
+    if (view.status === 'terminal') {
       return { available: false, pendingSideEffects: [], blockedReason: 'checkpoint_missing' };
     }
-    if (
-      checkpoint.schemaVersion !== 1 ||
-      checkpoint.mode !== mode ||
-      ledgerDigest(checkpoint.ledger) !== checkpoint.ledgerHash
-    ) {
-      return {
-        available: false,
-        resumedFrom: checkpoint.traceSeq,
-        pendingSideEffects: [],
-        blockedReason: 'checkpoint_invalid',
-      };
+    if (view.status === 'missing') {
+      return { ...base, available: false, blockedReason: 'checkpoint_missing' };
     }
-    const seen = new Set<string>();
-    const pendingSideEffects = [
-      ...checkpoint.pendingSideEffects,
-      ...checkpoint.ledger.pendingSideEffects,
-    ].filter((effect) => {
-      if (effect.confirmation !== 'pending') return false;
-      const key = `${effect.stepId}\u0000${effect.actionDigest}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    const base = {
-      resumedFrom: checkpoint.traceSeq,
-      ...(checkpoint.workflowRef === undefined ? {} : { workflowRef: checkpoint.workflowRef }),
-      pendingSideEffects,
-    };
-    if (pendingSideEffects.length > 0) {
+    if (view.pendingSideEffects.length > 0 || view.blockedReason === 'pending_side_effect') {
       return { ...base, available: false, blockedReason: 'pending_side_effect' };
     }
-    if (checkpoint.mode !== 'explore' && checkpoint.mode !== 'rerun') {
-      return { ...base, available: false, blockedReason: 'mode_unwired' };
+    if (view.blockedReason === 'action_outcome_unknown' || view.pendingActions.length > 0) {
+      return { ...base, available: false, blockedReason: 'pending_side_effect' };
     }
-    return { ...base, available: true };
+    if (
+      view.blockedReason === 'checkpoint_missing' ||
+      view.blockedReason === 'session_missing' ||
+      view.blockedReason === 'run_missing'
+    ) {
+      return { ...base, available: false, blockedReason: 'checkpoint_missing' };
+    }
+    return { ...base, available: false, blockedReason: 'checkpoint_invalid' };
   }
 
   async submitGoal(payload: GoalSubmitRequest): Promise<GoalAcceptance> {
@@ -1375,22 +2000,22 @@ export class RealGuiService implements GuiService {
         mode: payload.mode,
         ...(payload.workflowRef === undefined ? {} : { workflowRef: payload.workflowRef }),
         ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
-        ...(payload.budget === undefined ? {} : { budget: payload.budget }),
         ...(payload.workspaceRoot === undefined ? {} : { workspaceRoot: payload.workspaceRoot }),
+        ...(payload.planMode === undefined ? {} : { planMode: payload.planMode }),
       }),
     );
     return started.acceptance;
   }
 
   checkWorkspace(
-    payload: InvokeRequestOf<'lingyi:workspace:check'>,
+    payload: InvokeRequestOf<'capyagent:workspace:check'>,
   ): Promise<WorkspaceCheckResponse> {
     return checkWorkspacePath(payload.path);
   }
 
   async chooseWorkspace(
-    _payload: InvokeRequestOf<'lingyi:workspace:choose'>,
-  ): Promise<InvokeResponseOf<'lingyi:workspace:choose'>> {
+    _payload: InvokeRequestOf<'capyagent:workspace:choose'>,
+  ): Promise<InvokeResponseOf<'capyagent:workspace:choose'>> {
     const choose = this.chooseWorkspaceDialog;
     if (choose === undefined) return {};
     const chosen = await choose();
@@ -1398,8 +2023,8 @@ export class RealGuiService implements GuiService {
   }
 
   async choosePath(
-    payload: InvokeRequestOf<'lingyi:path:choose'>,
-  ): Promise<InvokeResponseOf<'lingyi:path:choose'>> {
+    payload: InvokeRequestOf<'capyagent:path:choose'>,
+  ): Promise<InvokeResponseOf<'capyagent:path:choose'>> {
     const choose = this.choosePathDialog;
     if (choose === undefined) return {};
     const chosen = await choose(payload.kind, payload.title);
@@ -1409,8 +2034,8 @@ export class RealGuiService implements GuiService {
   /* -------------------------------------------------------------------- record */
 
   async startRecording(
-    payload: InvokeRequestOf<'lingyi:record:start'>,
-  ): Promise<InvokeResponseOf<'lingyi:record:start'>> {
+    payload: InvokeRequestOf<'capyagent:record:start'>,
+  ): Promise<InvokeResponseOf<'capyagent:record:start'>> {
     const entry = await this.beginRecording({
       goalText: payload.goalText ?? 'manual recording',
       ...(payload.taskGoalType === undefined ? {} : { taskGoalType: payload.taskGoalType }),
@@ -1423,8 +2048,8 @@ export class RealGuiService implements GuiService {
    * 同一个错误），界面重试不会产生第二份 trace 或“录制不存在”的假失败。
    */
   async stopRecording(
-    payload: InvokeRequestOf<'lingyi:record:stop'>,
-  ): Promise<InvokeResponseOf<'lingyi:record:stop'>> {
+    payload: InvokeRequestOf<'capyagent:record:stop'>,
+  ): Promise<InvokeResponseOf<'capyagent:record:stop'>> {
     const entry = this.activeRecordings.get(payload.recordingId);
     if (entry !== undefined) {
       entry.stopping ??= this.finishRecording(entry);
@@ -1432,7 +2057,7 @@ export class RealGuiService implements GuiService {
     }
     const outcome = this.recordOutcomes.get(payload.recordingId);
     if (outcome === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `录制不存在或已结束：${payload.recordingId}`,
       );
@@ -1443,8 +2068,8 @@ export class RealGuiService implements GuiService {
 
   /** 真实状态：只报主进程记得的录制，不推断磁盘上可能存在的文件。 */
   async recordingStatus(
-    payload: InvokeRequestOf<'lingyi:record:status'>,
-  ): Promise<InvokeResponseOf<'lingyi:record:status'>> {
+    payload: InvokeRequestOf<'capyagent:record:status'>,
+  ): Promise<InvokeResponseOf<'capyagent:record:status'>> {
     if (payload.recordingId !== undefined) {
       const active = this.activeRecordings.get(payload.recordingId);
       if (active !== undefined) {
@@ -1532,21 +2157,21 @@ export class RealGuiService implements GuiService {
     const config = await this.configOrThrow();
     const running = [...this.activeRecordings.values()][0];
     if (running !== undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `已有录制进行中：${running.recordingId}，请先停止再开始新的录制`,
       );
     }
     const binding = this.rawBinding;
     if (binding === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         '尚未绑定窗口：请先选择目标窗口并绑定，再开始录制',
       );
     }
     const platform = this.recordingSeams.platform ?? process.platform;
     if (platform !== 'win32') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.ENVIRONMENT_UNSUPPORTED,
         `被动录制需要 Windows 低级钩子；当前平台是 ${platform}`,
         { detail: 'input_hook_unavailable' },
@@ -1556,7 +2181,7 @@ export class RealGuiService implements GuiService {
     const device = await this.deviceOrCreate();
     const capture = device.screenshot?.bind(device);
     if (capture === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.ENVIRONMENT_UNSUPPORTED,
         '未接线：当前设备端口不提供截图，无法录制',
         { detail: 'unwired' },
@@ -1569,7 +2194,7 @@ export class RealGuiService implements GuiService {
       ((target: WindowBinding) => this.readGameIntegrity(target));
     const gameIntegrity = await readIntegrity(binding);
     if (gameIntegrity === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.ENVIRONMENT_UNSUPPORTED,
         '读不到目标进程的完整性级别；录制环境指纹会不完整',
         { detail: 'integrity_unreadable' },
@@ -1622,6 +2247,7 @@ export class RealGuiService implements GuiService {
       onStarted: (control) => startedControl.resolve(control),
     };
 
+    if (this.closing) throw new CapyAgentError(ERROR.DEVICE_CANCELLED, '应用正在退出');
     const recorder =
       this.recordingSeams.createRecorder?.(options) ?? new WindowsInputRecorder(options);
     const done = recorder.record();
@@ -1645,8 +2271,10 @@ export class RealGuiService implements GuiService {
     return entry;
   }
 
-  private finishRecording(entry: ActiveRecording): Promise<InvokeResponseOf<'lingyi:record:stop'>> {
-    const finish = async (): Promise<InvokeResponseOf<'lingyi:record:stop'>> => {
+  private finishRecording(
+    entry: ActiveRecording,
+  ): Promise<InvokeResponseOf<'capyagent:record:stop'>> {
+    const finish = async (): Promise<InvokeResponseOf<'capyagent:record:stop'>> => {
       try {
         const control = await entry.stopControl;
         await control.stop();
@@ -1685,13 +2313,13 @@ export class RealGuiService implements GuiService {
 
   /**
    * 已发布 Workflow 的解析入口：缺失、非当前版本、哈希不符都在受理前显式失败。
-   * 复跑的 goal、断言与默认预算全部来自这一份 Workflow。
+   * 复跑的目标与断言都来自这一份 Workflow。
    */
   private async requireRerunWorkflow(
     ref: WorkflowRef | undefined,
   ): Promise<{ workflow: Workflow; workflowRef: WorkflowRef }> {
     if (ref === undefined) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '复跑缺少 workflowRef');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '复跑缺少 workflowRef');
     }
     return { workflow: await this.resolveWorkflow(ref), workflowRef: ref };
   }
@@ -1701,22 +2329,23 @@ export class RealGuiService implements GuiService {
    * `finishRun` 都在这里装配。调用方必须先通过 `startReserved` 取得启动名额。
    *
    * `mode='rerun'` 只换执行体（Workflow replay）与请求来源（Workflow 自身的
-   * goal/断言/预算），运行装配与 explore 完全共用。
+   * goal/断言），运行装配与 explore 完全共用。
    */
   private async beginRun(input: {
     readonly text: string;
     readonly mode: GoalSubmitRequest['mode'];
     readonly workflowRef?: WorkflowRef;
     readonly sessionId?: string;
-    readonly budget?: BudgetPolicy;
     /** `work` only: the folder the user chose in the composer. */
     readonly workspaceRoot?: string;
     readonly runId?: string;
     /** 从该 checkpoint 重建；会话与运行记录必须已经存在（Issue #40）。 */
     readonly resume?: RunCheckpoint;
+    /** Start in read-only plan mode with a visible draft. */
+    readonly planMode?: boolean;
   }): Promise<{ acceptance: GoalAcceptance; done: Promise<LoopResult> }> {
     if (input.mode !== 'explore' && input.mode !== 'rerun' && input.mode !== 'work') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         '未接线：仅 explore/rerun/work 进入运行循环；录制请用 record:start',
         { detail: 'unwired' },
@@ -1726,34 +2355,10 @@ export class RealGuiService implements GuiService {
       input.resume !== undefined &&
       (input.runId === undefined || input.sessionId === undefined)
     ) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         '从 checkpoint 重建需要原 runId 与 sessionId',
       );
-    }
-
-    // The folder is checked before any session/run record exists: a rejected
-    // workspace must not leave a phantom round in the conversation.
-    let workspace: WorkspaceContext | undefined;
-    if (input.mode === 'work') {
-      if (input.workspaceRoot === undefined) {
-        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'work 需要选择工作区', {
-          detail: 'workspaceRoot',
-        });
-      }
-      const checked = await checkWorkspacePath(input.workspaceRoot);
-      if (!checked.ok || checked.path === undefined) {
-        throw new LingyiError(
-          ERROR.ENVIRONMENT_UNSUPPORTED,
-          `工作区不可用：${checked.reason ?? 'unknown'}`,
-          { detail: 'workspace_unavailable' },
-        );
-      }
-      workspace = workspaceContextSchema.parse({
-        root: checked.path,
-        cwd: checked.path,
-        allowedRoots: [checked.path],
-      });
     }
 
     const rerun =
@@ -1770,11 +2375,49 @@ export class RealGuiService implements GuiService {
       windowConfig = await this.configOrThrow();
       config = windowConfig;
     }
+    let modelSnapshot: AuthorityRunConfig | undefined;
+    if (rerun === undefined) {
+      const authority = await this.modelAuthority();
+      const view = await authority.read();
+      if (view.rev > 0 || view.hasKey) modelSnapshot = await authority.snapshot(view.rev);
+    }
     const sequence = ++this.runSequence;
     const session: StoredSession =
       input.sessionId === undefined
         ? this.newSession(input.text, input.mode, sequence)
         : this.mustSessionIn(sessions, input.sessionId);
+
+    // 未指定目录不等于授权应用数据根。只复用当前会话的子目录，不沿用上次手选的项目。
+    let workspace: WorkspaceContext | undefined;
+    if (input.mode === 'work') {
+      let root = input.workspaceRoot;
+      if (root === undefined) {
+        assertSafeSegment(session.sessionId, 'sessionId');
+        await mkdir(this.dataRoot, { recursive: true });
+        root = path.join(await realpath(this.dataRoot), `work-${session.sessionId}`);
+        await mkdir(root, { recursive: true, mode: 0o700 });
+        if ((await realpath(root)) !== root) {
+          throw new CapyAgentError(ERROR.ENVIRONMENT_UNSUPPORTED, '会话工作区指向其他目录');
+        }
+      }
+      const checked = await checkWorkspacePath(root);
+      if (
+        !checked.ok ||
+        checked.path === undefined ||
+        ((input.workspaceRoot === undefined || input.resume !== undefined) && checked.path !== root)
+      ) {
+        throw new CapyAgentError(
+          ERROR.ENVIRONMENT_UNSUPPORTED,
+          `工作区不可用：${checked.reason ?? '路径已变更'}`,
+          { detail: 'workspace_unavailable' },
+        );
+      }
+      workspace = workspaceContextSchema.parse({
+        root: checked.path,
+        cwd: checked.path,
+        allowedRoots: [checked.path],
+      });
+    }
 
     const history =
       input.mode === 'work' && input.resume === undefined
@@ -1787,8 +2430,6 @@ export class RealGuiService implements GuiService {
       input.resume === undefined
         ? this.nowIso()
         : (session.runExtras[runId]?.startedAt ?? this.nowIso());
-    // 复跑花的是步数而不是 token：没有请求预算时用 rerun 默认，不套 explore 的模型预算。
-    const budget = input.budget ?? (rerun === undefined ? config.budget : DEFAULT_RERUN_BUDGET);
     const goalText = rerun === undefined ? input.text : rerun.workflow.name;
     const goalAssertions =
       input.mode === 'work'
@@ -1809,7 +2450,9 @@ export class RealGuiService implements GuiService {
       cardRef: { cardType: 'run', id: runId },
     };
 
+    await this.ensurePolicyLoaded();
     this.broker.createRun(runId);
+    const allowedRoots = workspace?.allowedRoots ?? config.allowRoots;
     let gate: GuiAuthorizationGate;
     gate = new GuiAuthorizationGate({
       runId,
@@ -1817,7 +2460,78 @@ export class RealGuiService implements GuiService {
       emit: (event) => this.emitRunEvent(gate, event),
       state: () => this.broker.lastState(runId),
       now: () => this.nowIso(),
+      clock: this.clock,
+      mode: this.policyMode,
+      scope: defaultScopeForRoots(allowedRoots),
+      rules: this.policyRules,
+      recheck: (effect) => {
+        const until = Date.parse(effect.expiresAt);
+        if (!Number.isFinite(until) || this.clock.now() >= until) return false;
+        if (
+          effect.workspace !== undefined &&
+          effect.workspace.trim().length > 0 &&
+          allowedRoots.length > 0 &&
+          !isPathInsideRoots(effect.workspace, allowedRoots)
+        ) {
+          return false;
+        }
+        return true;
+      },
+      onRuleCreated: () => {
+        void this.persistPolicy().catch(() => undefined);
+      },
+      onStop: () => {
+        this.activeRuns.get(runId)?.controller.cancel();
+      },
     });
+    let planMode: PlanModeController | undefined;
+    let planId: string | undefined;
+    if (input.planMode === true) {
+      const raw = this.rawBinding;
+      const target =
+        raw === undefined
+          ? null
+          : {
+              bindingId: raw.bindingId,
+              hwndHex: raw.hwndHex,
+              pid: raw.pid,
+              ...(raw.processStartedAt === undefined
+                ? {}
+                : { processStartedAt: raw.processStartedAt }),
+            };
+      planMode = new PlanModeController({
+        context: {
+          sessionId: session.sessionId,
+          target,
+          scope: defaultScopeForRoots(allowedRoots, gate.scopeRev),
+          configRev: modelSnapshot?.rev ?? 0,
+        },
+        clock: this.clock,
+        authorization: gate.planAuthorization(),
+        events: {
+          emit: (event) => {
+            void this.appendPlanEvent(event);
+          },
+        },
+        confirmationIdFactory: () => `plan-confirm-${randomUUID()}`,
+      });
+      const draft = planMode.createDraft({
+        goal: input.text,
+        assumptions: [],
+        steps: [
+          {
+            id: 'investigate',
+            dependsOn: [],
+            effects: [],
+            verify: 'Read-only investigation reviewed before execution',
+            rollback: 'No changes before execution',
+          },
+        ],
+      });
+      planId = draft.id;
+      this.planControllers.push(planMode);
+      await this.persistPlan(draft);
+    }
     const controller = new RunController({
       clock: this.clock,
       run: (args) => this.executeActiveRun(args),
@@ -1836,13 +2550,12 @@ export class RealGuiService implements GuiService {
         goal: { text: input.text, taskGoalType: 'work' },
         params: {},
         authorizationRefs: [],
-        budget,
         modelProfileId: 'gui-runtime',
       });
     } else {
       const window = windowConfig;
       if (window === undefined) {
-        throw new LingyiError(ERROR.IPC_INTERNAL_ERROR, '窗口运行缺少 gui-runtime.json');
+        throw new CapyAgentError(ERROR.IPC_INTERNAL_ERROR, '窗口运行缺少 gui-runtime.json');
       }
       request =
         rerun === undefined
@@ -1856,7 +2569,6 @@ export class RealGuiService implements GuiService {
               params: {},
               goalAssertions: [...window.goalAssertions],
               authorizationRefs: [],
-              budget,
               modelProfileId: 'gui-runtime',
             })
           : buildRerunRequest({
@@ -1865,7 +2577,6 @@ export class RealGuiService implements GuiService {
               sessionId: session.sessionId,
               windowBindingId: 'gui-pending-binding',
               gameProfileRef: window.gameProfileRef,
-              budget,
             });
     }
 
@@ -1879,9 +2590,10 @@ export class RealGuiService implements GuiService {
       ...(history === undefined ? {} : { history }),
       goalText,
       goalAssertions,
-      budget,
+      ...(modelSnapshot === undefined ? {} : { modelSnapshot }),
       ...(rerun === undefined ? {} : { rerun }),
       ...(input.resume === undefined ? {} : { resume: input.resume }),
+      ...(planMode === undefined ? {} : { planMode }),
       gate,
       controller,
       stopActions: [],
@@ -1905,6 +2617,7 @@ export class RealGuiService implements GuiService {
                 ...(windowConfig === undefined
                   ? {}
                   : { gameProfileRef: windowConfig.gameProfileRef }),
+                ...(workspace === undefined ? {} : { workspaceRoot: workspace.root }),
                 goalText,
               },
             },
@@ -1924,6 +2637,7 @@ export class RealGuiService implements GuiService {
                     ? {}
                     : { gameProfileRef: windowConfig.gameProfileRef }),
                 }),
+                ...(workspace === undefined ? {} : { workspaceRoot: workspace.root }),
                 resumedFrom: input.resume.traceSeq,
               },
             },
@@ -1933,6 +2647,17 @@ export class RealGuiService implements GuiService {
     await this.commitSession(updated);
 
     this.activeRuns.set(runId, active);
+    try {
+      await this.pluginHost.beginRun({
+        runId,
+        agentId: 'main',
+        stepId: 'run-start',
+        scopeRev: gate.scopeRev,
+      });
+    } catch {
+      // Provider beginRun hook failures are surfaced by the hook outcome on
+      // invocation; the run itself proceeds fail-closed at tool time.
+    }
     let handle: RunHandle;
     try {
       handle = controller.start({
@@ -1975,6 +2700,7 @@ export class RealGuiService implements GuiService {
         sessionId: session.sessionId,
         messageId,
         runId,
+        ...(planId === undefined ? {} : { planId }),
         accepted: true,
       },
       done,
@@ -1988,11 +2714,32 @@ export class RealGuiService implements GuiService {
   }): Promise<LoopResult> {
     const active = this.activeRuns.get(args.runId);
     if (active === undefined) {
-      throw new LingyiError(ERROR.IPC_INTERNAL_ERROR, '运行上下文丢失');
+      throw new CapyAgentError(ERROR.IPC_INTERNAL_ERROR, '运行上下文丢失');
     }
     const outcome = await this.executor({
       runId: args.runId,
       sessionId: active.sessionId,
+      guiWindow: {
+        previous: this.workWindows.get(active.sessionId)?.identity,
+        update: (target) => {
+          if (this.closing || this.activeRuns.get(args.runId) !== active) return;
+          if (!target) {
+            this.workWindows.delete(active.sessionId);
+            return;
+          }
+          const { identity, binding } = target;
+          this.workWindows.set(active.sessionId, {
+            identity,
+            binding: {
+              windowTitle: binding.title,
+              windowClass: binding.className,
+              clientArea: binding.clientArea,
+              dpi: binding.dpi,
+              windowMode: binding.windowMode,
+            },
+          });
+        },
+      },
       mode: active.mode,
       goalText: active.goalText,
       taskGoalType:
@@ -2002,14 +2749,28 @@ export class RealGuiService implements GuiService {
             ? (active.config as GuiRuntimeConfig).taskGoalType
             : 'workflow_rerun',
       goalAssertions: active.goalAssertions,
-      budget: active.budget,
       config: active.config,
+      ...(active.modelSnapshot === undefined ? {} : { modelSnapshot: active.modelSnapshot }),
       ...(active.workspace === undefined ? {} : { workspace: active.workspace }),
       ...(active.history === undefined ? {} : { history: active.history }),
       ...(active.rerun === undefined ? {} : { rerun: active.rerun }),
       ...(active.resume === undefined ? {} : { resume: active.resume }),
+      ...(active.planMode === undefined ? {} : { planMode: active.planMode }),
+      pluginHost: this.pluginHost,
       events: {
         emit: (event: RunEvent) => {
+          // 执行器还可能在写报告、关闭设备时失败，不能先把卡片冻结为成功。
+          if (event.type === 'run.ended') {
+            active.endStepId = event.stepId;
+            return;
+          }
+          if (active.mode === 'work' && event.type === 'decision.ready') {
+            if (event.source === 'model' && event.action.kind === 'done') {
+              active.reply = sanitizeSummaryText(redactSensitiveText(event.action.reason)).text;
+            } else {
+              delete active.reply;
+            }
+          }
           this.emitRunEvent(active.gate, event);
         },
       },
@@ -2027,34 +2788,36 @@ export class RealGuiService implements GuiService {
 
   /** 同步占用启动名额：定时与手动同时到达时后到者立刻得到 RUN_ALREADY_ACTIVE。 */
   private startReserved<T>(work: () => Promise<T>): Promise<T> {
-    if (this.pendingStarts > 0 || this.activeRuns.size > 0) {
-      throw new LingyiError(ERROR.RUN_ALREADY_ACTIVE, '已有运行在进行，停止后才能启动新目标');
+    if (this.closing) throw new CapyAgentError(ERROR.DEVICE_CANCELLED, '应用正在退出');
+    if (this.starting || this.activeRuns.size > 0) {
+      throw new CapyAgentError(ERROR.RUN_ALREADY_ACTIVE, '已有运行在进行，停止后才能启动新目标');
     }
-    this.pendingStarts += 1;
-    return work().finally(() => {
-      this.pendingStarts = Math.max(0, this.pendingStarts - 1);
+    const starting = work().finally(() => {
+      this.starting = undefined;
     });
+    this.starting = starting;
+    return starting;
   }
 
   async subscribeRun(
-    payload: InvokeRequestOf<'lingyi:run:subscribe'>,
-  ): Promise<InvokeResponseOf<'lingyi:run:subscribe'>> {
+    payload: InvokeRequestOf<'capyagent:run:subscribe'>,
+  ): Promise<InvokeResponseOf<'capyagent:run:subscribe'>> {
     if (!this.broker.hasRun(payload.runId)) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在或已被清理');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在或已被清理');
     }
     return this.broker.subscribe(payload.runId, payload.fromSeq);
   }
 
   async runSnapshot(
-    payload: InvokeRequestOf<'lingyi:run:snapshot'>,
-  ): Promise<InvokeResponseOf<'lingyi:run:snapshot'>> {
+    payload: InvokeRequestOf<'capyagent:run:snapshot'>,
+  ): Promise<InvokeResponseOf<'capyagent:run:snapshot'>> {
     // 运行中：报告取循环最近一次发布的进度，事件水位/近期事件取代理，
     // 状态取事件流的最新值（进度只在安全点发布，事件更及时）。
     const active = this.activeRuns.get(payload.runId);
     if (active !== undefined) {
       const live = this.liveSnapshotOf(active);
       if (live === undefined) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_PARAM_INVALID,
           '运行尚未产生快照（绑定/探测阶段），请稍后再取',
         );
@@ -2064,27 +2827,30 @@ export class RealGuiService implements GuiService {
 
     const session = await this.findRunSession(payload.runId);
     if (session === undefined) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在');
     }
     const extras = session.runExtras[payload.runId];
     if (extras === undefined || extras.terminated === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         '运行尚未结束，报告未生成（运行中请按事件流重建卡片）',
       );
     }
     if (!this.broker.hasRun(payload.runId)) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行事件已超出内存窗口，无法重建快照');
+      throw new CapyAgentError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        '运行事件已超出内存窗口，无法重建快照',
+      );
     }
 
     if (extras.terminated.tracePath === undefined) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行没有生成 Trace，无法生成报告');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '运行没有生成 Trace，无法生成报告');
     }
 
     const recent = this.broker.recent(payload.runId);
     const started = recent.find((entry) => entry.event.type === 'run.started');
     if (started === undefined || started.event.type !== 'run.started') {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '缺少 run.started，无法生成报告');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '缺少 run.started，无法生成报告');
     }
 
     const steps = this.stepCounts(payload.runId, extras.terminated.steps);
@@ -2135,11 +2901,11 @@ export class RealGuiService implements GuiService {
    * 活跃运行的 Trace 边写边读，读取器会忽略未提交的尾行。
    */
   async runEvidence(
-    payload: InvokeRequestOf<'lingyi:run:evidence'>,
-  ): Promise<InvokeResponseOf<'lingyi:run:evidence'>> {
+    payload: InvokeRequestOf<'capyagent:run:evidence'>,
+  ): Promise<InvokeResponseOf<'capyagent:run:evidence'>> {
     const session = await this.findRunSession(payload.runId);
     if (session === undefined) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在');
     }
     const tracePath =
       session.runExtras[payload.runId]?.terminated?.tracePath ??
@@ -2166,14 +2932,14 @@ export class RealGuiService implements GuiService {
     };
   }
 
-  async stopRun(payload: InvokeRequestOf<'lingyi:run:stop'>): Promise<StopReceipt> {
+  async stopRun(payload: InvokeRequestOf<'capyagent:run:stop'>): Promise<StopReceipt> {
     // 幂等先于回执生成：第二次 stop 必须返回第一次的时间戳与边界，不能换新值。
     const recorded = this.stopReceipts.get(payload.runId);
     if (recorded !== undefined) return recorded;
 
     const active = this.activeRuns.get(payload.runId);
     if (active === undefined) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在或已经停止');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在或已经停止');
     }
     if (active.stopReceipt !== undefined) {
       this.stopReceipts.set(payload.runId, active.stopReceipt);
@@ -2204,9 +2970,16 @@ export class RealGuiService implements GuiService {
    * 回执的 `boundary` 描述注入时运行处在哪个边界，供界面说明「何时生效」。
    */
   async correctRun(
-    payload: InvokeRequestOf<'lingyi:run:correct'>,
-  ): Promise<InvokeResponseOf<'lingyi:run:correct'>> {
+    payload: InvokeRequestOf<'capyagent:run:correct'>,
+  ): Promise<InvokeResponseOf<'capyagent:run:correct'>> {
     const active = await this.activeRunOrThrow(payload.runId);
+    if (
+      active.endStepId !== undefined ||
+      active.stopReceipt ||
+      terminalStateSchema.safeParse(this.broker.lastState(payload.runId)).success
+    ) {
+      throw new CapyAgentError(ERROR.RUN_TRANSITION_INVALID, '运行正在收尾，纠正尚未发送');
+    }
     const boundary = this.correctionBoundary(payload.runId);
     const accepted = active.controller.correct({
       text: payload.text,
@@ -2214,24 +2987,33 @@ export class RealGuiService implements GuiService {
       ...(payload.refs === undefined ? {} : { refs: [...payload.refs] }),
     });
     if (!accepted) {
-      throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，纠正未被接受');
+      throw new CapyAgentError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，纠正未被接受');
     }
     return { accepted, boundary, effectAt: 'next_decision' };
   }
 
   /** 立即中断当前步骤；四种结果由循环回填的运行内状态判定（TRD §4.3）。 */
   async interruptStep(
-    payload: InvokeRequestOf<'lingyi:run:interruptStep'>,
-  ): Promise<InvokeResponseOf<'lingyi:run:interruptStep'>> {
+    payload: InvokeRequestOf<'capyagent:run:interruptStep'>,
+  ): Promise<InvokeResponseOf<'capyagent:run:interruptStep'>> {
     const active = await this.activeRunOrThrow(payload.runId);
     return active.controller.cancelStep({ immediate: true });
   }
 
+  /** Queue cancellation of one subagent in the active run. */
+  async cancelWorker(
+    payload: InvokeRequestOf<'capyagent:run:cancelWorker'>,
+  ): Promise<InvokeResponseOf<'capyagent:run:cancelWorker'>> {
+    const active = this.activeRuns.get(payload.runId);
+    if (active === undefined) return { accepted: false };
+    return { accepted: active.controller.cancelWorker(payload.agentId) };
+  }
+
   /** 暂停在下一个安全点生效并写 checkpoint；重复调用幂等。 */
-  async pauseRun(payload: InvokeRequestOf<'lingyi:run:pause'>): Promise<null> {
+  async pauseRun(payload: InvokeRequestOf<'capyagent:run:pause'>): Promise<null> {
     const active = await this.activeRunOrThrow(payload.runId);
     if (!active.controller.pause()) {
-      throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法暂停');
+      throw new CapyAgentError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法暂停');
     }
     return null;
   }
@@ -2241,66 +3023,113 @@ export class RealGuiService implements GuiService {
    * checkpoint 重建（`rebuilt`）。两者都不在待确认副作用未清除时放行。
    */
   async resumeRun(
-    payload: InvokeRequestOf<'lingyi:run:resume'>,
-  ): Promise<InvokeResponseOf<'lingyi:run:resume'>> {
+    payload: InvokeRequestOf<'capyagent:run:resume'>,
+  ): Promise<InvokeResponseOf<'capyagent:run:resume'>> {
     const active = this.activeRuns.get(payload.runId);
     if (active !== undefined) {
       if (payload.fromCheckpoint === true) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_PARAM_INVALID,
           '运行仍在进行；从 checkpoint 重建前请先停止当前运行',
         );
       }
       const pending = active.controller.snapshot()?.pendingSideEffects ?? [];
       if (pending.length > 0) {
-        throw new LingyiError(ERROR.RUN_RESUME_BLOCKED, '存在待确认副作用，恢复被阻断', {
+        throw new CapyAgentError(ERROR.RUN_RESUME_BLOCKED, '存在待确认副作用，恢复被阻断', {
           detail: pending.map((effect) => effect.stepId).join(','),
         });
       }
       const resumed = active.controller.resume();
       if (!resumed) {
-        throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法恢复');
+        throw new CapyAgentError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法恢复');
       }
       return { resumed, pendingSideEffects: [...pending], kind: 'continued' };
     }
 
     const session = await this.findRunSession(payload.runId);
     if (session === undefined) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在或已被清理');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在或已被清理');
     }
     const extras = session.runExtras[payload.runId];
     if (extras === undefined) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行缺少会话记录，无法重建');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '运行缺少会话记录，无法重建');
     }
     if (extras.terminated !== undefined) {
-      throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法恢复');
+      throw new CapyAgentError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法恢复');
     }
-    const checkpoint = await this.checkpointStore.read(payload.runId);
-    if (checkpoint === null) {
-      throw new LingyiError(
+    // Gate through the same verified restore view the GUI shows: pending journal
+    // actions, trace continuity and unconfirmed side effects all block before
+    // `beginRun` allocates a fresh loop, identity, leases and approvals.
+    const view = await this.restoreView(session.sessionId, payload.runId);
+    if (view.status === 'terminal') {
+      throw new CapyAgentError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法恢复');
+    }
+    if (view.status === 'missing') {
+      throw new CapyAgentError(
+        view.blockedReason === 'session_invalid'
+          ? ERROR.CONTRACT_VALIDATION_FAILED
+          : ERROR.CONTRACT_PARAM_INVALID,
+        '运行不存在或已被清理',
+      );
+    }
+    if (view.status === 'blocked') {
+      if (view.pendingSideEffects.length > 0) {
+        const pending = view.pendingSideEffects[0];
+        throw new CapyAgentError(ERROR.RUN_RESUME_BLOCKED, '存在待确认副作用，恢复被阻断', {
+          ...(pending === undefined ? {} : { detail: pending.stepId }),
+        });
+      }
+      if (view.pendingActions.length > 0 || view.blockedReason === 'action_outcome_unknown') {
+        const action = view.pendingActions[0];
+        throw new CapyAgentError(ERROR.RUN_RESUME_BLOCKED, '存在未决动作，恢复被阻断', {
+          ...(action === undefined ? {} : { detail: action.actionId }),
+        });
+      }
+      switch (view.blockedReason) {
+        case 'checkpoint_missing':
+          throw new CapyAgentError(
+            ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+            `运行 ${payload.runId} 没有可恢复的 checkpoint`,
+          );
+        case 'trace_mismatch':
+        case 'trace_invalid':
+        case 'ledger_invalid':
+          throw new CapyAgentError(
+            ERROR.STORE_CHECKSUM_MISMATCH,
+            view.detail ?? `运行 ${payload.runId} 的恢复校验失败`,
+          );
+        case 'journal_invalid':
+        case 'session_invalid':
+          throw new CapyAgentError(
+            ERROR.CONTRACT_VALIDATION_FAILED,
+            view.detail ?? `运行 ${payload.runId} 的会话记录不合法`,
+          );
+        default:
+          throw new CapyAgentError(
+            ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+            view.detail ?? `运行 ${payload.runId} 的 checkpoint 与运行不匹配`,
+          );
+      }
+    }
+    const checkpoint = view.checkpoint;
+    if (checkpoint === undefined) {
+      throw new CapyAgentError(
         ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
         `运行 ${payload.runId} 没有可恢复的 checkpoint`,
       );
     }
     if (checkpoint.mode !== 'explore' && checkpoint.mode !== 'rerun') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CONTRACT_PARAM_INVALID,
         `未接线：${checkpoint.mode} 运行不能从 checkpoint 重建`,
         { detail: 'unwired' },
       );
     }
-    assertCheckpointResumable(checkpoint, {
-      mode: checkpoint.mode,
-      ...(checkpoint.mode === 'rerun' && checkpoint.workflowRef !== undefined
-        ? { workflowRef: checkpoint.workflowRef }
-        : {}),
-    });
 
     const rerun =
       checkpoint.mode === 'rerun'
         ? await this.requireRerunWorkflow(checkpoint.workflowRef)
         : undefined;
-    const config = await this.configOrThrow();
     const goal = [...session.items]
       .reverse()
       .find(
@@ -2308,14 +3137,12 @@ export class RealGuiService implements GuiService {
           item.kind === 'user_goal' && item.mode === checkpoint.mode,
       );
     const text = extras.goalText ?? goal?.text ?? session.title;
-    const budget = rerun === undefined ? config.budget : DEFAULT_RERUN_BUDGET;
 
     const started = await this.startReserved(() =>
       this.beginRun({
         text,
         mode: checkpoint.mode,
         sessionId: session.sessionId,
-        budget,
         runId: payload.runId,
         resume: checkpoint,
         ...(rerun === undefined ? {} : { workflowRef: rerun.workflowRef }),
@@ -2326,20 +3153,20 @@ export class RealGuiService implements GuiService {
       resumed: true,
       pendingSideEffects: [],
       kind: 'rebuilt',
-      resumedFrom: checkpoint.traceSeq,
+      resumedFrom: view.resumedFrom ?? checkpoint.traceSeq,
     };
   }
 
   /* ------------------------------------------------------------------ candidate */
 
-  async getCandidate(payload: InvokeRequestOf<'lingyi:candidate:get'>): Promise<CandidateView> {
+  async getCandidate(payload: InvokeRequestOf<'capyagent:candidate:get'>): Promise<CandidateView> {
     const record = await this.candidateRecordOrNull(payload.candidateId);
     if (record !== null) return this.viewOfCandidate(record);
 
     // 兼容只有资产库版本的候选（编译/修复产物先落资产库的做法）；审查库优先。
     const found = await this.findCandidateRecord(payload.candidateId);
     if (found === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_VERSION_NOT_FOUND,
         `候选记录不存在：${payload.candidateId}`,
       );
@@ -2359,21 +3186,21 @@ export class RealGuiService implements GuiService {
   }
 
   async publishCandidate(
-    payload: InvokeRequestOf<'lingyi:candidate:publish'>,
-  ): Promise<InvokeResponseOf<'lingyi:candidate:publish'>> {
+    payload: InvokeRequestOf<'capyagent:candidate:publish'>,
+  ): Promise<InvokeResponseOf<'capyagent:candidate:publish'>> {
     let record = await this.candidateRecordOrNull(payload.candidateId);
     if (record !== null) {
       if (record.status !== 'ready_for_review') {
-        throw new LingyiError(ERROR.CANDIDATE_INVALID, `候选状态为 ${record.status}，不能发布`);
+        throw new CapyAgentError(ERROR.CANDIDATE_INVALID, `候选状态为 ${record.status}，不能发布`);
       }
       if (record.origin === 'migration' || record.badges.includes('migration_read_only')) {
-        throw new LingyiError(ERROR.CANDIDATE_INVALID, '只读迁移候选不能发布');
+        throw new CapyAgentError(ERROR.CANDIDATE_INVALID, '只读迁移候选不能发布');
       }
       const missingBadges = record.badges.filter(
         (badge) => !payload.acknowledgedBadges.includes(badge),
       );
       if (missingBadges.length > 0) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CANDIDATE_INVALID,
           `发布确认缺少徽标：${missingBadges.join(', ')}`,
         );
@@ -2383,7 +3210,7 @@ export class RealGuiService implements GuiService {
         (blocker) => VALIDATION_BLOCKER_DETAILS[blocker.detail ?? ''] !== true,
       );
       if (otherBlocker !== undefined) {
-        throw new LingyiError(ERROR.CANDIDATE_INVALID, otherBlocker.message, {
+        throw new CapyAgentError(ERROR.CANDIDATE_INVALID, otherBlocker.message, {
           ...(otherBlocker.detail === undefined ? {} : { detail: otherBlocker.detail }),
         });
       }
@@ -2393,20 +3220,20 @@ export class RealGuiService implements GuiService {
       }
       const blocker = record.publishBlockers[0];
       if (blocker !== undefined) {
-        throw new LingyiError(ERROR.CANDIDATE_INVALID, blocker.message, {
+        throw new CapyAgentError(ERROR.CANDIDATE_INVALID, blocker.message, {
           ...(blocker.detail === undefined ? {} : { detail: blocker.detail }),
         });
       }
       const assetRef = record.assetRef;
       if (assetRef === undefined) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CANDIDATE_INVALID,
           '候选还没有对应的资产版本：先保存为资产版本再发布',
         );
       }
       const asset = await this.assetStore.get(assetRef.assetId, assetRef.version);
       if (asset.contentHash !== assetRef.contentHash) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.STORE_CHECKSUM_MISMATCH,
           `候选与资产版本内容不一致：${assetRef.assetId}@${assetRef.version}`,
         );
@@ -2422,29 +3249,29 @@ export class RealGuiService implements GuiService {
 
     const found = await this.findCandidateRecord(payload.candidateId);
     if (found === null) {
-      throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, '候选记录不存在');
+      throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, '候选记录不存在');
     }
     if (found.candidate.status !== 'ready_for_review') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CANDIDATE_INVALID,
         `候选状态为 ${found.candidate.status}，不能发布`,
       );
     }
     if (found.candidate.badges.includes('migration_read_only')) {
-      throw new LingyiError(ERROR.CANDIDATE_INVALID, '只读迁移候选不能发布');
+      throw new CapyAgentError(ERROR.CANDIDATE_INVALID, '只读迁移候选不能发布');
     }
     const missingBadges = found.candidate.badges.filter(
       (badge) => !payload.acknowledgedBadges.includes(badge),
     );
     if (missingBadges.length > 0) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CANDIDATE_INVALID,
         `发布确认缺少徽标：${missingBadges.join(', ')}`,
       );
     }
     if (found.publishBlockers.length > 0) {
       const blocker = found.publishBlockers[0];
-      throw new LingyiError(ERROR.CANDIDATE_INVALID, blocker?.message ?? '存在发布阻塞项', {
+      throw new CapyAgentError(ERROR.CANDIDATE_INVALID, blocker?.message ?? '存在发布阻塞项', {
         ...(blocker?.detail === undefined ? {} : { detail: blocker.detail }),
       });
     }
@@ -2462,11 +3289,11 @@ export class RealGuiService implements GuiService {
    * 不重复占用设备，也不允许和用户运行同时进行。
    */
   async validateCandidate(
-    payload: InvokeRequestOf<'lingyi:candidate:validate'>,
-  ): Promise<InvokeResponseOf<'lingyi:candidate:validate'>> {
+    payload: InvokeRequestOf<'capyagent:candidate:validate'>,
+  ): Promise<InvokeResponseOf<'capyagent:candidate:validate'>> {
     const record = await this.candidateRecordOrNull(payload.candidateId);
     if (record === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CANDIDATE_INVALID,
         `候选 ${payload.candidateId} 没有可复跑的 Workflow 记录`,
         { detail: 'validation_no_workflow' },
@@ -2477,8 +3304,8 @@ export class RealGuiService implements GuiService {
 
   /** 取消正在进行的候选验证；没有进行中的验证时是幂等空操作。 */
   cancelCandidateValidation(
-    payload: InvokeRequestOf<'lingyi:candidate:validate:cancel'>,
-  ): InvokeResponseOf<'lingyi:candidate:validate:cancel'> {
+    payload: InvokeRequestOf<'capyagent:candidate:validate:cancel'>,
+  ): InvokeResponseOf<'capyagent:candidate:validate:cancel'> {
     this.candidateValidations.get(payload.candidateId)?.abort('cancelled');
     return null;
   }
@@ -2493,7 +3320,7 @@ export class RealGuiService implements GuiService {
     const blocker = updated.publishBlockers.find(
       (entry) => VALIDATION_BLOCKER_DETAILS[entry.detail ?? ''] === true,
     );
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CANDIDATE_INVALID,
       blocker?.message ??
         `候选验证未通过：${updated.validation?.runs ?? 0} 次复跑，passRate=${updated.validation?.passRate ?? 0}`,
@@ -2519,7 +3346,6 @@ export class RealGuiService implements GuiService {
    * 不覆盖候选内容，也不写已发布资产。
    */
   private async runCandidateValidation(record: CandidateRecord): Promise<ValidationSummary> {
-    const config = await this.configOrThrow();
     const acknowledged = new Set(record.review?.acknowledgedDangerousStepIds ?? []);
     // 只有审查时逐项确认过的危险步骤才允许在验证里执行；其余按拒绝处理。
     const authorization = new PolicyAuthorizationGate({
@@ -2528,6 +3354,7 @@ export class RealGuiService implements GuiService {
     const controller = new AbortController();
     this.candidateValidations.set(record.candidateId, controller);
     try {
+      const config = await this.configOrThrow();
       const report = await executeCandidateValidation(record.candidateId, {
         candidates: this.candidateStore,
         clock: this.clock,
@@ -2540,7 +3367,6 @@ export class RealGuiService implements GuiService {
             goalText: input.workflow.name,
             taskGoalType: RERUN_TASK_GOAL_TYPE,
             goalAssertions: input.workflow.goalAssertions,
-            budget: DEFAULT_RERUN_BUDGET,
             config,
             events: { emit: () => undefined },
             authorization,
@@ -2564,7 +3390,7 @@ export class RealGuiService implements GuiService {
       });
       if (report.runs === 0) {
         const detail = report.status === 'timeout' ? 'validation_timeout' : 'validation_cancelled';
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CANDIDATE_INVALID,
           report.status === 'timeout' ? '验证在首次复跑前超时' : '验证在首次复跑前被取消',
           { detail },
@@ -2586,11 +3412,11 @@ export class RealGuiService implements GuiService {
 
   /** 审查内编辑：只改白名单路径，生成新候选并保留父链；父记录与审计不变。 */
   async editCandidate(
-    payload: InvokeRequestOf<'lingyi:candidate:edit'>,
+    payload: InvokeRequestOf<'capyagent:candidate:edit'>,
   ): Promise<{ candidateId: string }> {
     const record = await this.candidateRecordOrNull(payload.candidateId);
     if (record === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_VERSION_NOT_FOUND,
         `审查库中没有候选记录：${payload.candidateId}`,
       );
@@ -2608,10 +3434,10 @@ export class RealGuiService implements GuiService {
     return { candidateId: child.candidateId };
   }
 
-  async rejectCandidate(payload: InvokeRequestOf<'lingyi:candidate:reject'>): Promise<null> {
+  async rejectCandidate(payload: InvokeRequestOf<'capyagent:candidate:reject'>): Promise<null> {
     const record = await this.candidateRecordOrNull(payload.candidateId);
     if (record === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_VERSION_NOT_FOUND,
         `审查库中没有候选记录：${payload.candidateId}`,
       );
@@ -2626,18 +3452,24 @@ export class RealGuiService implements GuiService {
   /* -------------------------------------------------------------- authorization */
 
   async respondAuthorization(
-    payload: InvokeRequestOf<'lingyi:auth:respond'>,
+    payload: InvokeRequestOf<'capyagent:auth:respond'>,
   ): Promise<AuthReceipt> {
     const active = this.activeRuns.get(payload.scope.runId);
     if (active === undefined) {
-      throw new LingyiError(ERROR.AUTHORIZATION_REQUIRED, '运行已结束，授权失效');
+      throw new CapyAgentError(ERROR.AUTHORIZATION_REQUIRED, '运行已结束，授权失效');
     }
     return active.gate.respond(payload);
   }
 
   /* ---------------------------------------------------------------- capability */
 
-  async getCapability(): Promise<CapabilitySnapshot> {
+  async getCapability(
+    payload: InvokeRequestOf<'capyagent:capability:get'> = {},
+  ): Promise<CapabilitySnapshot> {
+    if (payload.sessionId !== undefined) {
+      const target = this.workWindows.get(payload.sessionId);
+      return target ? { binding: target.binding } : {};
+    }
     let probeDevice: DevicePortLike;
     try {
       probeDevice = await this.deviceOrCreate();
@@ -2649,7 +3481,7 @@ export class RealGuiService implements GuiService {
       }
     } catch (error) {
       this.lastCapabilityError = {
-        code: error instanceof LingyiError ? error.code : ERROR.DEVICE_MAA_LOAD_FAILED,
+        code: error instanceof CapyAgentError ? error.code : ERROR.DEVICE_MAA_LOAD_FAILED,
         message: error instanceof Error ? error.message : String(error),
       };
       this.lastCapabilityErrorSource = 'device';
@@ -2668,8 +3500,8 @@ export class RealGuiService implements GuiService {
    * `gameProfileRef` 只是契约占位，这里统一换成 `gui-runtime.json` 的真实引用。
    */
   async listWindows(
-    payload: InvokeRequestOf<'lingyi:capability:listWindows'>,
-  ): Promise<InvokeResponseOf<'lingyi:capability:listWindows'>> {
+    payload: InvokeRequestOf<'capyagent:capability:listWindows'>,
+  ): Promise<InvokeResponseOf<'capyagent:capability:listWindows'>> {
     const config = await this.configOrNull();
     const filter =
       config === null ? payload : { ...payload, gameProfileRef: config.gameProfileRef };
@@ -2678,7 +3510,7 @@ export class RealGuiService implements GuiService {
       const device = await this.deviceOrCreate();
       windows = await device.listWindows(filter);
     } catch (error) {
-      if (error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_NOT_FOUND) {
+      if (error instanceof CapyAgentError && error.code === ERROR.DEVICE_WINDOW_NOT_FOUND) {
         return [];
       }
       throw error;
@@ -2695,7 +3527,9 @@ export class RealGuiService implements GuiService {
     );
   }
 
-  async bindWindow(payload: InvokeRequestOf<'lingyi:capability:bind'>): Promise<{ jobId: string }> {
+  async bindWindow(
+    payload: InvokeRequestOf<'capyagent:capability:bind'>,
+  ): Promise<{ jobId: string }> {
     const config = await this.configOrNull();
     const target =
       config === null ? payload : { ...payload, gameProfileRef: config.gameProfileRef };
@@ -2713,10 +3547,12 @@ export class RealGuiService implements GuiService {
     return { jobId };
   }
 
-  async reprobe(payload: InvokeRequestOf<'lingyi:capability:reprobe'>): Promise<{ jobId: string }> {
+  async reprobe(
+    payload: InvokeRequestOf<'capyagent:capability:reprobe'>,
+  ): Promise<{ jobId: string }> {
     const binding = this.rawBinding;
     if (binding === undefined) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '尚未绑定窗口，无法重新探测');
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '尚未绑定窗口，无法重新探测');
     }
     const jobId = `job-reprobe-${this.clock.now().toString(36)}-${payload.reason}`;
     void this.runProbeJob(jobId, binding);
@@ -2726,53 +3562,42 @@ export class RealGuiService implements GuiService {
   /* ------------------------------------------------------------ budget/activity */
 
   async getBudget(
-    payload: InvokeRequestOf<'lingyi:budget:get'>,
-  ): Promise<InvokeResponseOf<'lingyi:budget:get'>> {
-    // 输入区显示「下一次运行」的策略：work 必须与 beginRun 走同一个工作配置，
-    // rerun 用默认复跑预算；缺省沿用窗口配置（首次加载尚无模式）。
-    let policy: BudgetPolicy;
-    if (payload.mode === 'work') {
-      policy = (await this.workConfigOrLoad()).budget;
-    } else if (payload.mode === 'rerun') {
-      policy = DEFAULT_RERUN_BUDGET;
-    } else {
-      const config = await this.configOrNull();
-      policy = config?.budget ?? DEFAULT_BUDGET;
+    payload: InvokeRequestOf<'capyagent:budget:get'>,
+  ): Promise<InvokeResponseOf<'capyagent:budget:get'>> {
+    const runId = payload.runId;
+    if (runId !== undefined) {
+      const session = await this.findRunSession(runId);
+      const extras = session?.runExtras[runId];
+      const active = this.activeRuns.get(runId);
+      const snapshot =
+        extras?.terminated?.budget ??
+        (this.broker.hasRun(runId) ? this.snapshotFromEvents(runId) : undefined) ??
+        active?.controller.snapshot()?.budget ??
+        active?.resume?.budget ??
+        (active === undefined &&
+        session?.runs.some((run) => run.runId === runId && run.terminal === undefined) === true
+          ? (await new FileCheckpointStore(this.dataRoot).read(runId))?.budget
+          : undefined);
+      if (snapshot !== undefined) return { snapshot };
     }
-    if (payload.runId !== undefined) {
-      const session = await this.findRunSession(payload.runId);
-      const terminated = session?.runExtras[payload.runId]?.terminated;
-      if (terminated !== undefined) {
-        return { policy, snapshot: terminated.budget };
-      }
-      const last = this.broker.hasRun(payload.runId)
-        ? this.broker.lastEvent(payload.runId)
-        : undefined;
-      if (last !== undefined) {
-        return { policy, snapshot: this.snapshotFromEvents(payload.runId) };
-      }
-    }
-    return {
-      policy,
-      snapshot: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
-    };
+    return { snapshot: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null } };
   }
 
-  async listSchedules(): Promise<InvokeResponseOf<'lingyi:schedule:list'>> {
+  async listSchedules(): Promise<InvokeResponseOf<'capyagent:schedule:list'>> {
     await this.ensureSchedulesLoaded();
     return [...this.scheduler.list()];
   }
 
   async createSchedule(
     payload: ScheduleCreateRequest,
-  ): Promise<InvokeResponseOf<'lingyi:schedule:create'>> {
+  ): Promise<InvokeResponseOf<'capyagent:schedule:create'>> {
     await this.ensureSchedulesLoaded();
     return this.serializeScheduleMutation(() => this.createScheduleLocked(payload));
   }
 
   private async createScheduleLocked(
     payload: ScheduleCreateRequest,
-  ): Promise<InvokeResponseOf<'lingyi:schedule:create'>> {
+  ): Promise<InvokeResponseOf<'capyagent:schedule:create'>> {
     const workflow =
       payload.workflowRef === undefined
         ? undefined
@@ -2780,7 +3605,7 @@ export class RealGuiService implements GuiService {
     if (workflow !== undefined) {
       const violation = findUnattendedViolation(workflow.steps);
       if (violation !== undefined) {
-        throw new LingyiError(ERROR.AUTHORIZATION_REQUIRED, `定时任务未创建：${violation}`, {
+        throw new CapyAgentError(ERROR.AUTHORIZATION_REQUIRED, `定时任务未创建：${violation}`, {
           detail: 'dangerous_step_unconfirmed',
         });
       }
@@ -2794,7 +3619,6 @@ export class RealGuiService implements GuiService {
       timeZone: payload.timeZone,
       goalText: payload.goalText,
       ...(payload.workflowRef === undefined ? {} : { workflowRef: payload.workflowRef }),
-      ...(payload.budget === undefined ? {} : { budget: payload.budget }),
       createdAt: this.nowIso(),
     };
 
@@ -2812,22 +3636,22 @@ export class RealGuiService implements GuiService {
   }
 
   async cancelSchedule(
-    payload: InvokeRequestOf<'lingyi:schedule:cancel'>,
-  ): Promise<InvokeResponseOf<'lingyi:schedule:cancel'>> {
+    payload: InvokeRequestOf<'capyagent:schedule:cancel'>,
+  ): Promise<InvokeResponseOf<'capyagent:schedule:cancel'>> {
     await this.ensureSchedulesLoaded();
     return this.serializeScheduleMutation(() => this.cancelScheduleLocked(payload.scheduleId));
   }
 
   private async cancelScheduleLocked(
     scheduleId: string,
-  ): Promise<InvokeResponseOf<'lingyi:schedule:cancel'>> {
+  ): Promise<InvokeResponseOf<'capyagent:schedule:cancel'>> {
     const previous = this.schedules ?? [];
     const next = previous.filter((record) => record.scheduleId !== scheduleId);
     if (next.length === previous.length) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `定时任务不存在：${scheduleId}`);
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `定时任务不存在：${scheduleId}`);
     }
     if (!this.scheduler.remove(scheduleId)) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `定时任务未注册：${scheduleId}`);
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `定时任务未注册：${scheduleId}`);
     }
     try {
       await this.scheduleStore.save(next, this.nowIso());
@@ -2882,7 +3706,7 @@ export class RealGuiService implements GuiService {
     this.scheduleTicker = undefined;
   }
 
-  async todayActivity(): Promise<InvokeResponseOf<'lingyi:activity:today'>> {
+  async todayActivity(): Promise<InvokeResponseOf<'capyagent:activity:today'>> {
     const sessions = await this.loadSessions();
     const today = new Date(this.clock.now());
     const sameDay = (iso: string): boolean => {
@@ -2922,52 +3746,115 @@ export class RealGuiService implements GuiService {
 
   /* ------------------------------------------------------------ runtime config */
 
-  private secretsDirectory(): string {
-    const configured = process.env.LINGYI_SECRETS_DIR?.trim();
-    return configured !== undefined && configured.length > 0
-      ? configured
-      : path.join(this.dataRoot, '.secrets');
+  /* ------------------------------------------------------- model authority/vault */
+
+  private modelAuthority(): Promise<ConfigAuthority> {
+    if (this.injectedAuthority !== undefined) return Promise.resolve(this.injectedAuthority);
+    this.authorityPromise ??= (async () => {
+      const session = sessionCredentialFromEnv(process.env);
+      if (this.injectedVault !== undefined) {
+        return new ConfigAuthority(this.dataRoot, {
+          clock: this.clock,
+          actor: 'gui',
+          vault: this.injectedVault,
+          ...(session === undefined ? {} : { sessionCredential: session }),
+        });
+      }
+      const selected = await createCredentialVault({ dataRoot: this.dataRoot, backend: 'auto' });
+      return new ConfigAuthority(this.dataRoot, {
+        clock: this.clock,
+        actor: 'gui',
+        vault: selected.vault,
+        ...(session === undefined ? {} : { sessionCredential: session }),
+      });
+    })();
+    return this.authorityPromise;
   }
 
-  /**
-   * 只探测密钥「存在哪里」，不读取文件内容、不返回明文。环境变量只报名字。
-   * 旧的 `model.apiKeyFile` 原样带回路径，供界面提示迁移。
-   */
-  private credentialStatus(keyFile: string | undefined): CredentialStatus {
-    const envNames = ['LINGYI_API_KEY', 'DEEPSEEK_API_KEY'].filter(
-      (name) => (process.env[name] ?? '').trim().length > 0,
-    );
-    const paths = [
-      path.join(this.secretsDirectory(), 'model-key'),
-      path.join(this.secretsDirectory(), 'deepseek-key'),
-      path.join(process.cwd(), '.secrets', 'model-key'),
-      path.join(process.cwd(), '.secrets', 'deepseek-key'),
-    ];
-    const secretsDetected = paths.some((candidate) => existsSync(candidate));
+  private async currentAuthorityViewOrNull(): Promise<ConfigView | null> {
+    try {
+      return await (await this.modelAuthority()).read();
+    } catch {
+      return null;
+    }
+  }
+
+  private credentialStatusOf(view: ConfigView | null): CredentialStatus {
+    if (view === null) return { envDetected: false, envNames: [], secretsDetected: false };
+    const envDetected = view.credentialSource === 'session-env';
     return {
-      envDetected: envNames.length > 0,
-      envNames,
-      secretsDetected,
-      ...(secretsDetected ? { secretsPath: this.secretsDirectory() } : {}),
-      ...(keyFile === undefined || keyFile.trim().length === 0 ? {} : { keyFile }),
+      envDetected,
+      envNames: envDetected ? ['CAPYAGENT_SESSION_API_KEY'] : [],
+      secretsDetected: view.hasKey && !envDetected,
+      hasKey: view.hasKey,
+      credentialSource: view.credentialSource,
     };
   }
 
-  /** 写 `.secrets/model-key`：目录 0700、文件 0600，失败只上抛，不回显内容。 */
-  private async writeModelKey(apiKey: string): Promise<string> {
-    const directory = this.secretsDirectory();
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const file = path.join(directory, 'model-key');
-    await writeFileAtomic(file, `${apiKey.trim()}\n`, 0o600);
-    return file;
+  private modelSettingsOf(view: ConfigView): ModelSettings {
+    return {
+      baseUrl: view.endpoint.baseUrl,
+      modelId: view.modelId,
+      selection: view.selection,
+      ...(view.limits.contextWindowTokens === null
+        ? {}
+        : { contextWindowTokens: view.limits.contextWindowTokens }),
+      ...(view.limits.maxOutputTokens === null
+        ? {}
+        : { maxOutputTokens: view.limits.maxOutputTokens }),
+    };
   }
 
-  /**
-   * 读取配置供界面回填。缺文件是首次启动的正常状态；文件存在但不可用时把结构化
-   * 原因放在 `error` 里返回，不让渲染进程靠捕获异常判断字段。
-   */
-  async getRuntimeConfig(): Promise<InvokeResponseOf<'lingyi:runtime-config:get'>> {
+  private abortModelDiscovery(senderId: string | undefined): void {
+    const controller = this.modelDiscoveryControllers.get(senderId);
+    if (controller === undefined) return;
+    this.modelDiscoveryControllers.delete(senderId);
+    controller.abort();
+  }
+
+  private invalidateModelDiscoveryAfterSave(before: ConfigView, saved: ConfigView): void {
+    if (before.rev === saved.rev) return;
+    for (const senderId of this.modelDiscoveryControllers.keys())
+      this.abortModelDiscovery(senderId);
+    this.modelVerifications.clear();
+    revokeModelCredentialsBelowRevision(saved.rev);
+    if (before.endpoint.baseUrl !== saved.endpoint.baseUrl) {
+      revokeModelCredentialsForAddress(before.endpoint.baseUrl);
+    }
+  }
+
+  private requireModelSender(senderId: string | undefined): void {
+    if (senderId !== undefined && !this.modelSenders.has(senderId)) {
+      throw new CapyAgentError(ERROR.MODEL_AUTH_FAILED, '发起模型请求的窗口已关闭', {
+        detail: 'sender_released',
+      });
+    }
+  }
+
+  private recordModelVerification(
+    senderId: string | undefined,
+    baseUrl: string,
+    discovery: Discovery,
+  ): void {
+    const { probe, revision } = discovery;
+    if (probe === undefined) return;
+    let verified = this.modelVerifications.get(senderId);
+    if (verified?.baseUrl !== baseUrl || verified.revision !== revision) {
+      verified = { baseUrl, revision, modelIds: new Set<string>() };
+      this.modelVerifications.set(senderId, verified);
+    }
+    if (probe.ok) verified.modelIds.add(probe.modelId);
+    else verified.modelIds.delete(probe.modelId);
+  }
+
+  async getRuntimeConfig(): Promise<InvokeResponseOf<'capyagent:runtime-config:get'>> {
     const file = path.join(this.dataRoot, RUNTIME_CONFIG_FILE);
+    const view = await this.currentAuthorityViewOrNull();
+    const settings = {
+      credential: this.credentialStatusOf(view),
+      modelSettings: view === null ? null : this.modelSettingsOf(view),
+      ...(view === null ? {} : { modelRevision: view.rev }),
+    };
     let text: string;
     try {
       text = await readFile(file, 'utf8');
@@ -2978,7 +3865,7 @@ export class RealGuiService implements GuiService {
           exists: false,
           config: null,
           error: null,
-          credential: this.credentialStatus(undefined),
+          ...settings,
         };
       }
       return {
@@ -2986,7 +3873,7 @@ export class RealGuiService implements GuiService {
         exists: true,
         config: null,
         error: { code: ERROR.CONTRACT_PARAM_INVALID, message: 'gui-runtime.json 无法读取' },
-        credential: this.credentialStatus(undefined),
+        ...settings,
       };
     }
 
@@ -2999,7 +3886,7 @@ export class RealGuiService implements GuiService {
         exists: true,
         config: null,
         error: { code: ERROR.CONTRACT_PARAM_INVALID, message: 'gui-runtime.json 不是合法 JSON' },
-        credential: this.credentialStatus(undefined),
+        ...settings,
       };
     }
 
@@ -3010,7 +3897,7 @@ export class RealGuiService implements GuiService {
         exists: true,
         config: runtimeConfigDocumentOf(parsed),
         error: null,
-        credential: this.credentialStatus(parsed.model.apiKeyFile),
+        ...settings,
       };
     } catch (error) {
       return {
@@ -3018,46 +3905,267 @@ export class RealGuiService implements GuiService {
         exists: true,
         config: null,
         error:
-          error instanceof LingyiError
+          error instanceof CapyAgentError
             ? { code: error.code, message: error.message }
             : { code: ERROR.CONTRACT_PARAM_INVALID, message: 'gui-runtime.json 无法解析' },
-        credential: this.credentialStatus(undefined),
+        ...settings,
       };
     }
   }
 
   /**
-   * 校验后原子保存（临时文件 + fsync + rename）。校验失败时不触碰磁盘；成功后清掉
-   * 配置缓存，下一次提交目标/能力读取立即拿到新值，无需重启。粘贴的密钥只写
-   * `.secrets/model-key` 并把路径写回配置，绝不回显。
+   * One-time key staging: commit the key through ConfigAuthority/CredentialVault
+   * bound to the trusted sender window and current revision, then exchange it for
+   * a short-lived handle. The IPC layer never persists or returns plaintext.
    */
-  async saveRuntimeConfig(
-    payload: InvokeRequestOf<'lingyi:runtime-config:save'>,
-  ): Promise<InvokeResponseOf<'lingyi:runtime-config:save'>> {
-    await parseGuiRuntimeConfig(payload.config, this.dataRoot);
-    const config = { ...payload.config };
-    if (payload.apiKey !== undefined) {
-      const keyFile = await this.writeModelKey(payload.apiKey);
-      const model = isRecord(config.model) ? { ...config.model } : {};
-      config.model = { ...model, apiKeyFile: keyFile };
+  async stageModel(
+    payload: InvokeRequestOf<'capyagent:model:stage'>,
+    senderId?: string,
+  ): Promise<InvokeResponseOf<'capyagent:model:stage'>> {
+    if (senderId === undefined || senderId.trim().length === 0) {
+      throw new CapyAgentError(ERROR.MODEL_AUTH_FAILED, '模型凭据必须由主进程窗口发起', {
+        detail: 'sender_missing',
+      });
     }
+    this.modelSenders.add(senderId);
+    const authority = await this.modelAuthority();
+    const view = await authority.read();
+    this.requireModelSender(senderId);
+    if (payload.revision !== view.rev) {
+      throw new CapyAgentError(
+        ERROR.STORE_VERSION_NOT_FOUND,
+        `配置版本已变化：期望 rev ${payload.revision}，当前 rev ${view.rev}`,
+        { detail: 'stale_rev' },
+      );
+    }
+    const baseUrl = modelBaseUrlOrThrow(payload.baseUrl ?? view.endpoint.baseUrl);
+    this.abortModelDiscovery(senderId);
+    const saved = await authority.save(view.rev, { endpoint: { baseUrl }, apiKey: payload.apiKey });
+    this.invalidateModelDiscoveryAfterSave(view, saved);
+    this.requireModelSender(senderId);
+    const snapshot = await authority.snapshot(saved.rev);
+    const apiKey = await snapshot.resolveApiKey();
+    this.requireModelSender(senderId);
+    revokeModelCredentialsForSender(senderId);
+    this.modelVerifications.delete(senderId);
+    const credentialId = stageModelCredential({
+      apiKey,
+      baseUrl: saved.endpoint.baseUrl,
+      endpointId: saved.endpoint.id,
+      senderId,
+      revision: saved.rev,
+    });
+    return { credentialId, revision: saved.rev };
+  }
+
+  /** Credentials are resolved only for the exact committed endpoint and revision. */
+  async discoverModels(
+    payload: InvokeRequestOf<'capyagent:model:discover'>,
+    senderId?: string,
+  ): Promise<InvokeResponseOf<'capyagent:model:discover'>> {
+    if (senderId !== undefined) this.modelSenders.add(senderId);
+    this.abortModelDiscovery(senderId);
+    const controller = new AbortController();
+    this.modelDiscoveryControllers.set(senderId, controller);
+    const { signal } = controller;
+    const isCurrent = () => this.modelDiscoveryControllers.get(senderId) === controller;
+    const failure = (
+      errorCode: DiscoveryErrorCode,
+      message: string,
+      actions: readonly DiscoveryAction[],
+      revision = payload.revision,
+    ) =>
+      discoveryResponseOf({
+        revision,
+        status: 'failed',
+        models: [],
+        errorCode,
+        message,
+        actions,
+        requestId: randomUUID(),
+        path: '',
+        reasons: [],
+        catalogReadable: false,
+        at: this.nowIso(),
+      });
+    const aborted = () => failure('aborted', '请求已取消', ['retry']);
+    const stale = (revision: number) =>
+      failure(
+        'credential_stale',
+        '配置地址或凭据已变更；请重新发现模型',
+        ['retry', 'check_address', 'change_key'],
+        revision,
+      );
+    try {
+      const authority = await this.modelAuthority();
+      const view = await authority.read();
+      if (!isCurrent()) return aborted();
+      if (payload.revision !== view.rev) return stale(view.rev);
+      const base = checkDiscoveryBaseUrl(payload.baseUrl);
+      if (!base.ok) return failure(base.code, base.message, base.actions);
+      if (base.normalized !== view.endpoint.baseUrl) {
+        return failure('credential_scope_mismatch', '凭据仅适用于已保存的模型服务地址', [
+          'check_address',
+          'change_key',
+        ]);
+      }
+      const options = {
+        baseUrl: base.normalized,
+        endpointId: view.endpoint.id,
+        revision: view.rev,
+        ...(payload.probeModelId === undefined ? {} : { probeModelId: payload.probeModelId }),
+        ...(payload.probe === undefined ? {} : { probe: payload.probe }),
+      };
+      let discovery: Discovery;
+      if (payload.credentialId !== undefined) {
+        discovery = await discoverModelsFromEndpoint(
+          {
+            ...options,
+            credentialId: payload.credentialId,
+            ...(senderId === undefined ? {} : { senderId }),
+          },
+          signal,
+        );
+      } else {
+        let apiKey: string;
+        try {
+          const snapshot = await authority.snapshot(view.rev);
+          if (!isCurrent()) return aborted();
+          apiKey = await snapshot.resolveApiKey();
+        } catch (error) {
+          if (!isCurrent()) return aborted();
+          if (error instanceof CapyAgentError && error.detail === 'stale_rev') {
+            const current = await authority.read();
+            return isCurrent() ? stale(current.rev) : aborted();
+          }
+          if (error instanceof CapyAgentError && error.code === ERROR.MODEL_AUTH_FAILED) {
+            return failure('credential_missing', '未找到有效的模型凭据；请重新输入 Key', [
+              'change_key',
+            ]);
+          }
+          throw error;
+        }
+        if (!isCurrent()) return aborted();
+        discovery = await discoverWithApiKey(
+          {
+            ...options,
+            apiKey,
+            excludeCredentialEcho: true,
+            credentialGuard: { isCurrent },
+          },
+          signal,
+        );
+      }
+      if (!isCurrent()) return aborted();
+      const current = await authority.read();
+      if (!isCurrent()) return aborted();
+      if (current.rev !== view.rev) return stale(current.rev);
+      await writeDiscoveryRecord(path.join(this.dataRoot, 'discovery.json'), discovery).catch(
+        () => undefined,
+      );
+      if (!isCurrent()) return aborted();
+      this.recordModelVerification(senderId, base.normalized, discovery);
+      return discoveryResponseOf(discovery);
+    } finally {
+      if (isCurrent()) this.modelDiscoveryControllers.delete(senderId);
+    }
+  }
+
+  async saveModelConfig(
+    payload: InvokeRequestOf<'capyagent:model:save'>,
+    senderId?: string,
+  ): Promise<InvokeResponseOf<'capyagent:model:save'>> {
+    if (senderId !== undefined) this.modelSenders.add(senderId);
+    const authority = await this.modelAuthority();
+    const view = await authority.read();
+    this.requireModelSender(senderId);
+    if (payload.revision !== view.rev) {
+      throw new CapyAgentError(
+        ERROR.STORE_VERSION_NOT_FOUND,
+        `配置版本已变化：期望 rev ${payload.revision}，当前 rev ${view.rev}`,
+        { detail: 'stale_rev' },
+      );
+    }
+    const baseUrl = modelBaseUrlOrThrow(payload.baseUrl ?? view.endpoint.baseUrl);
+    const modelId = payload.modelId.trim();
+    const selection = payload.selection ?? (modelId === 'auto' ? 'auto' : 'pinned');
+    if (selection === 'pinned' && (modelId.length === 0 || modelId === 'auto')) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'pinned 选择必须提供精确模型 ID', {
+        detail: 'modelId',
+      });
+    }
+    if (selection === 'pinned') {
+      const verified = this.modelVerifications.get(senderId);
+      if (
+        verified?.baseUrl !== baseUrl ||
+        verified.revision !== view.rev ||
+        !verified.modelIds.has(modelId)
+      ) {
+        throw new CapyAgentError(
+          ERROR.MODEL_CAPABILITY_UNSUPPORTED,
+          `模型 ${modelId} 尚未通过最小请求验证；请先探测再保存`,
+          { detail: 'model_not_verified' },
+        );
+      }
+    }
+    const patch: ConfigPatch = {
+      modelId,
+      selection,
+      ...(payload.baseUrl === undefined ? {} : { endpoint: { baseUrl } }),
+      ...(payload.contextWindowTokens === undefined && payload.maxOutputTokens === undefined
+        ? {}
+        : {
+            limits: {
+              ...(payload.contextWindowTokens === undefined
+                ? {}
+                : { contextWindowTokens: payload.contextWindowTokens }),
+              ...(payload.maxOutputTokens === undefined
+                ? {}
+                : { maxOutputTokens: payload.maxOutputTokens }),
+            },
+          }),
+    };
+    const saved = await authority.save(view.rev, patch);
+    this.invalidateModelDiscoveryAfterSave(view, saved);
+    return {
+      savedAt: saved.updatedAt,
+      revision: saved.rev,
+      settings: this.modelSettingsOf(saved),
+      credential: this.credentialStatusOf(saved),
+    };
+  }
+
+  releaseModelSender(senderId: string): void {
+    this.abortModelDiscovery(senderId);
+    revokeModelCredentialsForSender(senderId);
+    this.modelVerifications.delete(senderId);
+    this.modelSenders.delete(senderId);
+  }
+
+  /** 保存白名单内的窗口配置；凭据只经 ConfigAuthority 写入凭据库。 */
+  async saveRuntimeConfig(
+    payload: InvokeRequestOf<'capyagent:runtime-config:save'>,
+  ): Promise<InvokeResponseOf<'capyagent:runtime-config:save'>> {
+    const parsed = await parseGuiRuntimeConfig(payload.config, this.dataRoot);
+    // Legacy documents may still name a working key file. Only explicit provider
+    // setup can replace that binding or advance the shared settings revision.
+    const view = await this.currentAuthorityViewOrNull();
+    const config = runtimeConfigDocumentForSave(payload.config, parsed);
     const file = path.join(this.dataRoot, RUNTIME_CONFIG_FILE);
     await writeFileAtomic(file, `${JSON.stringify(config, null, 2)}\n`);
     this.configPromise = undefined;
     this.workConfigPromise = undefined;
-    const model = isRecord(config.model) ? config.model : {};
-    const keyFile = typeof model.apiKeyFile === 'string' ? model.apiKeyFile : undefined;
     return {
       path: file,
       savedAt: this.nowIso(),
-      credential: this.credentialStatus(keyFile),
+      credential: this.credentialStatusOf(view),
     };
   }
 
-  async openRuntimeConfig(): Promise<InvokeResponseOf<'lingyi:runtime-config:open'>> {
+  async openRuntimeConfig(): Promise<InvokeResponseOf<'capyagent:runtime-config:open'>> {
     const file = path.join(this.dataRoot, RUNTIME_CONFIG_FILE);
     if (this.openPathFile === undefined) {
-      throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, '当前环境不支持打开配置文件');
+      throw new CapyAgentError(ERROR.ENVIRONMENT_UNSUPPORTED, '当前环境不支持打开配置文件');
     }
     await this.openPathFile(file);
     return null;
@@ -3066,8 +4174,8 @@ export class RealGuiService implements GuiService {
   /* ------------------------------------------------------------ assets/settings */
 
   async listAssets(
-    payload: InvokeRequestOf<'lingyi:asset:list'>,
-  ): Promise<InvokeResponseOf<'lingyi:asset:list'>> {
+    payload: InvokeRequestOf<'capyagent:asset:list'>,
+  ): Promise<InvokeResponseOf<'capyagent:asset:list'>> {
     const assets = await this.assetStore.list({
       ...(payload.kind === undefined ? {} : { kind: payload.kind }),
       ...(payload.query === undefined ? {} : { text: payload.query }),
@@ -3080,8 +4188,8 @@ export class RealGuiService implements GuiService {
    * 文件正文；`files` 是版本清单里的 path/sha256/bytes。
    */
   async getAsset(
-    payload: InvokeRequestOf<'lingyi:asset:get'>,
-  ): Promise<InvokeResponseOf<'lingyi:asset:get'>> {
+    payload: InvokeRequestOf<'capyagent:asset:get'>,
+  ): Promise<InvokeResponseOf<'capyagent:asset:get'>> {
     const descriptor = await this.assetStore.describe(payload.assetId, payload.version);
     const pointer = await this.assetStore.readPointer(payload.assetId).catch(() => null);
     return {
@@ -3102,14 +4210,14 @@ export class RealGuiService implements GuiService {
   }
 
   async assetVersions(
-    payload: InvokeRequestOf<'lingyi:asset:versions'>,
-  ): Promise<InvokeResponseOf<'lingyi:asset:versions'>> {
+    payload: InvokeRequestOf<'capyagent:asset:versions'>,
+  ): Promise<InvokeResponseOf<'capyagent:asset:versions'>> {
     return await this.assetStore.versions(payload.assetId);
   }
 
   async getSettings(
-    _payload: InvokeRequestOf<'lingyi:settings:get'>,
-  ): Promise<InvokeResponseOf<'lingyi:settings:get'>> {
+    _payload: InvokeRequestOf<'capyagent:settings:get'>,
+  ): Promise<InvokeResponseOf<'capyagent:settings:get'>> {
     return await this.settingsStore.get();
   }
 
@@ -3118,29 +4226,518 @@ export class RealGuiService implements GuiService {
    * store），不接受载荷里的路径或身份。审计的 `who` 由服务端固定为 `gui`。
    */
   async setSettings(
-    payload: InvokeRequestOf<'lingyi:settings:set'>,
-  ): Promise<InvokeResponseOf<'lingyi:settings:set'>> {
+    payload: InvokeRequestOf<'capyagent:settings:set'>,
+  ): Promise<InvokeResponseOf<'capyagent:settings:set'>> {
     return await this.settingsStore.set(payload);
+  }
+
+  /* ---------------------------------------------------------- policy rules */
+
+  private policyStatePath(): string {
+    return path.join(this.dataRoot, 'policy.json');
+  }
+
+  private async ensurePolicyLoaded(): Promise<void> {
+    this.policyLoadPromise ??= (async () => {
+      let raw: string;
+      try {
+        raw = await readFile(this.policyStatePath(), 'utf8');
+      } catch (error) {
+        if (isErrnoCode(error, 'ENOENT')) return;
+        throw error;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (cause) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'policy.json 不是合法 JSON', {
+          cause,
+        });
+      }
+      const doc = persistedPolicyStateSchema.safeParse(parsed);
+      if (!doc.success) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'policy.json 不合法或版本未知');
+      }
+      this.policyMode = doc.data.mode;
+      this.policyRules.load({ schemaVersion: 1, rules: doc.data.rules });
+    })();
+    await this.policyLoadPromise;
+  }
+
+  private policyView(): PolicyView {
+    return {
+      mode: this.policyMode,
+      rules: this.policyRules.list().map((rule) => ({ ...rule, argv: [...rule.argv] })),
+    };
+  }
+
+  private persistPolicy(): Promise<void> {
+    const state: PersistedPolicyState = {
+      schemaVersion: 1,
+      mode: this.policyMode,
+      rules: this.policyRules.toPersisted().rules,
+    };
+    const write = this.policyWriteChain.then(() =>
+      writeFileAtomic(this.policyStatePath(), `${JSON.stringify(state, null, 2)}\n`, 0o600),
+    );
+    this.policyWriteChain = write.catch(() => undefined);
+    return write;
+  }
+
+  async getPolicy(
+    _payload: InvokeRequestOf<'capyagent:policy:get'>,
+  ): Promise<InvokeResponseOf<'capyagent:policy:get'>> {
+    await this.ensurePolicyLoaded();
+    return this.policyView();
+  }
+
+  async setPolicyMode(
+    payload: InvokeRequestOf<'capyagent:policy:setMode'>,
+  ): Promise<InvokeResponseOf<'capyagent:policy:setMode'>> {
+    await this.ensurePolicyLoaded();
+    this.policyMode = payload.mode;
+    for (const active of this.activeRuns.values()) active.gate.setMode(payload.mode);
+    await this.persistPolicy();
+    return this.policyView();
+  }
+
+  async togglePolicyRule(
+    payload: InvokeRequestOf<'capyagent:policy:toggleRule'>,
+  ): Promise<InvokeResponseOf<'capyagent:policy:toggleRule'>> {
+    await this.ensurePolicyLoaded();
+    const updated = payload.disabled
+      ? this.policyRules.disable(payload.ruleId)
+      : this.policyRules.enable(payload.ruleId);
+    if (updated === undefined) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '规则不存在', {
+        detail: 'rule_not_found',
+      });
+    }
+    await this.persistPolicy();
+    return this.policyView();
+  }
+
+  async deletePolicyRule(
+    payload: InvokeRequestOf<'capyagent:policy:deleteRule'>,
+  ): Promise<InvokeResponseOf<'capyagent:policy:deleteRule'>> {
+    await this.ensurePolicyLoaded();
+    if (!this.policyRules.remove(payload.ruleId)) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '规则不存在', {
+        detail: 'rule_not_found',
+      });
+    }
+    await this.persistPolicy();
+    return this.policyView();
+  }
+
+  async revokeAllPolicyRules(
+    _payload: InvokeRequestOf<'capyagent:policy:revokeAll'>,
+  ): Promise<InvokeResponseOf<'capyagent:policy:revokeAll'>> {
+    await this.ensurePolicyLoaded();
+    for (const active of this.activeRuns.values()) active.gate.revokeAll();
+    this.policyRules.clear();
+    await this.persistPolicy();
+    return this.policyView();
+  }
+
+  /* ------------------------------------------------------ plugins (T21/T22) */
+
+  /** Host-only lifecycle journal line: hashes/codes, never args, secrets or raw output. */
+  private recordPluginLifecycle(record: { readonly [key: string]: unknown }): void {
+    const file = path.join(this.dataRoot, 'logs', 'plugins.jsonl');
+    const line = `${JSON.stringify({
+      at: this.nowIso(),
+      kind: 'terminal' in record && record.terminal === true ? 'terminal' : 'hook',
+      ...record,
+    })}\n`;
+    void appendLineDurable(file, line).catch(() => undefined);
+  }
+
+  /** `plugins.json`: locally registered server specs (strict schemaVersion 1). Never auto-enables. */
+  private async ensurePluginStoreLoaded(): Promise<void> {
+    this.pluginStoreLoaded ??= (async () => {
+      await this.loadReviewedPluginManifests();
+      let raw: string;
+      try {
+        raw = await readFile(this.pluginStorePath, 'utf8');
+      } catch (error) {
+        if (isErrnoCode(error, 'ENOENT')) return;
+        throw error;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (cause) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'plugins.json 不是合法 JSON', {
+          cause,
+        });
+      }
+      const doc = persistedPluginServersSchema.safeParse(parsed);
+      if (!doc.success) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, 'plugins.json 不合法或版本未知');
+      }
+      for (const spec of doc.data.servers) {
+        // Persisted `enabled` is never honored across restart: rollback and
+        // crash recovery must not auto-enable a previously trusted version.
+        const view = await this.pluginTransport
+          .registerServer({ ...spec, enabled: false })
+          .catch(() => undefined);
+        if (view === undefined) continue;
+        this.pluginStoreServers.push({ ...spec, enabled: false });
+      }
+    })();
+    await this.pluginStoreLoaded;
+  }
+
+  /**
+   * Load locally reviewed manifests from host-side storage once. A malformed
+   * manifest is never ignored silently: it fails the plugin store load closed.
+   */
+  private async loadReviewedPluginManifests(): Promise<void> {
+    let raw: string;
+    try {
+      raw = await readFile(this.pluginManifestsPath, 'utf8');
+    } catch (error) {
+      if (isErrnoCode(error, 'ENOENT')) return;
+      throw error;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (cause) {
+      throw new CapyAgentError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        'plugin-manifests.json 不是合法 JSON',
+        {
+          cause,
+        },
+      );
+    }
+    const list = Array.isArray(parsed)
+      ? parsed
+      : typeof parsed === 'object' &&
+          parsed !== null &&
+          'manifests' in parsed &&
+          Array.isArray(parsed.manifests)
+        ? parsed.manifests
+        : undefined;
+    if (list === undefined) {
+      throw new CapyAgentError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        'plugin-manifests.json 必须是清单数组',
+      );
+    }
+    for (const manifest of list) {
+      this.pluginHost.installManifest(manifest);
+    }
+  }
+
+  private persistPlugins(): Promise<void> {
+    const doc: PersistedPluginServers = {
+      schemaVersion: 1,
+      servers: this.pluginStoreServers.map((spec) => ({ ...spec })),
+    };
+    const write = this.pluginWriteChain.then(() =>
+      writeFileAtomic(this.pluginStorePath, `${JSON.stringify(doc, null, 2)}\n`, 0o600),
+    );
+    this.pluginWriteChain = write.catch(() => undefined);
+    return write;
+  }
+
+  private pluginListingOf(view: ServerView): PluginServerListing {
+    const manifest = this.pluginHost.getManifest(view.id);
+    const disclosure =
+      manifest === undefined
+        ? undefined
+        : serverDisclosureOf(manifest, view, this.pluginRegistry, this.pluginHost);
+    const tools = this.pluginRegistry.listPluginTools(view.id).map((descriptor) => {
+      const one = this.pluginHost.disclosureFor(descriptor.serverId, descriptor.toolId);
+      return {
+        tool: this.pluginRegistry.summaryOf(descriptor),
+        ...(one === undefined ? {} : { disclosure: toDisclosureView(one) }),
+      };
+    });
+    return { view, ...(disclosure === undefined ? {} : { disclosure }), tools };
+  }
+
+  private requirePluginView(serverId: string): ServerView {
+    const view = this.pluginTransport.getServerView(serverId);
+    if (view === undefined) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `插件服务不存在：${serverId}`, {
+        detail: 'plugin_unknown_server',
+      });
+    }
+    return view;
+  }
+
+  async registerPlugin(
+    payload: InvokeRequestOf<'capyagent:plugin:register'>,
+  ): Promise<InvokeResponseOf<'capyagent:plugin:register'>> {
+    await this.ensurePluginStoreLoaded();
+    const view = await this.pluginTransport.registerServer(payload);
+    this.pluginStoreServers = [
+      ...this.pluginStoreServers.filter((spec) => spec.id !== payload.id),
+      payload,
+    ];
+    await this.persistPlugins();
+    this.auditPlugin('register', payload.id, view.state);
+    return this.pluginListingOf(view);
+  }
+
+  async listPlugins(
+    _payload: InvokeRequestOf<'capyagent:plugin:list'>,
+  ): Promise<InvokeResponseOf<'capyagent:plugin:list'>> {
+    await this.ensurePluginStoreLoaded();
+    return this.pluginTransport.listServers().map((view) => this.pluginListingOf(view));
+  }
+
+  async enablePlugin(
+    payload: InvokeRequestOf<'capyagent:plugin:enable'>,
+  ): Promise<InvokeResponseOf<'capyagent:plugin:enable'>> {
+    await this.ensurePluginStoreLoaded();
+    const result = await this.pluginHost.enableServer(payload.serverId);
+    const listing = this.pluginListingOf(result);
+    this.auditPlugin('enable', payload.serverId, result.state);
+    return listing;
+  }
+
+  async disablePlugin(
+    payload: InvokeRequestOf<'capyagent:plugin:disable'>,
+  ): Promise<InvokeResponseOf<'capyagent:plugin:disable'>> {
+    await this.ensurePluginStoreLoaded();
+    this.requirePluginView(payload.serverId);
+    await this.pluginHost.disableServer(payload.serverId, 'user_disabled');
+    this.auditPlugin('disable', payload.serverId, 'disabled');
+    return this.pluginListingOf(this.requirePluginView(payload.serverId));
+  }
+
+  async removePlugin(
+    payload: InvokeRequestOf<'capyagent:plugin:remove'>,
+  ): Promise<InvokeResponseOf<'capyagent:plugin:remove'>> {
+    await this.ensurePluginStoreLoaded();
+    this.requirePluginView(payload.serverId);
+    await this.pluginHost.disableServer(payload.serverId, 'user_removed');
+    await this.pluginTransport.removeServer(payload.serverId);
+    this.pluginStoreServers = this.pluginStoreServers.filter(
+      (spec) => spec.id !== payload.serverId,
+    );
+    await this.persistPlugins();
+    this.auditPlugin('remove', payload.serverId, 'removed');
+    return null;
+  }
+
+  async pluginDisclosure(
+    payload: InvokeRequestOf<'capyagent:plugin:disclosure'>,
+  ): Promise<InvokeResponseOf<'capyagent:plugin:disclosure'>> {
+    await this.ensurePluginStoreLoaded();
+    const view = this.requirePluginView(payload.serverId);
+    const manifest = this.pluginHost.getManifest(view.id);
+    if (manifest === undefined) {
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '插件缺少本地审核清单', {
+        detail: 'plugin_manifest_not_reviewed',
+      });
+    }
+    const descriptor =
+      payload.toolId === undefined
+        ? undefined
+        : this.pluginRegistry
+            .listPluginTools(view.id)
+            .find((tool) => tool.toolId === payload.toolId);
+    if (payload.toolId !== undefined) {
+      if (descriptor === undefined) {
+        throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, '插件工具不存在', {
+          detail: 'plugin_invalid_tool',
+        });
+      }
+      const one = this.pluginHost.disclosureFor(view.id, payload.toolId);
+      if (one !== undefined) {
+        const base = toDisclosureView(one);
+        return {
+          serverId: one.serverId,
+          version: one.version,
+          manifestHash: one.manifestHash,
+          reviewedBy: one.reviewedBy,
+          reviewedAt: one.reviewedAt,
+          dataDestinations: base.dataDestinations,
+          possiblePowers: base.possiblePowers,
+          serverEffects: base.serverEffects,
+          effectCeilings: base.effectCeilings,
+          tools: [
+            {
+              toolId: one.toolId,
+              toolName: one.toolName,
+              declaredEffects: base.declaredEffects,
+              requiredRisk: one.requiredRisk,
+              unknownEffect: one.unknownEffect,
+            },
+          ],
+          enforcement: one.enforcement,
+          sandboxEnforced: one.sandboxEnforced,
+          note: one.note,
+        };
+      }
+    }
+    return serverDisclosureOf(manifest, view, this.pluginRegistry, this.pluginHost);
+  }
+
+  private findPlanController(planId: string): PlanModeController {
+    const controller = this.planControllers.find((entry) => entry.get(planId) !== undefined);
+    if (controller === undefined) {
+      throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, `plan not found: ${planId}`);
+    }
+    return controller;
+  }
+
+  private async persistPlan(plan: Plan): Promise<void> {
+    try {
+      const dir = path.join(this.dataRoot, 'plans');
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        path.join(dir, `${plan.id}.json`),
+        `${JSON.stringify(plan, null, 2)}\n`,
+        'utf8',
+      );
+    } catch {
+      // Plan evidence also lives in the JSONL stream; a write failure must not hide the plan.
+    }
+  }
+
+  private async appendPlanEvent(event: PlanEvent): Promise<void> {
+    try {
+      const dir = path.join(this.dataRoot, 'plans');
+      await mkdir(dir, { recursive: true });
+      await appendFile(path.join(dir, `${event.planId}.jsonl`), planEventJsonl(event), 'utf8');
+    } catch {
+      // Best-effort evidence; never break the run on a log write failure.
+    }
+  }
+
+  async getPlan(
+    payload: InvokeRequestOf<'capyagent:plan:get'>,
+  ): Promise<InvokeResponseOf<'capyagent:plan:get'>> {
+    const controller = this.findPlanController(payload.planId);
+    const plan = controller.get(payload.planId);
+    if (plan === undefined) {
+      throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, `plan not found: ${payload.planId}`);
+    }
+    return {
+      plan,
+      events: controller.events().filter((event) => event.planId === payload.planId),
+    };
+  }
+
+  async revisePlan(
+    payload: InvokeRequestOf<'capyagent:plan:revise'>,
+  ): Promise<InvokeResponseOf<'capyagent:plan:revise'>> {
+    const controller = this.findPlanController(payload.planId);
+    const receipt = await controller.revise(
+      payload.planId,
+      payload.rev,
+      payload.hash,
+      payload.patch,
+    );
+    if (receipt.status === 'accepted') await this.persistPlan(receipt.value);
+    return receipt;
+  }
+
+  async acceptPlan(
+    payload: InvokeRequestOf<'capyagent:plan:accept'>,
+  ): Promise<InvokeResponseOf<'capyagent:plan:accept'>> {
+    const controller = this.findPlanController(payload.planId);
+    const current = controller.get(payload.planId);
+    if (current !== undefined && current.status === 'draft') {
+      const reviewed = await controller.transition(
+        payload.planId,
+        payload.rev,
+        payload.hash,
+        'review',
+      );
+      if (reviewed.status !== 'accepted') return reviewed;
+    }
+    const receipt = await controller.transition(
+      payload.planId,
+      payload.rev,
+      payload.hash,
+      'accept',
+    );
+    if (receipt.status === 'accepted') await this.persistPlan(receipt.value);
+    return receipt;
+  }
+
+  async rejectPlan(
+    payload: InvokeRequestOf<'capyagent:plan:reject'>,
+  ): Promise<InvokeResponseOf<'capyagent:plan:reject'>> {
+    const controller = this.findPlanController(payload.planId);
+    const receipt = await controller.transition(
+      payload.planId,
+      payload.rev,
+      payload.hash,
+      'reject',
+    );
+    if (receipt.status === 'accepted') await this.persistPlan(receipt.value);
+    return receipt;
+  }
+
+  /** Host-side audit line for enable/disable/remove (no args, secrets or raw output). */
+  private auditPlugin(action: string, serverId: string, state: string): void {
+    const file = path.join(this.dataRoot, 'logs', 'plugins.jsonl');
+    const line = `${JSON.stringify({ at: this.nowIso(), kind: 'control', action, serverId, state })}\n`;
+    void appendLineDurable(file, line).catch(() => undefined);
   }
 
   /** 日志只读（Issue #42）：围栏、大小与行数上限都在 LocalLogReader。 */
   async listLogs(
-    payload: InvokeRequestOf<'lingyi:logs:list'>,
-  ): Promise<InvokeResponseOf<'lingyi:logs:list'>> {
+    payload: InvokeRequestOf<'capyagent:logs:list'>,
+  ): Promise<InvokeResponseOf<'capyagent:logs:list'>> {
     return await this.logReader.list(payload.area === undefined ? {} : { area: payload.area });
   }
 
   async readLog(
-    payload: InvokeRequestOf<'lingyi:logs:read'>,
-  ): Promise<InvokeResponseOf<'lingyi:logs:read'>> {
+    payload: InvokeRequestOf<'capyagent:logs:read'>,
+  ): Promise<InvokeResponseOf<'capyagent:logs:read'>> {
     return await this.logReader.read(payload);
+  }
+
+  private withMemoryStore<T>(fn: (store: MemoryStore) => T): T {
+    const store = new MemoryStore(this.dataRoot, { clock: this.clock });
+    try {
+      return fn(store);
+    } finally {
+      store.close();
+    }
+  }
+
+  async listMemory(
+    payload: InvokeRequestOf<'capyagent:memory:list'>,
+  ): Promise<InvokeResponseOf<'capyagent:memory:list'>> {
+    return this.withMemoryStore((store) => store.list(payload.scope));
+  }
+
+  async saveMemory(
+    payload: InvokeRequestOf<'capyagent:memory:save'>,
+  ): Promise<InvokeResponseOf<'capyagent:memory:save'>> {
+    return this.withMemoryStore((store) => store.remember(payload.fact, payload.expectedRev));
+  }
+
+  async forgetMemory(
+    payload: InvokeRequestOf<'capyagent:memory:forget'>,
+  ): Promise<InvokeResponseOf<'capyagent:memory:forget'>> {
+    return this.withMemoryStore((store) => store.forget(payload.id, payload.expectedRev));
   }
 
   /* ------------------------------------------------------------------ internals */
 
   private async configOrThrow(): Promise<GuiRuntimeConfig> {
     if (this.injectedConfig !== undefined) return this.injectedConfig;
-    this.configPromise ??= loadGuiRuntimeConfig(this.dataRoot);
+    if (this.configPromise === undefined) {
+      const loading = loadGuiRuntimeConfig(this.dataRoot);
+      this.configPromise = loading;
+      // 失败不缓存：用户按报错把文件补好/改对后，下一次调用必须直接重试，
+      // 不能拿旧的 rejected promise 一直报「未接线」逼人重启。
+      loading.catch(() => {
+        if (this.configPromise === loading) this.configPromise = undefined;
+      });
+    }
     return this.configPromise;
   }
 
@@ -3150,18 +4747,24 @@ export class RealGuiService implements GuiService {
    */
   private async workConfigOrLoad(): Promise<GuiWorkConfig> {
     const injected = this.injectedConfig;
-    this.workConfigPromise ??=
-      injected === undefined
-        ? loadGuiWorkConfig(this.dataRoot)
-        : Promise.resolve({
-            dataRoot: injected.dataRoot,
-            allowRoots: injected.allowRoots,
-            hostIntegrity: injected.hostIntegrity,
-            budget: injected.budget,
-            model: injected.model,
-            modelTimeoutMs: injected.modelTimeoutMs,
-            foreground: injected.foreground,
-          });
+    if (this.workConfigPromise === undefined) {
+      const loading =
+        injected === undefined
+          ? loadGuiWorkConfig(this.dataRoot)
+          : Promise.resolve({
+              dataRoot: injected.dataRoot,
+              allowRoots: injected.allowRoots,
+              hostIntegrity: injected.hostIntegrity,
+              model: injected.model,
+              modelTimeoutMs: injected.modelTimeoutMs,
+              foreground: injected.foreground,
+            });
+      this.workConfigPromise = loading;
+      // 同 configOrThrow：失败不缓存，改对文件后下一次直接重试。
+      loading.catch(() => {
+        if (this.workConfigPromise === loading) this.workConfigPromise = undefined;
+      });
+    }
     return this.workConfigPromise;
   }
 
@@ -3169,7 +4772,7 @@ export class RealGuiService implements GuiService {
     try {
       return await this.configOrThrow();
     } catch (error) {
-      if (error instanceof LingyiError && isErrnoCode(error.cause, 'ENOENT')) return null;
+      if (error instanceof CapyAgentError && isErrnoCode(error.cause, 'ENOENT')) return null;
       throw error;
     }
   }
@@ -3203,9 +4806,9 @@ export class RealGuiService implements GuiService {
     if (active !== undefined) return active;
     const session = await this.findRunSession(runId);
     if (session === undefined) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `运行不存在：${runId}`);
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `运行不存在：${runId}`);
     }
-    throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法执行该控制');
+    throw new CapyAgentError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法执行该控制');
   }
 
   /** 纠正边界：守卫阶段算等待中；否则看当前步骤是否已发输入。 */
@@ -3218,7 +4821,8 @@ export class RealGuiService implements GuiService {
     try {
       return await this.candidateStore.get(candidateId);
     } catch (error) {
-      if (error instanceof LingyiError && error.code === ERROR.STORE_VERSION_NOT_FOUND) return null;
+      if (error instanceof CapyAgentError && error.code === ERROR.STORE_VERSION_NOT_FOUND)
+        return null;
       throw error;
     }
   }
@@ -3304,8 +4908,8 @@ export class RealGuiService implements GuiService {
       return await this.resolveWorkflow(ref);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      throw new LingyiError(
-        error instanceof LingyiError ? error.code : ERROR.CONTRACT_VALIDATION_FAILED,
+      throw new CapyAgentError(
+        error instanceof CapyAgentError ? error.code : ERROR.CONTRACT_VALIDATION_FAILED,
         `定时任务「${record.name}」(${record.scheduleId}) 绑定的 Workflow ${ref.id}@${ref.version} 无法解析：${reason}`,
         { cause: error, detail: 'schedule_workflow_unresolved' },
       );
@@ -3314,7 +4918,7 @@ export class RealGuiService implements GuiService {
 
   private jobOf(record: StoredSchedule, workflow: Workflow | undefined): ScheduleJob {
     if (record.workflowRef !== undefined && workflow === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.IPC_INTERNAL_ERROR,
         `定时任务 ${record.scheduleId} 缺少已解析的 Workflow，拒绝注册`,
       );
@@ -3337,14 +4941,13 @@ export class RealGuiService implements GuiService {
   /**
    * 调度核心要求一个 `RunRequest` 才能取锁；触发时 `beginRun` 会用真实
    * `gui-runtime.json` 重建运行配置。绑定 Workflow 的任务在这里就用 Workflow 的
-   * goal/断言/预算构造 rerun 请求，触发路径不再猜一个 explore 目标；未绑定的
+   * 目标与断言构造 rerun 请求，触发路径不再猜一个 explore 目标；未绑定的
    * 仍是 explore。种子请求不参与断言评估，因此不塞占位像素。绑定任务的
    * Workflow 解析失败已在加载时显式报错（见 `resolveScheduledWorkflow`），
    * 这里保留 rerun 标记与引用只是防御，触发时仍会显式失败、不降级 explore。
    */
   private scheduleRequest(record: StoredSchedule, workflow: Workflow | undefined): RunRequest {
     const ref = record.workflowRef;
-    const budget = record.budget ?? (ref === undefined ? DEFAULT_BUDGET : DEFAULT_RERUN_BUDGET);
     const base = {
       schemaVersion: 1 as const,
       sessionId: `schedule:${record.scheduleId}`,
@@ -3353,7 +4956,6 @@ export class RealGuiService implements GuiService {
       params: {},
       goalAssertions: [] as Assertion[],
       authorizationRefs: [],
-      budget,
     };
     if (ref !== undefined) {
       if (workflow !== undefined) {
@@ -3363,7 +4965,6 @@ export class RealGuiService implements GuiService {
           sessionId: base.sessionId,
           windowBindingId: base.windowBindingId,
           gameProfileRef: base.gameProfileRef,
-          budget,
         });
       }
       // Workflow 解析失败：保留 rerun 标记与引用，让触发在 beginRun 里显式报错。
@@ -3384,21 +4985,31 @@ export class RealGuiService implements GuiService {
 
   /** 只接受本地资产库中「已发布且为当前版本」的 Workflow（PRD §11.2）。 */
   private async resolveWorkflow(ref: WorkflowRef): Promise<Workflow> {
+    const workflow = await this.loadWorkflowVersion(ref);
+    if (workflow.compatibility.platform !== 'windows')
+      throw new CapyAgentError(
+        ERROR.ENVIRONMENT_UNSUPPORTED,
+        'Linux 工作流不能在 Windows 桌面执行',
+      );
+    return workflow;
+  }
+
+  private async loadWorkflowVersion(ref: WorkflowRef): Promise<Workflow> {
     if (this.resolveWorkflowOverride !== undefined) {
       return this.resolveWorkflowOverride(ref);
     }
     const version = await this.assetStore.get(ref.id);
     if (version.kind !== 'workflow') {
-      throw new LingyiError(ERROR.CANDIDATE_INVALID, `${ref.id} 不是 Workflow 资产`);
+      throw new CapyAgentError(ERROR.CANDIDATE_INVALID, `${ref.id} 不是 Workflow 资产`);
     }
     if (version.version !== ref.version) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_VERSION_NOT_FOUND,
         `定时任务只能绑定当前版本：当前 ${version.version}，请求 ${ref.version}`,
       );
     }
     if (version.contentHash !== ref.contentHash) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.STORE_CHECKSUM_MISMATCH,
         `Workflow ${ref.id}@${ref.version} 的内容哈希不匹配`,
       );
@@ -3407,17 +5018,17 @@ export class RealGuiService implements GuiService {
     // 只是缓存，索引损坏时不能据此把已发布 Workflow 误判为候选。
     const file = version.files.find((entry) => entry.path === 'workflow.json');
     if (file === undefined) {
-      throw new LingyiError(ERROR.CANDIDATE_INVALID, `Workflow ${ref.id} 缺少 workflow.json`);
+      throw new CapyAgentError(ERROR.CANDIDATE_INVALID, `Workflow ${ref.id} 缺少 workflow.json`);
     }
     let raw: unknown;
     try {
       raw = JSON.parse(new TextDecoder().decode(file.data));
     } catch (cause) {
-      throw new LingyiError(ERROR.CANDIDATE_INVALID, 'workflow.json 不是合法 JSON', { cause });
+      throw new CapyAgentError(ERROR.CANDIDATE_INVALID, 'workflow.json 不是合法 JSON', { cause });
     }
     const parsed = workflowSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.CANDIDATE_INVALID,
         `workflow.json 不符合契约：${parsed.error.issues
           .map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
@@ -3435,10 +5046,10 @@ export class RealGuiService implements GuiService {
     } catch (error) {
       if (isErrnoCode(error, 'ENOENT')) {
         this.sessions = [];
-      } else if (error instanceof LingyiError) {
+      } else if (error instanceof CapyAgentError) {
         throw error;
       } else {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.CONTRACT_VALIDATION_FAILED,
           '会话记录无法读取；为避免覆盖历史，已停止加载',
           { cause: error },
@@ -3455,11 +5066,13 @@ export class RealGuiService implements GuiService {
       sessions: [...sessions],
     };
     const file = this.sessionsFile;
-    this.writeChain = this.writeChain.then(async () => {
+    const write = this.writeChain.then(async () => {
       await mkdir(path.dirname(file), { recursive: true });
       await writeFileAtomic(file, `${JSON.stringify(payload, null, 2)}\n`);
     });
-    await this.writeChain;
+    // 失败交给本次提交者；队列只负责串行化，不能让后续写入和退出一并失败。
+    this.writeChain = write.catch(() => undefined);
+    await write;
   }
 
   private newSession(title: string, mode: SessionSummary['mode'], sequence: number): StoredSession {
@@ -3487,14 +5100,10 @@ export class RealGuiService implements GuiService {
     };
   }
 
-  private async mustSession(sessionId: string): Promise<StoredSession> {
-    return this.mustSessionIn(await this.loadSessions(), sessionId);
-  }
-
   private mustSessionIn(sessions: readonly StoredSession[], sessionId: string): StoredSession {
     const found = sessions.find((entry) => entry.sessionId === sessionId);
     if (found === undefined) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `会话不存在：${sessionId}`);
+      throw new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `会话不存在：${sessionId}`);
     }
     return found;
   }
@@ -3517,7 +5126,13 @@ export class RealGuiService implements GuiService {
   }
 
   private emitRunEvent(gate: GuiAuthorizationGate, event: RunEvent): boolean {
-    if (event.type === 'authorization.required' && gate.owns(event.authId)) {
+    // The authoritative prompt carries `prompt` and must reach the renderer;
+    // only the loop's later duplicate (same authId, no prompt) is suppressed.
+    if (
+      event.type === 'authorization.required' &&
+      event.prompt === undefined &&
+      gate.owns(event.authId)
+    ) {
       return true;
     }
     return this.broker.emit(event);
@@ -3551,26 +5166,17 @@ export class RealGuiService implements GuiService {
     return this.inputSent(runId) ? 'after_input' : 'before_input';
   }
 
-  private snapshotFromEvents(runId: string): BudgetSnapshot {
+  private snapshotFromEvents(runId: string): BudgetSnapshot | undefined {
     const recent = this.broker.recent(runId);
-    const last = [...recent]
-      .reverse()
-      .find((entry) => entry.event.type === 'budget.updated')?.event;
-    if (last !== undefined && last.type === 'budget.updated') {
-      return {
-        stepsUsed: last.stepsUsed,
-        durationMs: last.durationMs,
-        tokensUsed: last.tokensUsed,
-        costUsed: last.costUsed,
-      };
+    for (let i = recent.length - 1; i >= 0; i -= 1) {
+      const event = recent[i]?.event;
+      if (event?.type === 'checkpoint.written') return event.budget;
+      if (event?.type === 'budget.updated') {
+        const { stepsUsed, durationMs, tokensUsed, costUsed } = event;
+        return { stepsUsed, durationMs, tokensUsed, costUsed };
+      }
     }
-    const checkpoint = [...recent]
-      .reverse()
-      .find((entry) => entry.event.type === 'checkpoint.written')?.event;
-    if (checkpoint !== undefined && checkpoint.type === 'checkpoint.written') {
-      return checkpoint.budget;
-    }
-    return { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null };
+    return undefined;
   }
 
   private async finishRun(
@@ -3580,12 +5186,12 @@ export class RealGuiService implements GuiService {
   ): Promise<void> {
     const endedAt = this.nowIso();
     active.gate.denyAll();
-    this.activeRuns.delete(active.runId);
+    await this.pluginHost.endRun().catch(() => undefined);
 
     const terminal: TerminalState = result?.terminal ?? 'Failed';
     const errorCode: ErrorCode | undefined =
       result?.errorCode ??
-      (error instanceof LingyiError
+      (error instanceof CapyAgentError
         ? error.code
         : error === undefined
           ? undefined
@@ -3595,25 +5201,7 @@ export class RealGuiService implements GuiService {
       (error === undefined ? undefined : error instanceof Error ? error.message : String(error));
     const tracePath = active.tracePath;
 
-    // 组合根可能在发出任何事件前就失败（缺模型密钥、游戏档案不合法）。给渲染进程
-    // 一条真实的结束事件，卡片才能显示失败原因，而不是停在空运行上。
-    if (this.broker.lastEvent(active.runId)?.type !== 'run.ended') {
-      this.broker.emit({
-        runId: active.runId,
-        stepId: '',
-        state: terminal,
-        timestamp: endedAt,
-        type: 'run.ended',
-        terminal,
-        ...(reason === undefined ? {} : { reason }),
-        ...(errorCode === undefined ? {} : { errorCode }),
-      });
-    }
-    this.broker.finish(active.runId);
-
-    const sessions = await this.loadSessions();
-    const session = sessions.find((entry) => entry.sessionId === active.sessionId);
-    if (session === undefined) return;
+    const session = this.mustSessionIn(await this.loadSessions(), active.sessionId);
 
     const extras: StoredRunExtras = {
       sessionId: active.sessionId,
@@ -3622,6 +5210,7 @@ export class RealGuiService implements GuiService {
       ...(active.mode === 'work' || !('gameProfileRef' in active.config)
         ? {}
         : { gameProfileRef: active.config.gameProfileRef }),
+      ...(active.workspace === undefined ? {} : { workspaceRoot: active.workspace.root }),
       terminated: {
         terminal,
         ...(reason === undefined ? {} : { reason }),
@@ -3635,7 +5224,7 @@ export class RealGuiService implements GuiService {
       },
     };
 
-    const summary = result?.terminal === 'Done' ? '运行完成' : `运行结束：${terminal}`;
+    const summary = terminal === 'Done' ? active.reply || '运行完成' : `运行结束：${terminal}`;
     const conclusion: ConversationItem = {
       kind: 'agent_conclusion',
       itemId: `concl-${active.runId}`,
@@ -3668,7 +5257,35 @@ export class RealGuiService implements GuiService {
       lastRun: { runId: active.runId, terminal, at: endedAt },
       updatedAt: endedAt,
     };
-    await this.commitSession(updated);
+    const end = {
+      type: 'run.ended' as const,
+      runId: active.runId,
+      stepId: active.endStepId ?? '',
+      timestamp: endedAt,
+    };
+    let event: RunEvent = {
+      ...end,
+      state: terminal,
+      terminal,
+      ...(reason === undefined ? {} : { reason }),
+      ...(errorCode === undefined ? {} : { errorCode }),
+    };
+    try {
+      await this.commitSession(updated);
+    } catch (cause) {
+      event = {
+        ...end,
+        state: 'Failed',
+        terminal: 'Failed',
+        reason: '无法保存运行结果，请检查数据目录',
+        errorCode: ERROR.IPC_INTERNAL_ERROR,
+      };
+      throw cause;
+    } finally {
+      this.activeRuns.delete(active.runId);
+      this.broker.emit(event);
+      this.broker.finish(active.runId);
+    }
   }
 
   private stepCounts(
@@ -3784,7 +5401,7 @@ export class RealGuiService implements GuiService {
       this.lastCapabilityErrorSource = undefined;
     } catch (error) {
       this.lastCapabilityError = {
-        code: error instanceof LingyiError ? error.code : ERROR.DEVICE_PROBE_FAILED,
+        code: error instanceof CapyAgentError ? error.code : ERROR.DEVICE_PROBE_FAILED,
         message: error instanceof Error ? error.message : String(error),
       };
       this.lastCapabilityErrorSource = 'probe';
@@ -3842,33 +5459,36 @@ export class RealGuiService implements GuiService {
 
   /** 等待所有运行收尾（报告、会话落盘）完成；测试与退出流程用。 */
   async waitForIdle(): Promise<void> {
-    while (this.pendingStarts > 0 || this.finishing.size > 0 || this.activeRuns.size > 0) {
-      if (this.finishing.size > 0) {
-        await Promise.all([...this.finishing]);
-      } else {
-        // 启动中的任务还没登记 `finishing`；让出一轮事件循环等它进入运行。
-        const yielded = Promise.withResolvers<void>();
-        setImmediate(yielded.resolve);
-        await yielded.promise;
-      }
+    while (this.starting || this.finishing.size > 0) {
+      if (this.starting) await this.starting.catch(() => undefined);
+      else await Promise.all(this.finishing);
     }
     await this.writeChain;
   }
 
   async dispose(): Promise<void> {
+    this.closing = true;
+    this.workWindows.clear();
     this.stopScheduleTicker();
+    for (const senderId of this.modelSenders) this.releaseModelSender(senderId);
+    this.abortModelDiscovery(undefined);
+    this.modelVerifications.clear();
     // 录制是人手动结束的；退出时先停掉并等 Trace 收尾，别让半条录制悬着。
     for (const entry of [...this.activeRecordings.values()]) {
       await this.stopRecording({ recordingId: entry.recordingId }).catch(() => undefined);
     }
-    for (const active of this.activeRuns.values()) {
-      active.gate.denyAll();
-      active.controller.cancel();
-    }
+    // 候选验证占用启动槽直到复跑结束，必须先取消才能等待；普通运行只等到控制器登记。
     for (const controller of this.candidateValidations.values()) {
       controller.abort('cancelled');
     }
-    this.activeRuns.clear();
+    await this.starting?.catch(() => undefined);
+    for (const { runId } of this.activeRuns.values()) await this.stopRun({ runId });
+    await this.waitForIdle();
+    for (const view of this.pluginTransport.listServers()) {
+      if (view.state === 'connected' || view.enabled) {
+        await this.pluginHost.disableServer(view.id, 'service_disposed').catch(() => undefined);
+      }
+    }
     this.broker.dispose();
     await this.devicePromise?.catch(() => undefined);
     await this.query?.close().catch(() => undefined);

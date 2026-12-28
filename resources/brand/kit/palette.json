@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "name": "CapyAgent Brand Palette",
+  "colors": {
+    "canvas": {
+      "name": "Canvas",
+      "hex": "#FFFFFF",
+      "role": "Background and negative space"
+    },
+    "ink": {
+      "name": "Ink",
+      "hex": "#1A1A1A",
+      "role": "Outlines, text, and dark chessboard squares"
+    },
+    "orange": {
+      "name": "Orange",
+      "hex": "#FF8A3D",
+      "role": "Window checkerboard and brand accent"
+    },
+    "warm": {
+      "name": "Warm",
+      "hex": "#FFC79B",
+      "role": "Profile highlights"
+    }
+  }
+}

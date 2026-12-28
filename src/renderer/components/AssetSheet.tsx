@@ -6,7 +6,7 @@ import type {
 } from '../../contracts/ipc.js';
 import { formatDateTime, shortHash } from '../format.js';
 import { fill, T } from '../i18n/zh-CN.js';
-import { Badge, Button } from './ui.js';
+import { Badge, BrandMark, Button } from './ui.js';
 import { Sheet } from './Sheet.js';
 
 /**
@@ -161,12 +161,12 @@ export function AssetSheet(props: AssetSheetProps): ReactNode {
           ) : null}
           {props.status === 'ready' && kindAssets.length === 0 ? (
             <div className="sheet-note" role="status">
-              {T.assetSheet.empty}
+              <BrandMark size={28} mascot label={T.assetSheet.empty} />
             </div>
           ) : null}
           {props.status === 'ready' && kindAssets.length > 0 && visibleAssets.length === 0 ? (
             <div className="sheet-note" role="status">
-              {T.assetSheet.filteredEmpty}
+              <BrandMark size={28} mascot label={T.assetSheet.filteredEmpty} />
             </div>
           ) : null}
           {props.status === 'ready' && visibleAssets.length > 0 ? (

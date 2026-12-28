@@ -19,7 +19,7 @@ function capture(): Captured {
 }
 
 async function tempRoot(t: TestContext): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-template-cli-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-template-cli-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
   });

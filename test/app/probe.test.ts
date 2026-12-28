@@ -7,7 +7,7 @@ import {
   probeCacheKeyHash,
 } from '../../src/app/probe.js';
 import type { WindowBinding } from '../../src/contracts/device.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { GameProfileRef, ProbeTarget } from '../../src/contracts/game.js';
 import type { RunRequest } from '../../src/contracts/run.js';
 import { MemoryProbeCacheStore, recordFromProbe } from '../../src/core/probe/cache.js';
@@ -130,6 +130,7 @@ test('a cold probe runs one accepted mode and caches the verified result', async
   assert.equal(device.callsLog.filter((call) => call.method === 'probeInput').length, 1);
 
   const { envFingerprint } = outcome;
+  assert.ok('windowsBuild' in envFingerprint);
   assert.equal(envFingerprint.windowClass, binding.className);
   assert.equal(envFingerprint.clientArea.width, binding.clientArea.width);
   assert.equal(envFingerprint.dpi, binding.dpi);
@@ -238,7 +239,7 @@ test('no accepted input mode fails closed as ENVIRONMENT_UNSUPPORTED', async () 
       signal: new AbortController().signal,
     }),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.ENVIRONMENT_UNSUPPORTED &&
       error.detail === 'input_not_accepted',
   );
@@ -253,7 +254,7 @@ test('a lower host integrity points at elevation instead of a rejected input', a
       environment: { ...ENVIRONMENT, hostIntegrity: 'low', gameIntegrity: 'high' },
     }).run({ request: request(), signal: new AbortController().signal }),
     (error: unknown) =>
-      error instanceof LingyiError &&
+      error instanceof CapyAgentError &&
       error.code === ERROR.ENVIRONMENT_UNSUPPORTED &&
       error.detail === 'input_requires_elevation',
   );

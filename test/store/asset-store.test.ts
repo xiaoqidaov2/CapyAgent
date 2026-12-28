@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import test from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { AssetStore } from '../../src/core/store/asset-store.js';
 
 async function tempRoot(t: TestContext): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-store-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-store-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
   });
@@ -103,7 +103,7 @@ test('same version with the same content is idempotent; different content confli
       kind: 'skill',
       files: files('# Different'),
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.SKILL_VERSION_CONFLICT,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.SKILL_VERSION_CONFLICT,
   );
 });
 
@@ -141,13 +141,13 @@ test('publishing a new version and rolling back switches only the pointer', asyn
 
   await assert.rejects(
     store.rollback('wf.quest', '9.9.9'),
-    (error) => error instanceof LingyiError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
   );
 
   await store.save({ id: 'wf.quest', version: '2.0.0', kind: 'workflow', files: files('# three') });
   await assert.rejects(
     store.rollback('wf.quest', '2.0.0'),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
 });
 
@@ -171,11 +171,11 @@ test('stale marks the version, keeps it readable, and blocks publishing it', asy
 
   await assert.rejects(
     store.publish('skill.quest', '1.0.0'),
-    (error) => error instanceof LingyiError && error.code === ERROR.CANDIDATE_INVALID,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CANDIDATE_INVALID,
   );
   await assert.rejects(
     store.markStale('skill.quest', '9.9.9'),
-    (error) => error instanceof LingyiError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
   );
 });
 
@@ -198,7 +198,7 @@ test('a version with publish blockers cannot be published', async (t) => {
   });
   await assert.rejects(
     store.publish('skill.quest', '1.0.0'),
-    (error) => error instanceof LingyiError && error.code === ERROR.CANDIDATE_INVALID,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.CANDIDATE_INVALID,
   );
 
   await store.save({
@@ -227,7 +227,7 @@ test('a failed commit leaves no half-written version and no temp directory', asy
       kind: 'skill',
       files: files('# Quest'),
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.STORE_ATOMIC_WRITE_FAILED,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.STORE_ATOMIC_WRITE_FAILED,
   );
 
   const entries = await readdir(assetDir);
@@ -238,7 +238,7 @@ test('a failed commit leaves no half-written version and no temp directory', asy
   );
   await assert.rejects(
     store.get('skill.quest', '1.0.0'),
-    (error) => error instanceof LingyiError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.STORE_VERSION_NOT_FOUND,
   );
   assert.deepEqual(await store.list(), [], 'a half-built version must not be listed');
 });
@@ -304,6 +304,6 @@ test('a malformed CURRENT pointer fails list instead of being treated as missing
 
   await assert.rejects(
     store.list(),
-    (error) => error instanceof LingyiError && error.code === ERROR.STORE_ATOMIC_WRITE_FAILED,
+    (error) => error instanceof CapyAgentError && error.code === ERROR.STORE_ATOMIC_WRITE_FAILED,
   );
 });

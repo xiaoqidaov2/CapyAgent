@@ -37,6 +37,26 @@ function anchorOf(action: AgentAction): string {
       return '锚点：—';
     case 'key':
       return `输入：按键 ${action.keys.join(' + ')}`;
+    case 'hold':
+      return `输入：长按 ${action.key} ${action.durationMs}ms`;
+    case 'move':
+      return `输入：相对移动 (${action.dx}, ${action.dy})`;
+    case 'wheel':
+      return `输入：滚轮 (${action.dx ?? 0}, ${action.dy ?? 0})`;
+    case 'drag':
+      return '输入：拖动目标';
+    case 'chord':
+      return `输入：组合键 ${action.keys.join(' + ')}`;
+    case 'acquireWindow':
+      return '输入：发现并认领窗口';
+    case 'discoverTargets':
+      return '输入：发现可用目标';
+    case 'observe':
+      return `输入：观察租约 ${action.leaseId}`;
+    case 'switchWindow':
+      return `输入：切换窗口 ${action.targetId}`;
+    case 'releaseWindow':
+      return `输入：释放租约 ${action.leaseId}`;
     case 'wait':
       return `输入：等待 ${action.until.length} 条断言成立`;
     case 'queryState':
@@ -76,6 +96,22 @@ function anchorOf(action: AgentAction): string {
       return '输入：读剪贴板';
     case 'clipboardWrite':
       return '输入：写剪贴板';
+    case 'buildTool':
+      return `输入：构建工具 ${action.spec.id} v${action.spec.version}`;
+    case 'verifyTool':
+      return `输入：验证工具 ${action.id} v${action.version}`;
+    case 'runTool':
+      return `输入：运行工具 ${action.id} v${action.version}`;
+    case 'rollbackTool':
+      return `输入：回滚工具 ${action.id} v${action.version}`;
+    case 'spawnAgent':
+      return `输入：分派子代理 ${action.role}`;
+    case 'joinAgent':
+      return `输入：等待子代理 ${action.agentId}`;
+    case 'cancelAgent':
+      return `输入：取消子代理 ${action.agentId}`;
+    case 'invokePlugin':
+      return `输入：调用插件 ${action.toolId}`;
   }
 }
 
@@ -87,6 +123,36 @@ export function describeAction(action: AgentAction, stepId: string): ActionDescr
       break;
     case 'key':
       label = `按键 ${action.keys.join(' + ')}`;
+      break;
+    case 'hold':
+      label = `长按 ${action.key}`;
+      break;
+    case 'move':
+      label = '移动鼠标';
+      break;
+    case 'wheel':
+      label = '滚轮滚动';
+      break;
+    case 'drag':
+      label = '拖动目标';
+      break;
+    case 'chord':
+      label = `组合键 ${action.keys.join(' + ')}`;
+      break;
+    case 'acquireWindow':
+      label = '发现并认领窗口';
+      break;
+    case 'discoverTargets':
+      label = '发现目标';
+      break;
+    case 'observe':
+      label = '观察窗口';
+      break;
+    case 'switchWindow':
+      label = '切换窗口';
+      break;
+    case 'releaseWindow':
+      label = '释放窗口';
       break;
     case 'wait':
       label = '等待条件成立';
@@ -144,6 +210,30 @@ export function describeAction(action: AgentAction, stepId: string): ActionDescr
       break;
     case 'clipboardWrite':
       label = '写剪贴板';
+      break;
+    case 'buildTool':
+      label = '构建工具';
+      break;
+    case 'verifyTool':
+      label = '验证工具';
+      break;
+    case 'runTool':
+      label = '运行工具';
+      break;
+    case 'rollbackTool':
+      label = '回滚工具';
+      break;
+    case 'spawnAgent':
+      label = '分派子代理';
+      break;
+    case 'joinAgent':
+      label = '等待子代理';
+      break;
+    case 'cancelAgent':
+      label = '取消子代理';
+      break;
+    case 'invokePlugin':
+      label = '调用插件';
       break;
   }
   return { stepId, kind: action.kind, label, anchor: anchorOf(action) };

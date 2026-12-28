@@ -1,23 +1,29 @@
 import type { ReactNode } from 'react';
 import type { RunMode } from '../../contracts/common.js';
-import type { ActivitySummary, CapabilitySnapshot, ScheduleSummary } from '../../contracts/ipc.js';
+import type { ActivitySummary, CapabilitySnapshot, ModelChoiceView, ScheduleSummary } from '../../contracts/ipc.js';
 import type { ErrorCode } from '../../contracts/errors.js';
-import type { BudgetPolicy, BudgetSnapshot } from '../../contracts/run.js';
 import { errorText, fill, T } from '../i18n/zh-CN.js';
 import { formatClock, formatCost, formatDuration } from '../format.js';
+import {
+  discoveryReasonLabel,
+  factSourceLabel,
+  modelContextLabel,
+  modelOutputLabel,
+} from '../state/runtime-config.js';
 import type {
   RightRailSectionCollapse,
   RightRailSectionId,
   RunCardView,
 } from '../state/stores.js';
+import type { RunCardModelContext } from './RunCard.js';
 import { Badge, Button } from './ui.js';
 
 /**
  * 右栏（设计规范 §3.3）：隐私提示 + 四段可折叠。
  *
  * 状态常驻、不打断对话；默认展开连接与当前运行，折叠定时任务与活动。
- * 当前运行只保留状态、阶段、最重要阻塞、预算概览和定位卡片动作；详细步骤与
- * 预算明细由中栏运行卡承载。阻塞时当前运行强制展开并显示危险动作。
+ * 当前运行只保留状态、阶段、最重要阻塞、用量概览和定位卡片动作；详细步骤与
+ * 用量明细由中栏运行卡承载。阻塞时当前运行强制展开并显示危险动作。
  */
 export type RightRailProps = {
   collapsed: boolean;
@@ -27,7 +33,13 @@ export type RightRailProps = {
   workspacePath: string | undefined;
   capability: CapabilitySnapshot | undefined;
   run: RunCardView | undefined;
-  budget: { policy: BudgetPolicy; snapshot: BudgetSnapshot } | undefined;
+  /** T09 model/context facts when the host has selected a model. */
+  modelContext?: RunCardModelContext | undefined;
+  /** T15 discovered/configured model facts; displayed separately from run facts. */
+  modelFacts?: readonly ModelChoiceView[] | undefined;
+  selectedModelId?: string | undefined;
+  modelReasons?: readonly string[] | undefined;
+  onOpenOnboarding?: (() => void) | undefined;
   schedules: readonly ScheduleSummary[];
   activity: ActivitySummary | undefined;
   probing: boolean;
@@ -36,13 +48,19 @@ export type RightRailProps = {
   onExpand: () => void;
   onCollapse: () => void;
   onToggleSection: (section: RightRailSectionId) => void;
-  onChooseWindow: () => void;
+  onOpenWindowInfo: () => void;
   onReprobe: () => void;
   onMarkAnomaly: () => void;
   onJumpToCard: () => void;
   onManageSchedules: () => void;
+  scheduleError?: string | undefined;
+  activityError?: string | undefined;
   runtimeConfigMissing: boolean;
   onOpenRuntimeConfig: () => void;
+  /** 0.3 页面内嵌：不渲染折叠条与隐私条，只输出分区内容。 */
+  embedded?: boolean | undefined;
+  /** 只显示指定分区（0.3 首页/数据页拆分归属）；缺省显示全部四段。 */
+  only?: readonly RightRailSectionId[] | undefined;
 };
 
 type RailSectionProps = {
@@ -50,6 +68,7 @@ type RailSectionProps = {
   title: string;
   collapsed: boolean;
   summary: string;
+  error?: string | undefined;
   extra?: ReactNode;
   onToggle: () => void;
   children: ReactNode;
@@ -86,10 +105,17 @@ function RailSection(props: RailSectionProps): ReactNode {
       </div>
       {props.collapsed ? (
         <div className="section-summary" data-section-summary>
+          {props.error === undefined ? null : <span role="alert">{props.error}</span>}
+          {props.error !== undefined && props.summary.length > 0 ? ' · ' : null}
           {props.summary}
         </div>
       ) : (
         <div className="section-body" id={bodyId}>
+          {props.error === undefined ? null : (
+            <div className="blocker" role="alert">
+              {props.error}
+            </div>
+          )}
           {props.children}
         </div>
       )}
@@ -100,7 +126,7 @@ function RailSection(props: RailSectionProps): ReactNode {
 export function RightRail(props: RightRailProps): ReactNode {
   const blocking = props.pendingAuthCount + props.pendingSideEffectCount > 0;
 
-  if (props.collapsed) {
+  if (props.collapsed && props.embedded !== true) {
     return (
       <aside className="rail-right" aria-label={T.rightRail.collapsedLabel} data-collapsed="true">
         <div className="collapsed-rail">
@@ -145,11 +171,15 @@ export function RightRail(props: RightRailProps): ReactNode {
         });
   const schedulesSummary =
     props.schedules.length === 0
-      ? T.rightRail.noSchedules
+      ? props.scheduleError === undefined
+        ? T.rightRail.noSchedules
+        : ''
       : fill(T.rightRail.summarySchedules, { n: props.schedules.length });
   const activitySummary =
     props.activity === undefined
-      ? T.rightRail.summaryActivityEmpty
+      ? props.activityError === undefined
+        ? T.rightRail.summaryActivityEmpty
+        : ''
       : fill(T.rightRail.summaryActivity, {
           runs: props.activity.runs,
           succeeded: props.activity.succeeded,
@@ -160,25 +190,56 @@ export function RightRail(props: RightRailProps): ReactNode {
       : props.pendingAuthCount > 0
         ? fill(T.rightRail.pendingAuth, { n: props.pendingAuthCount })
         : undefined;
+  const runContext = props.run?.context;
+  const contextWindow =
+    runContext?.contextWindowTokens ?? props.modelContext?.contextWindowTokens;
+  const contextTotal = runContext?.totalTokens;
+  const contextRemaining =
+    contextTotal !== undefined && contextWindow !== undefined
+      ? Math.max(0, contextWindow - contextTotal)
+      : undefined;
+  const actualInput = props.modelContext?.actualInputTokens;
+  const contextSource = props.modelContext?.contextSource;
+   const limitNotice =
+    props.modelContext?.limitNotice ??
+    (contextSource === 'conservative' ? T.context.conservativeNotice : undefined);
+  const selectedModelFacts =
+    props.selectedModelId === undefined
+      ? undefined
+      : props.modelFacts?.find((choice) => choice.id === props.selectedModelId);
+  const modelFactsLine =
+    selectedModelFacts === undefined
+      ? undefined
+      : `${modelContextLabel(selectedModelFacts)} · ${modelOutputLabel(selectedModelFacts)} · ${fill(
+          T.context.source,
+          { source: factSourceLabel(selectedModelFacts.contextWindow.source) },
+        )}`;
 
   return (
-    <aside className="rail-right" aria-label={T.rightRail.expandedLabel} data-collapsed="false">
-      <div className="rail-top">
-        <div className="banner" data-severity="privacy">
-          <span aria-hidden="true">▣</span>
-          <span>{T.rightRail.privacy}</span>
+    <aside
+      className={props.embedded === true ? 'rail-right rail-embedded' : 'rail-right'}
+      aria-label={T.rightRail.expandedLabel}
+      data-collapsed="false"
+    >
+      {props.embedded === true ? null : (
+        <div className="rail-top">
+          <div className="banner" data-severity="privacy">
+            <span aria-hidden="true">▣</span>
+            <span>{T.rightRail.privacy}</span>
+          </div>
+          <Button
+            variant="quiet"
+            className="rail-collapse"
+            onClick={props.onCollapse}
+            ariaLabel={T.rightRail.collapse}
+            title={T.rightRail.collapse}
+          >
+            <span className="rail-chevron" data-direction="right" aria-hidden="true" />
+          </Button>
         </div>
-        <Button
-          variant="quiet"
-          className="rail-collapse"
-          onClick={props.onCollapse}
-          ariaLabel={T.rightRail.collapse}
-          title={T.rightRail.collapse}
-        >
-          <span className="rail-chevron" data-direction="right" aria-hidden="true" />
-        </Button>
-      </div>
+      )}
 
+      {props.only === undefined || props.only.includes('connection') ? (
       <RailSection
         id="connection"
         title={T.rightRail.connection}
@@ -195,6 +256,30 @@ export function RightRail(props: RightRailProps): ReactNode {
           )
         }
       >
+        {selectedModelFacts === undefined ? null : (
+          <div className="kv" data-rail-model-facts="true">
+            <span>{T.rightRail.model}</span>
+            <span>
+              {selectedModelFacts.id}
+              {modelFactsLine === undefined ? null : (
+                <>
+                  <br />
+                  <span className="field-hint">{modelFactsLine}</span>
+                </>
+              )}
+            </span>
+          </div>
+        )}
+        {props.modelReasons === undefined || props.modelReasons.length === 0 ? null : (
+          <p className="field-hint" data-rail-model-reasons="true">
+            {props.modelReasons.map(discoveryReasonLabel).join(' · ')}
+          </p>
+        )}
+        {props.onOpenOnboarding === undefined ? null : (
+          <Button variant="quiet" onClick={props.onOpenOnboarding}>
+            {T.onboarding.rerun}
+          </Button>
+        )}
         {props.mode === 'work' ? (
           <>
             <div className="kv">
@@ -214,8 +299,8 @@ export function RightRail(props: RightRailProps): ReactNode {
               </>
             ) : null}
             {props.capability?.binding === undefined ? (
-              <Button variant="primary" onClick={props.onChooseWindow}>
-                {T.titlebar.chooseWindow}
+              <Button variant="quiet" aria-haspopup="dialog" onClick={props.onOpenWindowInfo}>
+                {T.titlebar.windowInfo}
               </Button>
             ) : (
               <>
@@ -292,7 +377,9 @@ export function RightRail(props: RightRailProps): ReactNode {
           </>
         )}
       </RailSection>
+      ) : null}
 
+      {props.only === undefined || props.only.includes('currentRun') ? (
       <RailSection
         id="currentRun"
         title={T.rightRail.currentRun}
@@ -327,15 +414,65 @@ export function RightRail(props: RightRailProps): ReactNode {
                 <Badge tone="danger">{blocker}</Badge>
               </div>
             )}
-            {props.budget === undefined ? null : (
+            {props.run.budget === undefined ? null : (
               <div className="kv">
-                <span>{T.rightRail.budgetOverview}</span>
+                <span>{T.rightRail.usageOverview}</span>
                 <span>
-                  {fill(T.rightRail.budgetSummary, {
-                    steps: props.budget.snapshot.stepsUsed,
-                    maxSteps: props.budget.policy.maxSteps,
-                    duration: formatDuration(props.budget.snapshot.durationMs),
+                  {fill(T.rightRail.usageSummary, {
+                    steps: props.run.budget.stepsUsed,
+                    duration: formatDuration(props.run.budget.durationMs),
                   })}
+                </span>
+              </div>
+            )}
+            {runContext === undefined && props.modelContext === undefined ? null : (
+              <div className="kv" data-context-summary="true">
+                <span>{T.context.label}</span>
+                <span>
+                  {contextWindow === undefined ? (
+                    T.context.contextUnknown
+                  ) : contextTotal === undefined ? (
+                    fill(T.context.window, { n: contextWindow })
+                  ) : (
+                    <>
+                      {`${contextTotal} / ${contextWindow}`}
+                      {' · '}
+                      {fill(T.context.remaining, { n: contextRemaining ?? 0 })}
+                    </>
+                  )}
+                  {contextTotal !== undefined ? (
+                    <>
+                      {' · '}
+                      {actualInput === null || actualInput === undefined
+                        ? T.context.actualUnknown
+                        : fill(T.context.actual, { n: actualInput })}
+                    </>
+                  ) : null}
+                  {props.modelContext?.maxOutputTokens === undefined ? null : (
+                    <>
+                      {' · '}
+                      {fill(T.context.maxOutput, { n: props.modelContext.maxOutputTokens })}
+                    </>
+                  )}
+                  {' · '}
+                  {fill(T.context.source, {
+                    source: factSourceLabel(
+                      contextSource === 'conservative'
+                        ? 'unknown'
+                        : (contextSource ?? 'unknown'),
+                    ),
+                  })}
+                  {limitNotice === undefined ? '' : ` · ${limitNotice}`}
+                  {runContext?.degraded === true
+                    ? ` · ${T.context.degraded}`
+                    : runContext?.compressed === true
+                      ? ` · ${T.context.compressed}`
+                      : ''}
+                  {(props.modelContext?.compressionEvents ?? 0) > 0
+                    ? ` · ${fill(T.context.compressionEvents, {
+                        n: props.modelContext?.compressionEvents ?? 0,
+                      })}`
+                    : ''}
                 </span>
               </div>
             )}
@@ -351,12 +488,15 @@ export function RightRail(props: RightRailProps): ReactNode {
           </>
         )}
       </RailSection>
+      ) : null}
 
+      {props.only === undefined || props.only.includes('schedules') ? (
       <RailSection
         id="schedules"
         title={T.rightRail.schedules}
         collapsed={sectionCollapsed('schedules')}
         summary={schedulesSummary}
+        error={props.scheduleError}
         onToggle={() => props.onToggleSection('schedules')}
         extra={
           <Button variant="quiet" onClick={props.onManageSchedules}>
@@ -365,7 +505,7 @@ export function RightRail(props: RightRailProps): ReactNode {
         }
       >
         {props.schedules.length === 0 ? (
-          <span>{T.rightRail.noSchedules}</span>
+          props.scheduleError === undefined ? <span>{T.rightRail.noSchedules}</span> : null
         ) : (
           props.schedules.slice(0, 3).map((schedule) => (
             <div className="kv" key={schedule.scheduleId}>
@@ -393,16 +533,19 @@ export function RightRail(props: RightRailProps): ReactNode {
           ))
         )}
       </RailSection>
+      ) : null}
 
+      {props.only === undefined || props.only.includes('activity') ? (
       <RailSection
         id="activity"
         title={T.rightRail.activity}
         collapsed={sectionCollapsed('activity')}
         summary={activitySummary}
+        error={props.activityError}
         onToggle={() => props.onToggleSection('activity')}
       >
         {props.activity === undefined ? (
-          <span>{T.rightRail.idle}</span>
+          props.activityError === undefined ? <span>{T.rightRail.idle}</span> : null
         ) : (
           <>
             <div className="metric-grid">
@@ -430,12 +573,15 @@ export function RightRail(props: RightRailProps): ReactNode {
               </span>
             </div>
             <div className="kv">
-              <span>{T.budget.cost}</span>
-              <span>{formatCost(props.activity.costUsd)}</span>
+              <span>{T.usage.cost}</span>
+              <span>
+                {formatCost(props.activity.costUsd)}
+              </span>
             </div>
           </>
         )}
       </RailSection>
+      ) : null}
     </aside>
   );
 }

@@ -1,56 +1,59 @@
-/* 设计令牌：纯白层级、黑灰文字与低饱和状态色。 */
+/* 设计令牌：纯白底、单橙主色、柔影大圆角。 */
 
 :root {
   /* surfaces, boundaries, and text */
-  --bg: #fafafa;
-  --panel: #fcfcfc;
+  --bg: #ffffff;
+  --panel: #ffffff;
   --surface: #ffffff;
-  --subtle: #f6f6f6;
-  --hover: #f7f7f8;
-  --selected-bg: #f3f4f6;
-  --border: #e7e7e9;
-  --border-strong: #898b90;
-  --text-1: #202124;
-  --text-2: #55575c;
-  --text-3: #6b6e74;
-  --placeholder: #6b6e74;
-  --focus: #4b4d52;
+  --subtle: #fff7f0;
+  --hover: #fff4ea;
+  --selected-bg: #fff1e6;
+  --border: #f0e0d2;
+  --border-strong: #9a8879;
+  --text-1: #221a14;
+  --text-2: #5a4d43;
+  --text-3: #6b5d52;
+  --placeholder: #6b5d52;
+  --focus: #c2410c;
 
-  /* neutral action and selection aliases retained for existing callers */
-  --accent: #202124;
-  --accent-bright: #4b4d52;
-  --accent-soft: #f3f4f6;
-  --accent-border: #c9cace;
-  --primary-hover: #111214;
+  /* white-orange brand: one orange hue, deep shade for text/primary contrast */
+  --brand-orange: #ff8a3d;
+  --accent: #c2410c;
+  --accent-bright: #ff8a3d;
+  --accent-soft: #fff1e6;
+  --accent-border: #ffd3b3;
+  --primary: #c2410c;
+  --primary-fg: #ffffff;
+  --primary-hover: #9a3412;
 
   /* restrained semantic signals */
-  --success: #52705a;
-  --success-soft: #f3f7f4;
-  --success-border: #dce7df;
-  --amber: #806845;
-  --amber-soft: #faf7f1;
-  --amber-border: #e9e0d2;
-  --red: #8a5551;
-  --red-soft: #faf4f3;
-  --red-border: #eadbd9;
-  --info: #60636a;
-  --info-soft: #f6f6f7;
-  --info-border: #e4e4e6;
+  --success: #3f6b4f;
+  --success-soft: #f1f8f3;
+  --success-border: #d7e8dc;
+  --amber: #8a5a12;
+  --amber-soft: #fff8ec;
+  --amber-border: #f0dfc0;
+  --red: #a23b32;
+  --red-soft: #fef3f1;
+  --red-border: #f1d3ce;
+  --info: #5b6470;
+  --info-soft: #f4f6f9;
+  --info-border: #dfe4ea;
 
-  --ink: #202124;
-  --disabled-fg: #92959b;
-  --disabled-bg: #f0f0f1;
-  --sheet-backdrop: rgba(32, 33, 36, 0.18);
+  --ink: #221a14;
+  --disabled-fg: #7a6c60;
+  --disabled-bg: #f6efe9;
+  --sheet-backdrop: rgba(34, 26, 20, 0.28);
 
-  /* all rails use the same white/gray surface hierarchy */
-  --rail-bg-top: #fafafa;
-  --rail-bg-bottom: #fafafa;
-  --rail-surface: #f6f6f6;
-  --rail-border: #e7e7e9;
-  --rail-text: #202124;
-  --rail-text-dim: #55575c;
-  --rail-muted: #6b6e74;
-  --rail-faint: #6b6e74;
+  /* rails share the pure white surface with warm subtle tint */
+  --rail-bg-top: #ffffff;
+  --rail-bg-bottom: #ffffff;
+  --rail-surface: #fff7f0;
+  --rail-border: #f0e0d2;
+  --rail-text: #221a14;
+  --rail-text-dim: #5a4d43;
+  --rail-muted: #6b5d52;
+  --rail-faint: #6b5d52;
 
   /* typography */
   --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
@@ -80,17 +83,17 @@
   --sp-16: 16px;
   --sp-18: 18px;
   --sp-20: 20px;
-  --r-badge: 4px;
-  --r-button: 5px;
-  --r-input: 6px;
-  --r-card: 8px;
-  --r-dialog: 8px;
-  --shadow-card: none;
-  --shadow-sheet: 0 8px 24px rgba(0, 0, 0, 0.08);
-  --shadow-dialog: 0 10px 30px rgba(0, 0, 0, 0.1);
-  --shadow-menu: 0 6px 18px rgba(0, 0, 0, 0.08);
+  --r-badge: 6px;
+  --r-button: 10px;
+  --r-input: 12px;
+  --r-card: 16px;
+  --r-dialog: 20px;
+  --shadow-card: 0 1px 2px rgba(194, 65, 12, 0.05), 0 6px 20px rgba(194, 65, 12, 0.06);
+  --shadow-sheet: 0 12px 32px rgba(194, 65, 12, 0.12);
+  --shadow-dialog: 0 18px 48px rgba(194, 65, 12, 0.16);
+  --shadow-menu: 0 10px 28px rgba(194, 65, 12, 0.12);
 
-  /* three-column shell */
+  /* shell layout */
   --rail-left: 280px;
   --rail-left-min: 240px;
   --rail-left-max: 360px;

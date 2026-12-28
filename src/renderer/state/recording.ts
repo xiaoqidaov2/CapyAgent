@@ -40,6 +40,22 @@ export type RecordingState =
 
 export const IDLE_RECORDING: RecordingState = { status: 'idle' };
 
+/** 进入停止中（pending）；保留 recordingId/trace，等待主进程终态回执或事件。 */
+export function recordingStopping(previous: RecordingState): RecordingState {
+  if (previous.status === 'active') return { ...previous, stopping: true };
+  if (previous.status === 'error' && previous.recordingId !== undefined) {
+    return {
+      status: 'active',
+      recordingId: previous.recordingId,
+      tracePath: previous.tracePath ?? '',
+      goalText: previous.goalText ?? '',
+      startedAt: previous.startedAt ?? '',
+      stopping: true,
+    };
+  }
+  return previous;
+}
+
 /** `record:status` → 界面状态；同一 recordingId 的刷新保留目标与开始时间。 */
 export function recordingFromStatus(
   status: RecordStatusResponse,
@@ -52,13 +68,15 @@ export function recordingFromStatus(
   ) {
     return IDLE_RECORDING;
   }
-  const same = previous.status === 'active' && previous.recordingId === status.recordingId;
+  const same =
+    (previous.status === 'active' || previous.status === 'error') &&
+    previous.recordingId === status.recordingId;
   return {
     status: 'active',
     recordingId: status.recordingId,
     tracePath: status.tracePath,
-    goalText: same ? previous.goalText : '',
-    startedAt: same ? previous.startedAt : '',
+    goalText: same ? (previous.goalText ?? '') : '',
+    startedAt: same ? (previous.startedAt ?? '') : '',
     stopping: false,
   };
 }

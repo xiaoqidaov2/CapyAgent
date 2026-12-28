@@ -5,29 +5,22 @@ import type {
 } from '../contracts/candidate.js';
 import type { CandidateRecord } from '../contracts/candidate-record.js';
 import type { TerminalState } from '../contracts/common.js';
-import { ERROR, type ErrorCode, LingyiError } from '../contracts/errors.js';
+import { CapyAgentError, ERROR, type ErrorCode } from '../contracts/errors.js';
 import type { Workflow, WorkflowRef } from '../contracts/workflow.js';
 import { workflowSchema } from '../contracts/workflow.js';
 import { canonicalJson, sha256Hex } from '../core/compiler/canonical.js';
 import { MIN_PUBLISH_VALIDATION_RUNS } from '../core/store/publish-gate.js';
-import { DEFAULT_RERUN_BUDGET } from '../core/workflow/runner.js';
 
 /**
  * 发布前验证执行器（Issue #107）。
  *
  * 候选发布前必须由系统跑 `runs`（默认 3）次 Workflow 复跑：每次都走
  * `runWorkflowReplay`（`mode=rerun`、`modelCalls=0`），逐次记录结果、Trace、时间
- * 与错误。任一次失败 `passRate<1`；取消与超时分别落到 `cancelled` / `timeout`。
+ * 与错误。任一次失败 `passRate<1`；取消落到 `cancelled`。
  * 执行器只写候选记录的 `validation` 字段，不覆盖候选内容，也不写已发布资产。
  *
  * 本模块留在应用层：它只依赖 core 与 contracts，设备/执行体由调用方注入。
  */
-
-/** 单次复跑超时：复跑预算的时长上限再加一分钟启动/绑定余量。 */
-export const DEFAULT_VALIDATION_ATTEMPT_TIMEOUT_MS = DEFAULT_RERUN_BUDGET.maxDurationMs + 60_000;
-/** 整轮验证默认上限：三次复跑各自的上限之和，再加一分钟收尾。 */
-export const DEFAULT_VALIDATION_DEADLINE_MS =
-  DEFAULT_VALIDATION_ATTEMPT_TIMEOUT_MS * MIN_PUBLISH_VALIDATION_RUNS + 60_000;
 
 export type CandidateValidationRunInput = {
   readonly candidate: CandidateRecord;
@@ -64,8 +57,6 @@ export type CandidateValidationDeps = {
   /** 外部取消（GUI 关闭/取消按钮）。 */
   readonly signal?: AbortSignal;
   readonly runs?: number;
-  readonly attemptTimeoutMs?: number;
-  readonly deadlineMs?: number;
 };
 
 export type CandidateValidationReport = {
@@ -79,19 +70,12 @@ export type CandidateValidationReport = {
   readonly attempts: readonly ValidationAttempt[];
 };
 
-class ValidationAbort extends Error {
-  constructor(readonly timeout: boolean) {
-    super(timeout ? 'validation attempt timed out' : 'validation cancelled');
-    this.name = 'ValidationAbort';
-  }
-}
-
 function waitAbortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
-    return Promise.reject(new ValidationAbort(signal.reason === 'timeout'));
+    return Promise.reject(new Error('validation cancelled'));
   }
   const { promise, resolve, reject } = Promise.withResolvers<T>();
-  const onAbort = (): void => reject(new ValidationAbort(signal.reason === 'timeout'));
+  const onAbort = (): void => reject(new Error('validation cancelled'));
   signal.addEventListener('abort', onAbort, { once: true });
   work.then(
     (value) => {
@@ -117,7 +101,7 @@ function errorParts(error: unknown): {
   detail?: string;
   message: string;
 } {
-  if (error instanceof LingyiError) {
+  if (error instanceof CapyAgentError) {
     return {
       errorCode: error.code,
       ...(error.detail === undefined ? {} : { detail: error.detail }),
@@ -127,12 +111,7 @@ function errorParts(error: unknown): {
   return { message: error instanceof Error ? error.message : String(error) };
 }
 
-function attemptOutcome(
-  result: CandidateValidationRunResult,
-  aborted: boolean,
-  timedOut: boolean,
-): ValidationOutcome {
-  if (aborted && timedOut) return 'timeout';
+function attemptOutcome(result: CandidateValidationRunResult, aborted: boolean): ValidationOutcome {
   if (aborted) return 'cancelled';
   return result.terminal === 'Done' && result.modelCalls === 0 ? 'passed' : 'failed';
 }
@@ -140,7 +119,7 @@ function attemptOutcome(
 /**
  * 连续跑至少 `runs` 次复跑并写候选记录的验证字段。
  *
- * - 某次失败不中断剩余复跑，全部结束再算 `passRate`；取消与超时立即停止。
+ * - 某次失败不中断剩余复跑，全部结束再算 `passRate`；取消立即停止。
  * - `Done` 且 `modelCalls=0` 才算通过；复跑执行体本身也不允许调用模型。
  * - 候选没有可用 Workflow 时抛 `validation_no_workflow`，不伪造验证结果。
  */
@@ -152,8 +131,8 @@ export async function validateCandidate(
   try {
     record = await deps.candidates.get(candidateId);
   } catch (error) {
-    if (error instanceof LingyiError && error.code === ERROR.STORE_VERSION_NOT_FOUND) {
-      throw new LingyiError(
+    if (error instanceof CapyAgentError && error.code === ERROR.STORE_VERSION_NOT_FOUND) {
+      throw new CapyAgentError(
         ERROR.CANDIDATE_INVALID,
         `候选 ${candidateId} 没有可复跑的 Workflow 记录`,
         { detail: 'validation_no_workflow' },
@@ -162,7 +141,7 @@ export async function validateCandidate(
     throw error;
   }
   if (record.candidateType !== 'workflow') {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CANDIDATE_INVALID,
       `候选 ${candidateId} 不是 Workflow，无法复跑验证`,
       { detail: 'validation_no_workflow' },
@@ -170,7 +149,7 @@ export async function validateCandidate(
   }
   const parsedWorkflow = workflowSchema.safeParse(record.proposed);
   if (!parsedWorkflow.success) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CANDIDATE_INVALID,
       `候选 ${candidateId} 的 Workflow 不符合契约，无法复跑验证`,
       { detail: 'validation_no_workflow' },
@@ -184,50 +163,28 @@ export async function validateCandidate(
   };
 
   const runs = Math.max(1, deps.runs ?? MIN_PUBLISH_VALIDATION_RUNS);
-  const attemptTimeoutMs = Math.max(
-    1,
-    deps.attemptTimeoutMs ?? DEFAULT_VALIDATION_ATTEMPT_TIMEOUT_MS,
-  );
-  const deadlineMs = Math.max(1, deps.deadlineMs ?? DEFAULT_VALIDATION_DEADLINE_MS);
   const startedMs = deps.clock.now();
-  const deadlineAt = startedMs + deadlineMs;
   const startedIso = new Date(startedMs).toISOString();
+  const signal = deps.signal ?? new AbortController().signal;
   const attempts: ValidationAttempt[] = [];
   let result: ValidationOutcome = 'passed';
   let stopped = false;
 
   for (let attempt = 1; attempt <= runs; attempt += 1) {
-    if (deps.signal?.aborted === true) {
+    if (signal.aborted) {
       result = 'cancelled';
-      stopped = true;
-      break;
-    }
-    const remaining = deadlineAt - deps.clock.now();
-    if (remaining <= 0) {
-      result = 'timeout';
       stopped = true;
       break;
     }
     const attemptStartedMs = deps.clock.now();
     const runId = validationRunId(candidateId, attempt, attemptStartedMs);
-    const controller = new AbortController();
-    const onOuterAbort = (): void => controller.abort('cancelled');
-    deps.signal?.addEventListener('abort', onOuterAbort, { once: true });
-    let timedOut = false;
-    const timer = setTimeout(
-      () => {
-        timedOut = true;
-        controller.abort('timeout');
-      },
-      Math.min(attemptTimeoutMs, remaining),
-    );
     const work = deps.runAttempt({
       candidate: record,
       workflow,
       workflowRef,
       attempt,
       runId,
-      signal: controller.signal,
+      signal,
     });
     // 执行体可能忽略 signal：保证被放弃的 Promise 不会变成未处理拒绝。
     void work.catch(() => undefined);
@@ -240,25 +197,22 @@ export async function validateCandidate(
     let errorCode: ErrorCode | undefined;
     let detail: string | undefined;
     try {
-      const run = await waitAbortable(work, controller.signal);
+      const run = await waitAbortable(work, signal);
       terminal = run.terminal;
       modelCalls = run.modelCalls;
       steps = run.steps;
       tracePath = run.tracePath;
       errorCode = run.errorCode;
-      outcome = attemptOutcome(run, controller.signal.aborted, timedOut);
+      outcome = attemptOutcome(run, signal.aborted);
       if (outcome === 'failed') {
         detail = run.reason ?? `terminal=${run.terminal}`;
       }
     } catch (error) {
-      const aborted = controller.signal.aborted;
-      outcome = aborted ? (timedOut ? 'timeout' : 'cancelled') : 'failed';
+      const aborted = signal.aborted;
+      outcome = aborted ? 'cancelled' : 'failed';
       const parts = errorParts(error);
       errorCode = parts.errorCode;
       detail = parts.detail ?? parts.message;
-    } finally {
-      clearTimeout(timer);
-      deps.signal?.removeEventListener('abort', onOuterAbort);
     }
 
     attempts.push({
@@ -277,11 +231,6 @@ export async function validateCandidate(
 
     if (outcome === 'cancelled') {
       result = 'cancelled';
-      stopped = true;
-      break;
-    }
-    if (outcome === 'timeout') {
-      result = 'timeout';
       stopped = true;
       break;
     }

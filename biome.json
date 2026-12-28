@@ -3,6 +3,7 @@
   "files": {
     "includes": [
       "src/**/*.ts",
+      "!src/renderer/brand-logo.ts",
       "test/**/*.ts",
       "scripts/**/*.mjs",
       "electron.vite.config.ts",

@@ -1,4 +1,4 @@
-import { isAbsolute, posix, win32 } from 'node:path';
+import { posix, win32 } from 'node:path';
 import { ERROR, type ErrorCode } from '../../contracts/errors.js';
 import { DESTRUCTIVE_PATTERNS } from '../../contracts/host.js';
 
@@ -16,6 +16,38 @@ import { DESTRUCTIVE_PATTERNS } from '../../contracts/host.js';
 const DEVICE_PATH_PREFIX = /^[\\/]{2}[.?][\\/]/;
 const WINDOWS_ABSOLUTE = /^[a-zA-Z]:[\\/]|^\\\\/;
 
+/** Device namespace paths (`\\.\`, `\\?\`) are never inside any user root. */
+export function isDevicePath(target: string): boolean {
+  return DEVICE_PATH_PREFIX.test(target.trim());
+}
+
+/**
+ * Canonical comparison key for exact path bindings (rules, scope, grants).
+ *
+ * Windows-style paths (drive-qualified or UNC) fold case and normalize separators
+ * even when the check runs cross-platform in tests; POSIX paths stay case-sensitive.
+ * Symlinks/junctions are resolved by the executor (`realpath`) before binding. No
+ * prefix matching is done here — callers must use `insideRoot`/exact equality.
+ */
+export function canonicalPathKey(target: string): string {
+  const trimmed = target.trim();
+  if (trimmed === '') return '';
+  if (WINDOWS_ABSOLUTE.test(trimmed)) {
+    const folded = win32.normalize(trimmed).toLowerCase();
+    if (/^[a-z]:\\$/u.test(folded)) return folded;
+    return folded.replace(/\\+$/u, '');
+  }
+  const normalized = posix.normalize(trimmed);
+  return normalized.length > 1 ? normalized.replace(/\/+$/u, '') : normalized;
+}
+
+function startsWithRoot(key: string, rootKey: string): boolean {
+  if (key === rootKey) return true;
+  const sep = WINDOWS_ABSOLUTE.test(rootKey) ? '\\' : '/';
+  const prefix = rootKey.endsWith(sep) ? rootKey : `${rootKey}${sep}`;
+  return key.startsWith(prefix);
+}
+
 export type HostGuardRejection = {
   readonly check: 'path_fence' | 'command_policy';
   readonly code: ErrorCode;
@@ -27,9 +59,10 @@ function flavorFor(root: string): typeof posix {
 }
 
 function insideRoot(candidate: string, root: string): boolean {
-  const flavor = flavorFor(root);
-  const relative = flavor.relative(flavor.resolve(root), flavor.resolve(candidate));
-  return relative === '' || (!relative.startsWith('..') && !isAbsolute(relative));
+  const candidateKey = canonicalPathKey(candidate);
+  const rootKey = canonicalPathKey(root);
+  if (candidateKey === '' || rootKey === '') return false;
+  return startsWithRoot(candidateKey, rootKey);
 }
 
 /** 路径是否落在任一允许根内（纯词法）。空根列表一律拒绝。 */
@@ -39,14 +72,24 @@ export function isInsideAllowedRoots(
   cwd?: string,
 ): boolean {
   if (target.trim() === '') return false;
-  if (DEVICE_PATH_PREFIX.test(target)) return false;
+  if (isDevicePath(target)) return false;
   return allowedRoots.some((root) => {
     const candidate = cwd === undefined ? target : flavorFor(root).resolve(cwd, target);
     return insideRoot(candidate, root);
   });
 }
 
-/** 路径围栏预检。未声明允许根时 fail-closed：任何文件动作都拒绝。 */
+/**
+ * Canonical containment check used by scope authorization and rules: both sides
+ * are canonicalized (Windows case-fold/separator normalization) and must be equal
+ * or share an exact directory boundary. Empty root lists deny.
+ */
+export function isPathInsideRoots(candidate: string, roots: readonly string[]): boolean {
+  if (candidate.trim() === '' || isDevicePath(candidate)) return false;
+  return roots.some((root) => root.trim() !== '' && insideRoot(candidate, root));
+}
+
+/** Path fence precheck. No declared root means fail-closed for every file action. */
 export function checkPathFence(
   path: string,
   allowedRoots: readonly string[] | undefined,

@@ -1,6 +1,6 @@
 import type { Frame, StableFrame } from '../contracts/device.js';
 import { stableFrameSchema } from '../contracts/device.js';
-import { ERROR, LingyiError } from '../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../contracts/errors.js';
 
 /**
  * 点击后等画面稳定再返回后帧（Issue #30）。
@@ -36,13 +36,13 @@ export async function captureStableFrame(args: CaptureStableFrameArgs): Promise<
   const timeoutMs = args.timeoutMs ?? DEFAULT_STABLE_TIMEOUT_MS;
   const pollIntervalMs = args.pollIntervalMs ?? DEFAULT_STABLE_POLL_INTERVAL_MS;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       'screenshotStable needs a positive timeout',
     );
   }
   if (!Number.isFinite(pollIntervalMs) || pollIntervalMs <= 0) {
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.CONTRACT_PARAM_INVALID,
       'screenshotStable needs a positive poll interval',
     );
@@ -81,7 +81,7 @@ export async function captureStableFrame(args: CaptureStableFrameArgs): Promise<
 
   // 循环至少执行一次，且 capture 抛错会直接向上传播；这里 last 一定存在。
   if (last === undefined) {
-    throw new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'screenshotStable captured no frame');
+    throw new CapyAgentError(ERROR.DEVICE_CAPTURE_FAILED, 'screenshotStable captured no frame');
   }
   return mark(last, false, observedChange, polls, args.now() - started);
 }

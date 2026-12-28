@@ -10,7 +10,7 @@ import type {
   SessionView,
   SettingsView,
 } from '../../contracts/ipc.js';
-import type { BudgetPolicy, BudgetSnapshot, RunEvent } from '../../contracts/run.js';
+import type { BudgetSnapshot, RunEvent } from '../../contracts/run.js';
 import type { Workflow } from '../../contracts/workflow.js';
 
 /**
@@ -42,18 +42,11 @@ export const demoEnvFingerprint = {
   inputMode: 'anchored_touch' as const,
   maaFrameworkVersion: { major: 5, minor: 14, patch: 2 },
   piVersion: '1.8.0',
-  binding: { package: 'lingyi-device', version: '0.1.0' },
+  binding: { package: 'capyagent-device', version: '0.1.0' },
   hostIntegrity: 'medium' as const,
   gameIntegrity: 'medium' as const,
   windowsBuild: '10.0.26300',
   recordedAt: DEMO_NOW,
-};
-
-export const demoBudgetPolicy: BudgetPolicy = {
-  maxSteps: 40,
-  maxDurationMs: 900_000,
-  maxTokens: 60_000,
-  maxCost: { amount: 0.8, currency: 'USD' },
 };
 
 export const demoBudgetSnapshot: BudgetSnapshot = {
@@ -283,7 +276,6 @@ export function demoRunEvents(): RunEvent[] {
       state: 'Probing',
       timestamp: at(0),
       mode: 'explore',
-      budgetPolicy: demoBudgetPolicy,
       envFingerprint: demoEnvFingerprint,
     },
     {
@@ -513,7 +505,7 @@ export const demoLogSources: ReadonlyArray<{
       modifiedAt: DEMO_NOW,
     },
     lines: [
-      '{"schemaVersion":1,"at":"2026-12-09T10:00:00.000Z","who":"gui","changed":["defaultBudget"],"before":{"defaultBudget":{"maxSteps":12,"maxDurationMs":600000,"maxTokens":200000}},"after":{"defaultBudget":{"maxSteps":24,"maxDurationMs":600000,"maxTokens":200000}}}',
+      '{"schemaVersion":1,"at":"2026-12-09T10:00:00.000Z","who":"gui","changed":["modelProfileName"],"before":{},"after":{"modelProfileName":"示例模型档案"}}',
     ],
   },
   {
@@ -536,6 +528,5 @@ export const demoLogSources: ReadonlyArray<{
 /** 演示设置：只用于评审界面形状，不读写真实 settings.json。 */
 export const demoSettings: SettingsView = {
   modelProfileName: '示例模型档案',
-  defaultBudget: { maxSteps: 12, maxDurationMs: 600_000, maxTokens: 200_000 },
   language: 'zh-CN',
 };

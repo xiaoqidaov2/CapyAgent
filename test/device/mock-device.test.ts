@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import type { InputMode, ProbeCacheKey, ProbePlan } from '../../src/contracts/device.js';
 import type { ErrorCode } from '../../src/contracts/errors.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { GameProfileRef, ProbeTarget } from '../../src/contracts/game.js';
 import {
   FakeProbeVerifier,
@@ -63,7 +63,7 @@ async function expectCode(
   detail?: string,
 ): Promise<void> {
   await assert.rejects(promise, (error: unknown) => {
-    assert.ok(error instanceof LingyiError, 'expected a LingyiError');
+    assert.ok(error instanceof CapyAgentError, 'expected a CapyAgentError');
     assert.equal(error.code, code);
     if (detail !== undefined) assert.equal(error.detail, detail);
     return true;

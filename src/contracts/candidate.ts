@@ -121,12 +121,37 @@ export const candidateBaseRefSchema = z.strictObject({
 });
 export type CandidateBaseRef = z.infer<typeof candidateBaseRefSchema>;
 
+/**
+ * Unified review lifecycle used by both candidate kinds (T23). Legacy
+ * workflow states (`verifying`, `ready_for_review`) and skill states
+ * (`queued`, `active`, `shelved`) remain readable so older records and the
+ * existing IPC projection keep parsing.
+ */
+export const candidateLifecycleStatusSchema = z.enum([
+  'draft',
+  'reviewing',
+  'validating',
+  'verified',
+  'approved',
+  'published',
+  'disabled',
+  'rolledBack',
+  'rejected',
+]);
+export type CandidateLifecycleStatus = z.infer<typeof candidateLifecycleStatusSchema>;
+
 export const workflowCandidateStatusSchema = z.enum([
   'draft',
   'verifying',
   'ready_for_review',
   'published',
   'rejected',
+  'reviewing',
+  'validating',
+  'verified',
+  'approved',
+  'disabled',
+  'rolledBack',
 ]);
 export type WorkflowCandidateStatus = z.infer<typeof workflowCandidateStatusSchema>;
 
@@ -221,6 +246,13 @@ export const skillCandidateStatusSchema = z.enum([
   'published',
   'rejected',
   'shelved',
+  'draft',
+  'reviewing',
+  'validating',
+  'verified',
+  'approved',
+  'disabled',
+  'rolledBack',
 ]);
 export type SkillCandidateStatus = z.infer<typeof skillCandidateStatusSchema>;
 
@@ -240,6 +272,13 @@ export const skillCandidateSchema = z
     badges: z.array(reviewBadgeSchema).optional(),
     status: skillCandidateStatusSchema,
     rejectionHistoryRefs: z.array(z.string().min(1)),
+    /** Optional identity fields shared with the 0.2 candidate record. */
+    id: z.string().min(1).optional(),
+    rev: z.union([z.number().int().nonnegative(), z.string().min(1)]).optional(),
+    parentVersion: z.union([z.number().int().nonnegative(), z.string().min(1)]).optional(),
+    contentHash: contentHashSchema.optional(),
+    sourceRunIds: z.array(z.string().min(1)).optional(),
+    evidenceRefs: z.array(z.string().min(1)).optional(),
   })
   .refine(
     (candidate) =>

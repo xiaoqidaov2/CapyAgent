@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="brand-tray-title brand-tray-desc">
+  <title id="brand-tray-title">CapyAgent 托盘图标</title>
+  <desc id="brand-tray-desc">加粗边线的卡皮巴拉棋盘窗口，适用于小尺寸托盘。</desc>
+  <defs>
+    <clipPath id="wintray">
+      <rect x="56" y="56" width="400" height="400" rx="34"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#wintray)">
+    <rect x="56" y="56" width="400" height="400" fill="#FFFFFF"/>
+    <rect x="256" y="128" width="64" height="64" fill="#FF8A3D"/>
+    <rect x="320" y="128" width="64" height="64" fill="#1A1A1A"/>
+    <rect x="384" y="128" width="64" height="64" fill="#FF8A3D"/>
+    <rect x="256" y="192" width="64" height="64" fill="#1A1A1A"/>
+    <rect x="320" y="192" width="64" height="64" fill="#FF8A3D"/>
+    <rect x="384" y="192" width="64" height="64" fill="#1A1A1A"/>
+    <rect x="256" y="256" width="64" height="64" fill="#FF8A3D"/>
+    <rect x="320" y="256" width="64" height="64" fill="#1A1A1A"/>
+    <rect x="384" y="256" width="64" height="64" fill="#FF8A3D"/>
+    <rect x="256" y="320" width="64" height="64" fill="#1A1A1A"/>
+    <rect x="320" y="320" width="64" height="64" fill="#FF8A3D"/>
+    <rect x="384" y="320" width="64" height="64" fill="#1A1A1A"/>
+    <rect x="256" y="384" width="64" height="64" fill="#FF8A3D"/>
+    <rect x="320" y="384" width="64" height="64" fill="#1A1A1A"/>
+    <rect x="384" y="384" width="64" height="64" fill="#FF8A3D"/>
+    <rect x="56" y="384" width="200" height="64" fill="#FF8A3D"/>
+    <rect x="56" y="56" width="400" height="72" fill="#FFFFFF"/>
+    <line x1="56" y1="128" x2="456" y2="128" stroke="#FF8A3D" stroke-width="20"/>
+    <circle cx="348" cy="92" r="9" fill="#FF8A3D"/>
+    <circle cx="388" cy="92" r="9" fill="#FF8A3D"/>
+    <circle cx="428" cy="92" r="9" fill="#FF8A3D"/>
+    <circle cx="150" cy="222" r="36" fill="#FFFFFF" stroke="#FF8A3D" stroke-width="20"/>
+    <circle cx="150" cy="222" r="16" fill="#FF8A3D"/>
+    <circle cx="284" cy="214" r="34" fill="#FFFFFF" stroke="#FF8A3D" stroke-width="20"/>
+    <circle cx="284" cy="214" r="15" fill="#FF8A3D"/>
+    <path d="M92 456 L92 336 C92 262 142 216 216 208 C302 199 374 240 390 314 C400 362 394 416 360 456 Z" fill="#FFFFFF" stroke="#FF8A3D" stroke-width="22" stroke-linejoin="round"/>
+    <path d="M214 456 L296 456 L240 374 C230 402 221 430 214 456 Z" fill="#FFC79B"/>
+    <path d="M308 266 C342 250 388 272 392 320 C395 372 384 424 342 442 C314 454 286 432 284 398 L284 324 C284 296 292 274 308 266 Z" fill="#FF8A3D"/>
+    <ellipse cx="326" cy="332" rx="7" ry="12" fill="#1A1A1A" transform="rotate(-12 326 332)"/>
+    <ellipse cx="360" cy="332" rx="7" ry="12" fill="#1A1A1A" transform="rotate(12 360 332)"/>
+    <path d="M343 344 L343 390 M343 390 C331 404 315 402 309 392 M343 390 C355 404 371 402 377 392" fill="none" stroke="#1A1A1A" stroke-width="9" stroke-linecap="round"/>
+    <path d="M174 294 Q197 277 220 294" fill="none" stroke="#1A1A1A" stroke-width="11" stroke-linecap="round"/>
+  </g>
+  <rect x="56" y="56" width="400" height="400" rx="34" fill="none" stroke="#FF8A3D" stroke-width="22"/>
+</svg>

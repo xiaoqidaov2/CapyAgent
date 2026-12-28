@@ -21,16 +21,19 @@ import type { TraceStep } from '../../src/contracts/trace.js';
 import { runLoop, WORK_TOOL_NAMES, workSystemPolicy } from '../../src/core/loop/loop.js';
 import type { LoopPorts, WorkspaceProbe } from '../../src/core/loop/ports.js';
 import {
+  assertion,
   doneAction,
   eventsOfType,
   FakeClock,
   FakeDevice,
+  makeFrame,
   makeHarness,
+  makeObserver,
   PROFILE,
   tapAction,
 } from './fixtures.js';
 
-const ROOT = resolve(tmpdir(), 'lingyi-work-unit');
+const ROOT = resolve(tmpdir(), 'capyagent-work-unit');
 
 function workRequest(overrides: Partial<RunRequest> = {}): RunRequest {
   return runRequestSchema.parse({
@@ -40,7 +43,6 @@ function workRequest(overrides: Partial<RunRequest> = {}): RunRequest {
     goal: { text: 'read the project file' },
     params: {},
     authorizationRefs: [],
-    budget: { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 100_000 },
     modelProfileId: 'profile-test',
     ...overrides,
   });
@@ -157,7 +159,135 @@ function historyLayer(): HistoryLayer {
   };
 }
 
-test('work runs without a window: no probe, no screenshot, host tools only', async () => {
+for (const decision of ['deny', 'stop', 'allow'] as const) {
+  test(`GUI completion checks need a sensitive read of the current lease: ${decision}`, async () => {
+    const harness = makeHarness();
+    const controller = new AbortController();
+    const checks: string[] = [];
+    const frame = makeFrame(42);
+    const model = new ScriptedModel([
+      { ...doneAction(), expectedPost: [assertion('post')] },
+      doneAction(),
+    ]);
+    const result = await runLoop(
+      {
+        ports: {
+          ...harness.ports,
+          authorization: {
+            ...harness.ports.authorization,
+            async authorizeEffect(effect) {
+              checks.push(`${effect.kind}:${effect.resource}:${effect.sensitive}`);
+              if (decision === 'stop') controller.abort();
+              return { authId: 'approval', grantId: 'grant', granted: decision === 'allow' };
+            },
+            consumeEffect(id) {
+              checks.push(id);
+            },
+          },
+        },
+        model,
+        device: harness.device,
+        observer: makeObserver(),
+        crossPlane: {
+          async execute() {
+            throw new Error('local verification must not publish an observation');
+          },
+          async captureForVerification(leaseId) {
+            checks.push(`capture:${leaseId}`);
+            return frame;
+          },
+        },
+        host: stubHost({}),
+        workspaceProbe: { run: async ({ workspace }) => assert.equal(workspace.root, ROOT) },
+      },
+      workRequest(),
+      {
+        guiWork: { readLeaseId: 'current', onLeaseChange: () => assert.fail('unexpected rebind') },
+        signal: controller.signal,
+        workspace: { root: ROOT, cwd: ROOT, allowedRoots: [ROOT] },
+      },
+    );
+    assert.equal(harness.device.screenshots, 0);
+    assert.deepEqual(checks, [
+      'observe:lease:current:true',
+      ...(decision === 'allow' ? ['grant', 'capture:current'] : []),
+    ]);
+    const step = harness.recorded.traceSteps[0];
+    assert.equal(step?.afterFrame?.sha256, decision === 'allow' ? frame.contentHash : undefined);
+    if (decision === 'stop') assert.equal(result.terminal, 'Aborted');
+    else if (decision === 'deny') {
+      assert.equal(step?.toolResult?.errorCode, 'AUTHORIZATION_REQUIRED');
+      assert.equal(model.inputs[1]?.package.observation.frame, null);
+    } else {
+      assert.equal(step?.status, 'success');
+      assert.equal(result.terminal, 'Done');
+      assert.equal(model.inputs.length, 1);
+    }
+  });
+}
+
+for (const classification of ['sent', 'stale'] as const) {
+  test(`GUI drops the previous image and input reference after ${classification} dispatch`, async () => {
+    const harness = makeHarness();
+    const frameRef = await harness.ports.frames.put(makeFrame(1));
+    const model = new ScriptedModel([
+      {
+        kind: 'observe',
+        leaseId: 'current',
+        reason: 'read',
+        sideEffect: 'readOnly',
+        expectedPost: [],
+      },
+      tapAction(0.2, 0.2),
+      tapAction(0.7, 0.7),
+      doneAction(),
+    ]);
+    let attempts = 0;
+    await runLoop(
+      {
+        ports: harness.ports,
+        model,
+        device: harness.device,
+        observer: makeObserver(),
+        crossPlane: {
+          async execute() {
+            return {
+              kind: 'observe',
+              frameRef,
+              observation: {
+                observationId: 'first',
+                leaseId: 'current',
+                expiresAt: new Date(harness.ports.clock.now() + 2_000).toISOString(),
+              },
+            };
+          },
+          async dispatch() {
+            attempts++;
+            const sent = classification === 'sent';
+            return { ok: sent, dispatched: sent, verified: sent, classification };
+          },
+          async captureForVerification() {
+            throw new Error('no completion assertions');
+          },
+        },
+        host: stubHost({}),
+        workspaceProbe: { run: async ({ workspace }) => assert.equal(workspace.root, ROOT) },
+      },
+      workRequest(),
+      {
+        guiWork: { readLeaseId: 'current', onLeaseChange: () => assert.fail('unexpected rebind') },
+        signal: new AbortController().signal,
+        workspace: { root: ROOT, cwd: ROOT, allowedRoots: [ROOT] },
+      },
+    );
+    assert.equal(model.inputs[1]?.package.observation.frame?.sha256, frameRef.sha256);
+    assert.equal(model.inputs[2]?.package.observation.frame, null);
+    assert.equal(attempts, 1);
+    assert.equal(harness.device.screenshots, 0);
+  });
+}
+
+test('work runs without a window: no probe, no screenshot, device tools wait for acquisition', async () => {
   const harness = makeHarness();
   const clock = new FakeClock();
   const device = new FakeDevice(clock);
@@ -249,7 +379,8 @@ test('work runs without a window: no probe, no screenshot, host tools only', asy
   assert.ok(firstInput !== undefined);
   assert.equal(firstInput.mode, 'work');
   assert.deepEqual(firstInput.tools, [...WORK_TOOL_NAMES]);
-  assert.ok(!firstInput.tools.includes('tap' as ToolName));
+  assert.ok(firstInput.tools.includes('tap' as ToolName));
+  assert.ok(firstInput.tools.includes('acquireWindow' as ToolName));
   assert.equal(firstInput.package.observation.frame, null);
   assert.deepEqual(firstInput.package.history.turns, []);
   assert.match(
@@ -280,9 +411,10 @@ test('work runs without a window: no probe, no screenshot, host tools only', asy
   }
   assert.ok(
     eventsOfType(events, 'guard.rejected').some(
-      (event) => event.check === 'tool_whitelist' && event.detail === 'unknown_tool',
+      (event) => event.check === 'window_state' && event.detail === 'window_not_acquired',
     ),
   );
+  assert.equal(device.clicks.length, 0);
 });
 
 test('work decision packages carry the trimmed session history and its 10% layer', async () => {
@@ -382,7 +514,8 @@ test('the work system policy names roots and approval floors', () => {
   assert.match(policy, /writeFile, applyPatch, deletePath, movePath and shell always need/);
 });
 
-test('the window whitelist remains the full tool set', () => {
+test('the window and work whitelists share the unified tool set', () => {
   assert.equal(TOOL_NAMES.includes('tap'), true);
-  assert.equal(WORK_TOOL_NAMES.includes('tap' as ToolName), false);
+  assert.equal(WORK_TOOL_NAMES.includes('tap' as ToolName), true);
+  assert.equal(WORK_TOOL_NAMES.includes('acquireWindow' as ToolName), true);
 });

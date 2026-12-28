@@ -24,7 +24,7 @@ import type {
   WindowState,
   WindowSummary,
 } from '../../src/contracts/device.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type {
   ActOutput,
   AgentAction,
@@ -39,7 +39,6 @@ import type {
   Usage,
 } from '../../src/contracts/model.js';
 import type {
-  BudgetPolicy,
   LedgerValue,
   RunCheckpoint,
   RunEvent,
@@ -187,6 +186,39 @@ export type ModelStep =
   | { kind: 'hang' };
 
 /** Scripted `ModelPort`. `actAttempts` counts adapter-level tries, not calls. */
+async function accountFakeModelCall(
+  opts: CallOptions | undefined,
+  fallbackModelVersion: string,
+  usage: Usage,
+): Promise<void> {
+  const accounting = opts?.accounting;
+  if (accounting?.ledger === undefined) return;
+  const estimateInput = usage.inputTokens ?? 0;
+  const ceiling =
+    typeof accounting.ceiling === 'function'
+      ? accounting.ceiling({ inputTokens: estimateInput, rawInputTokens: estimateInput, factor: 1 })
+      : accounting.ceiling;
+  const attemptId = await accounting.ledger.reserve(accounting.ref, ceiling);
+  await accounting.ledger.settle(attemptId, {
+    purpose: accounting.purpose,
+    modelVersion: accounting.modelVersion ?? fallbackModelVersion,
+    providerRequestId: null,
+    status: 'ok',
+    usage: {
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cacheReadTokens: usage.cacheReadTokens ?? null,
+      cacheWriteTokens: usage.cacheWriteTokens ?? null,
+      inputRelation: accounting.usageRelation ?? 'exclusive',
+    },
+    cost:
+      usage.costUsd === null
+        ? null
+        : { amount: usage.costUsd, currency: 'USD', source: accounting.costSource ?? 'pricing' },
+    durationMs: 0,
+  });
+}
+
 export class FakeModel implements ModelPort {
   readonly profile: ModelProfile;
   readonly inputs: DecisionInput[] = [];
@@ -233,6 +265,7 @@ export class FakeModel implements ModelPort {
     if (step === undefined) throw new Error('FakeModel script exhausted');
     switch (step.kind) {
       case 'action':
+        await accountFakeModelCall(opts, this.profile.modelId, step.usage ?? this.usage);
         return {
           action: step.action,
           rawText: JSON.stringify(step.action),
@@ -245,10 +278,10 @@ export class FakeModel implements ModelPort {
         // The adapter owns the single parse retry (TRD §4.8).
         this.actAttempts += 2;
         if (opts.parseRetries !== 1) throw new Error('loop must allow one parse retry');
-        throw new LingyiError(ERROR.MODEL_PARSE_FAILED, 'unparseable after one retry');
+        throw new CapyAgentError(ERROR.MODEL_PARSE_FAILED, 'unparseable after one retry');
       }
       case 'timeout':
-        throw new LingyiError(ERROR.MODEL_TIMEOUT, 'endpoint timed out', { retryable: true });
+        throw new CapyAgentError(ERROR.MODEL_TIMEOUT, 'endpoint timed out', { retryable: true });
       case 'hang':
         return new Promise<ActOutput>((_resolve, reject) => {
           opts.signal.addEventListener('abort', () => {
@@ -260,9 +293,10 @@ export class FakeModel implements ModelPort {
     }
   }
 
-  async summarize(input: SummaryInput, _opts: CallOptions): Promise<SummaryOutput> {
+  async summarize(input: SummaryInput, opts: CallOptions): Promise<SummaryOutput> {
     this.summarizeCalls += 1;
     this.summaryInputs.push(input);
+    await accountFakeModelCall(opts, this.profile.modelId, this.usage);
     if (this.summaryResult?.error !== undefined) throw this.summaryResult.error;
     return {
       text: this.summaryResult?.text ?? 'stage summary',
@@ -611,11 +645,6 @@ export function makeObserver(read?: (call: number) => Partial<ObservationRead>):
 }
 
 export function makeRequest(overrides: Partial<RunRequest> = {}): RunRequest {
-  const budget: BudgetPolicy = {
-    maxSteps: 20,
-    maxDurationMs: 600_000,
-    maxTokens: 100_000,
-  };
   const base: RunRequest = {
     schemaVersion: 1,
     sessionId: 'session-1',
@@ -626,7 +655,6 @@ export function makeRequest(overrides: Partial<RunRequest> = {}): RunRequest {
     params: {},
     goalAssertions: [assertion('goal')],
     authorizationRefs: [],
-    budget,
     modelProfileId: 'profile-test',
   };
   return { ...base, ...overrides };

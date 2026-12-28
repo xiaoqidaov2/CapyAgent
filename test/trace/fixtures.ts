@@ -31,7 +31,7 @@ export class ManualClock implements Clock {
 }
 
 export async function tempRoot(t: TestContext): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-trace-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'capyagent-trace-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
   });

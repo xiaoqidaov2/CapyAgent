@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { RunRequest } from '../../src/contracts/run.js';
 import { type LoopDependencies, type LoopRunOptions, runLoop } from '../../src/core/loop/loop.js';
 import {
@@ -88,7 +88,7 @@ test('a long run compresses steps that fall out of the window into summaries', a
 
 test('a failed summary never fabricates text; the deterministic window still applies', async () => {
   const model = new FakeModel([...tapScript(6), { kind: 'action', action: doneAction() }], {
-    summary: { error: new LingyiError(ERROR.MODEL_REQUEST_FAILED, 'endpoint refused') },
+    summary: { error: new CapyAgentError(ERROR.MODEL_REQUEST_FAILED, 'endpoint refused') },
   });
   const harness = makeHarness({ assertionsPass: goalAfter(model, 6) });
   const result = await run(harness, makeRequest(), model, {

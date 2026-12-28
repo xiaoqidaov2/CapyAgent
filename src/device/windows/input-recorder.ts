@@ -12,9 +12,9 @@ import type {
   StableScreenshotOptions,
   WindowBinding,
 } from '../../contracts/device.js';
-import { ERROR, LingyiError } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../contracts/errors.js';
 import type { GameProfileRef } from '../../contracts/game.js';
-import type { RecordedAction, Trace, TraceStep } from '../../contracts/trace.js';
+import type { RecordedAction, RecordedTarget, Trace, TraceStep } from '../../contracts/trace.js';
 import { traceSchema } from '../../contracts/trace.js';
 import type { Assertion } from '../../contracts/workflow.js';
 import { decodeFrameOrThrow, pixelAssertions, samplePixelPoints } from './frame-sampling.js';
@@ -141,9 +141,9 @@ export function createPowerShellHookLauncher(options: PowerShellHookOptions): Ho
     try {
       await access(scriptPath);
     } catch (cause) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.ENVIRONMENT_UNSUPPORTED,
-        `input hook script not found: ${scriptPath} (run lingyi from the repository root, or pass --hook / set LINGYI_INPUT_HOOK)`,
+        `input hook script not found: ${scriptPath} (run capyagent from the repository root, or pass --hook / set CAPYAGENT_INPUT_HOOK)`,
         { detail: 'input_hook_unavailable', cause },
       );
     }
@@ -218,7 +218,7 @@ async function* tailHookEvents(
   const guardStart = (event: HookEvent): HookEvent => {
     if (sawStart) return event;
     if (event.t !== 'start') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.ENVIRONMENT_UNSUPPORTED,
         `input hook wrote ${event.t} before its start line; refusing to record`,
         { detail: 'input_hook_unavailable' },
@@ -274,7 +274,7 @@ async function* tailHookEvents(
       }
 
       if (!sawStart && Date.now() > deadline) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.ENVIRONMENT_UNSUPPORTED,
           `input hook did not report its window within ${startTimeoutMs}ms${hook.stderr().length > 0 ? `: ${hook.stderr()}` : ''}`,
           { detail: 'input_hook_unavailable' },
@@ -336,11 +336,296 @@ export type RecordingResult = {
   readonly stopReason: HookStopReason;
   readonly stats: MapperStats;
   readonly goalAssertions: number;
-  /** 第一条 goal 断言；`lingyi run --mode replay` 需要显式传它。 */
+  /** 第一条 goal 断言；`capyagent run --mode replay` 需要显式传它。 */
   readonly goalAssertion: Assertion | undefined;
   /** 稳定帧统计：`unsettled` 是超时内没等到「先变化、后连续两帧相同」的帧。 */
   readonly frames: { readonly settled: number; readonly unsettled: number };
 };
+
+export type RecordingLifecyclePhase =
+  | 'starting'
+  | 'active'
+  | 'stopping'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled';
+
+export type RecordingStopReceipt = {
+  readonly tracePath: string;
+  readonly steps: number;
+  readonly actions: number;
+};
+
+export type RecordingLifecycleTask = {
+  readonly recordingId: string;
+  readonly tracePath: string;
+  /** Resolves when the hook has reported start (the recorder's `onStarted` callback). */
+  readonly started: Promise<{ stop(): Promise<void> }>;
+  readonly done: Promise<RecordingResult>;
+  /** Optional immediate stop path when `started` is still pending. */
+  readonly forceStop?: () => Promise<void>;
+};
+
+export type RecordingLifecycleState = {
+  readonly phase: RecordingLifecyclePhase;
+  readonly recordingId?: string;
+  readonly tracePath?: string;
+  readonly receipt?: RecordingStopReceipt;
+  readonly code?: string;
+  readonly message?: string;
+};
+
+type LifecycleEntry = {
+  readonly task: RecordingLifecycleTask;
+  phase: RecordingLifecyclePhase;
+  control: { stop(): Promise<void> } | undefined;
+  stopping: Promise<RecordingStopReceipt> | undefined;
+  outcome:
+    | { readonly ok: true; readonly receipt: RecordingStopReceipt }
+    | { readonly ok: false; readonly error: unknown }
+    | undefined;
+};
+
+/**
+ * Recording lifecycle registry (T07): `starting → active → stopping →
+ * succeeded|failed|cancelled`. A failure after `onStarted` immediately clears
+ * the active entry, repeated stop returns the same outcome/error, and a new
+ * recording can start as soon as the failed one is cleared.
+ */
+export class RecordingLifecycle {
+  private readonly entries = new Map<string, LifecycleEntry>();
+  private readonly completed = new Map<string, LifecycleEntry>();
+  private readonly order: string[] = [];
+  private readonly now: () => number;
+  private readonly retention: number;
+  private readonly onPhase: ((state: RecordingLifecycleState) => void) | undefined;
+
+  constructor(
+    options: {
+      readonly now?: () => number;
+      readonly retention?: number;
+      readonly onPhase?: (state: RecordingLifecycleState) => void;
+    } = {},
+  ) {
+    this.now = options.now ?? (() => Date.now());
+    this.retention = options.retention ?? 50;
+    this.onPhase = options.onPhase;
+  }
+
+  get activeEntry():
+    | {
+        readonly recordingId: string;
+        readonly tracePath: string;
+        readonly phase: RecordingLifecyclePhase;
+      }
+    | undefined {
+    for (const entry of this.entries.values()) {
+      if (entry.phase === 'starting' || entry.phase === 'active' || entry.phase === 'stopping') {
+        return {
+          recordingId: entry.task.recordingId,
+          tracePath: entry.task.tracePath,
+          phase: entry.phase,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  canStart(): boolean {
+    return this.activeEntry === undefined;
+  }
+
+  async start(
+    task: RecordingLifecycleTask,
+  ): Promise<{ readonly recordingId: string; readonly tracePath: string }> {
+    if (!this.canStart()) {
+      const active = this.activeEntry;
+      throw new CapyAgentError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        `已有录制进行中：${active?.recordingId ?? 'unknown'}，请先停止再开始新的录制`,
+      );
+    }
+    const entry: LifecycleEntry = {
+      task,
+      phase: 'starting',
+      control: undefined,
+      stopping: undefined,
+      outcome: undefined,
+    };
+    this.entries.set(task.recordingId, entry);
+    this.emit(entry);
+
+    // Watch completion independently: a hook that exits after onStarted fails
+    // the recording and clears active even if stop() is never called.
+    void task.done.then(
+      (result) => {
+        if (entry.outcome === undefined) {
+          const receipt: RecordingStopReceipt = {
+            tracePath: result.tracePath,
+            steps: result.steps,
+            actions: result.stats.taps + result.stats.keys + result.stats.waits,
+          };
+          entry.outcome = { ok: true, receipt };
+          entry.phase = 'succeeded';
+          this.emit(entry);
+          this.finish(task.recordingId, entry);
+        }
+      },
+      (error: unknown) => {
+        if (entry.outcome === undefined) {
+          entry.outcome = { ok: false, error };
+          entry.phase = 'failed';
+          this.emit(entry);
+          this.finish(task.recordingId, entry);
+        }
+      },
+    );
+
+    try {
+      const control = await task.started;
+      entry.control = control;
+      if (entry.phase === 'starting') {
+        entry.phase = 'active';
+        this.emit(entry);
+      }
+    } catch (error) {
+      if (entry.outcome === undefined) {
+        entry.outcome = { ok: false, error };
+        entry.phase = 'failed';
+        this.emit(entry);
+        this.finish(task.recordingId, entry);
+      }
+      throw error;
+    }
+    return { recordingId: task.recordingId, tracePath: task.tracePath };
+  }
+
+  status(recordingId?: string): RecordingLifecycleState {
+    const entry =
+      recordingId === undefined
+        ? ([...this.entries.values()].at(-1) ?? this.latestCompleted())
+        : (this.entries.get(recordingId) ?? this.completed.get(recordingId));
+    if (entry !== undefined) return this.stateOf(entry);
+    return { phase: 'cancelled' };
+  }
+
+  stop(recordingId: string): Promise<RecordingStopReceipt> {
+    const active = this.entries.get(recordingId);
+    if (active === undefined) {
+      const done = this.completed.get(recordingId);
+      if (done?.outcome !== undefined) {
+        return done.outcome.ok
+          ? Promise.resolve(done.outcome.receipt)
+          : Promise.reject(done.outcome.error);
+      }
+      return Promise.reject(
+        new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `录制不存在或已结束：${recordingId}`),
+      );
+    }
+    if (active.stopping !== undefined) return active.stopping;
+    if (active.phase === 'stopping') {
+      return Promise.reject(
+        new CapyAgentError(ERROR.CONTRACT_PARAM_INVALID, `录制正在停止：${recordingId}`),
+      );
+    }
+    active.phase = 'stopping';
+    this.emit(active);
+    const run = this.doStop(active);
+    active.stopping = run;
+    return run;
+  }
+
+  async cancel(recordingId: string): Promise<void> {
+    const entry = this.entries.get(recordingId);
+    if (entry === undefined) return;
+    if (entry.phase === 'succeeded' || entry.phase === 'failed' || entry.phase === 'cancelled')
+      return;
+    entry.phase = 'cancelled';
+    this.emit(entry);
+    try {
+      if (entry.control !== undefined) await entry.control.stop();
+      else await entry.task.forceStop?.();
+    } catch {
+      // Cancellation is best-effort; done rejection still records failure.
+    }
+    try {
+      await entry.task.done;
+    } catch {
+      // expected for a cancelled recording
+    }
+    if (entry.outcome === undefined || entry.outcome.ok) {
+      entry.outcome = {
+        ok: false,
+        error: new CapyAgentError(ERROR.DEVICE_CANCELLED, 'recording cancelled'),
+      };
+    }
+    if (entry.phase === 'cancelled') this.finish(recordingId, entry);
+  }
+
+  private async doStop(entry: LifecycleEntry): Promise<RecordingStopReceipt> {
+    try {
+      const control = entry.control ?? (await entry.task.started);
+      entry.control = control;
+      await control.stop();
+      const result = await entry.task.done;
+      const receipt: RecordingStopReceipt = {
+        tracePath: result.tracePath,
+        steps: result.steps,
+        actions: result.stats.taps + result.stats.keys + result.stats.waits,
+      };
+      entry.outcome = { ok: true, receipt };
+      entry.phase = 'succeeded';
+      this.emit(entry);
+      this.finish(entry.task.recordingId, entry);
+      return receipt;
+    } catch (error) {
+      entry.outcome = { ok: false, error };
+      entry.phase = 'failed';
+      this.emit(entry);
+      this.finish(entry.task.recordingId, entry);
+      throw error;
+    }
+  }
+
+  private finish(recordingId: string, entry: LifecycleEntry): void {
+    this.entries.delete(recordingId);
+    this.completed.set(recordingId, entry);
+    this.order.push(recordingId);
+    while (this.order.length > this.retention) {
+      const oldest = this.order.shift();
+      if (oldest !== undefined) this.completed.delete(oldest);
+    }
+  }
+
+  private latestCompleted(): LifecycleEntry | undefined {
+    const last = this.order.at(-1);
+    return last === undefined ? undefined : this.completed.get(last);
+  }
+
+  private stateOf(entry: LifecycleEntry): RecordingLifecycleState {
+    const outcome = entry.outcome;
+    return {
+      phase: entry.phase,
+      recordingId: entry.task.recordingId,
+      tracePath: entry.task.tracePath,
+      ...(outcome?.ok === true ? { receipt: outcome.receipt } : {}),
+      ...(outcome?.ok === false
+        ? {
+            ...(outcome.error instanceof CapyAgentError ? { code: outcome.error.code } : {}),
+            message: outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+          }
+        : {}),
+    };
+  }
+
+  private emit(entry: LifecycleEntry): void {
+    try {
+      this.onPhase?.(this.stateOf(entry));
+    } catch {
+      // UI observers must not break lifecycle transitions.
+    }
+  }
+}
 
 const DEFAULT_SETTLE_MS = 550;
 const DEFAULT_FOCUS_TIMEOUT_MS = 60_000;
@@ -432,14 +717,17 @@ export class WindowsInputRecorder {
   async record(): Promise<RecordingResult> {
     const options = this.options;
     if ((options.platform ?? process.platform) !== 'win32') {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.ENVIRONMENT_UNSUPPORTED,
         `passive recording needs Windows low-level hooks; this host is ${options.platform ?? process.platform}`,
         { detail: 'input_hook_unavailable' },
       );
     }
+    this.settledFrames = 0;
+    this.unsettledFrames = 0;
     const binding = options.binding;
     const mapper = new InputEventMapper({
+      doubleClickMs: 350,
       ...(options.includeInjected === true ? { includeInjected: true } : {}),
     });
     const settleMs = options.settleMs ?? DEFAULT_SETTLE_MS;
@@ -461,6 +749,18 @@ export class WindowsInputRecorder {
       stopFile,
       parentPid: process.pid,
     });
+    let stopPromise: Promise<void> | undefined;
+    const stopSession = (): Promise<void> => {
+      stopPromise ??= Promise.resolve(session.stop());
+      return stopPromise;
+    };
+    const reportExited = async (): Promise<HookExit> => {
+      try {
+        return await session.exited;
+      } catch {
+        return { code: null, stderr: '' };
+      }
+    };
 
     let initialFrame: Frame | undefined;
     let initialDecoded: DecodedPng | undefined;
@@ -478,8 +778,8 @@ export class WindowsInputRecorder {
       const events = session.events[Symbol.asyncIterator]();
       const first = await events.next();
       if (first.done === true || first.value.t !== 'start') {
-        const exit = await session.exited;
-        throw new LingyiError(
+        const exit = await reportExited();
+        throw new CapyAgentError(
           ERROR.ENVIRONMENT_UNSUPPORTED,
           `input hook did not start (exit ${exit.code ?? 'unknown'})${exit.stderr.length > 0 ? `: ${exit.stderr}` : '; no window was reported'}`,
           { detail: 'input_hook_unavailable' },
@@ -496,7 +796,7 @@ export class WindowsInputRecorder {
       // 初始帧钉在旧画面上会让 goal 断言永远找不到变化点。
       options.onStarted?.({
         stop: async () => {
-          await session.stop();
+          await stopSession();
         },
       });
 
@@ -510,15 +810,15 @@ export class WindowsInputRecorder {
         const next = await Promise.race([events.next(), timeout.promise]);
         clearTimeout(timer);
         if (next === 'timeout') {
-          throw new LingyiError(
+          throw new CapyAgentError(
             ERROR.ENVIRONMENT_UNSUPPORTED,
             `the target window never became foreground within ${focusTimeoutMs}ms; switch to it and record again`,
             { detail: 'input_hook_unavailable' },
           );
         }
         if (next.done === true) {
-          const exit = await session.exited;
-          throw new LingyiError(
+          const exit = await reportExited();
+          throw new CapyAgentError(
             ERROR.ENVIRONMENT_UNSUPPORTED,
             `input hook ended before the target window became foreground (exit ${exit.code ?? 'unknown'})${exit.stderr.length > 0 ? `: ${exit.stderr}` : ''}`,
             { detail: 'input_hook_unavailable' },
@@ -574,20 +874,20 @@ export class WindowsInputRecorder {
       }
 
       if (stopReason === undefined) {
-        const exit = await session.exited;
-        throw new LingyiError(
+        const exit = await reportExited();
+        throw new CapyAgentError(
           ERROR.ENVIRONMENT_UNSUPPORTED,
           `input hook ended without a stop line (exit ${exit.code ?? 'unknown'})${exit.stderr.length > 0 ? `: ${exit.stderr}` : ''}`,
           { detail: 'input_hook_unavailable' },
         );
       }
       if (stopReason === 'window_lost') {
-        throw new LingyiError(ERROR.DEVICE_WINDOW_LOST, 'the recorded window disappeared', {
+        throw new CapyAgentError(ERROR.DEVICE_WINDOW_LOST, 'the recorded window disappeared', {
           detail: 'window_lost',
         });
       }
       if (stopReason !== 'hotkey' && stopReason !== 'stop_file') {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.ENVIRONMENT_UNSUPPORTED,
           `input hook stopped for ${stopReason}; only a human stop (Ctrl+Alt+F12 or stop file) records a trace`,
           { detail: 'input_hook_unavailable' },
@@ -611,9 +911,9 @@ export class WindowsInputRecorder {
       }
       steps = collected;
       if (steps.length === 0) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.TRACE_INSUFFICIENT,
-          `no input was recorded (${mapper.stats().events} events, ${mapper.stats().ignoredInjected} injected, ${mapper.stats().ignoredDrags} drags)`,
+          `no input was recorded (${mapper.stats().events} events, ${mapper.stats().ignoredInjected} injected, ${mapper.stats().drags ?? 0} drags, ${mapper.stats().wheels ?? 0} wheel actions)`,
           { detail: 'incomplete' },
         );
       }
@@ -628,7 +928,7 @@ export class WindowsInputRecorder {
       await writeFile(path.join(outDir, 'final-frame.png'), final.data);
 
       if (initialFrame === undefined || initialDecoded === undefined) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.TRACE_INSUFFICIENT,
           'recording stopped before the first frame was captured',
           { detail: 'incomplete' },
@@ -640,7 +940,7 @@ export class WindowsInputRecorder {
         count: SAMPLES_PER_GOAL,
       });
       if (goalPoints.length === 0) {
-        throw new LingyiError(
+        throw new CapyAgentError(
           ERROR.TRACE_INSUFFICIENT,
           'the screen never changed during the recording: confirm the target window is in the foreground and fully painted, then record again (a goal assertion cannot be derived from an unchanged screen)',
           { detail: 'goal_not_verified' },
@@ -698,7 +998,7 @@ export class WindowsInputRecorder {
         frames: { settled: this.settledFrames, unsettled: this.unsettledFrames },
       };
     } finally {
-      await session.stop();
+      await stopSession().catch(() => undefined);
     }
   }
 
@@ -747,22 +1047,55 @@ export class WindowsInputRecorder {
   }
 }
 
+function recordedNormalizedPoint(point: {
+  readonly x: number;
+  readonly y: number;
+}): RecordedTarget {
+  return {
+    strategy: 'normalized',
+    x: round6(point.x),
+    y: round6(point.y),
+    region: regionAround(point.x, point.y),
+  };
+}
+
 function recordedActionFor(action: MappedInput, until: Assertion[]): RecordedAction {
   switch (action.kind) {
     case 'tap':
       return {
         kind: 'tap',
-        target: {
-          strategy: 'normalized',
-          x: round6(action.point.x),
-          y: round6(action.point.y),
-          region: regionAround(action.point.x, action.point.y),
-        },
+        target: recordedNormalizedPoint(action.point),
+        ...(action.button === undefined ? {} : { button: action.button }),
+        ...(action.count === undefined ? {} : { count: action.count }),
+        until,
+        sideEffect: 'reversible',
+      };
+    case 'drag':
+      return {
+        kind: 'drag',
+        target: recordedNormalizedPoint(action.from),
+        to: recordedNormalizedPoint(action.to),
+        button: action.button,
+        durationMs: Math.max(0, Math.round(action.endedAtMs - action.startedAtMs)),
+        until,
+        sideEffect: 'reversible',
+      };
+    case 'wheel':
+      return {
+        kind: 'wheel',
+        target: recordedNormalizedPoint(action.point),
+        axis: action.axis,
+        steps: action.steps,
         until,
         sideEffect: 'reversible',
       };
     case 'key':
-      return { kind: 'key', keys: [...action.keys], until, sideEffect: 'reversible' };
+      return {
+        kind: 'key',
+        keys: action.keys.length > 1 ? [action.keys.join('+')] : [...action.keys],
+        until,
+        sideEffect: 'reversible',
+      };
     case 'wait':
       return { kind: 'wait', until, sideEffect: 'readOnly' };
   }

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="brand-mono-white-title brand-mono-white-desc">
+  <title id="brand-mono-white-title">CapyAgent 白色单色标志</title>
+  <desc id="brand-mono-white-desc">适合深色背景的白色线条标志，包含卡皮巴拉侧脸、棋盘和三圆点窗口。</desc>
+  <defs>
+    <clipPath id="winmw">
+      <rect x="56" y="56" width="400" height="400" rx="34"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#winmw)">
+    <rect x="56" y="56" width="400" height="400" fill="none"/>
+    <rect x="320" y="128" width="64" height="64" fill="#FFFFFF"/>
+    <rect x="256" y="192" width="64" height="64" fill="#FFFFFF"/>
+    <rect x="384" y="192" width="64" height="64" fill="#FFFFFF"/>
+    <rect x="320" y="256" width="64" height="64" fill="#FFFFFF"/>
+    <rect x="256" y="320" width="64" height="64" fill="#FFFFFF"/>
+    <rect x="384" y="320" width="64" height="64" fill="#FFFFFF"/>
+    <rect x="320" y="384" width="64" height="64" fill="#FFFFFF"/>
+    <rect x="56" y="384" width="200" height="64" fill="none"/>
+    <rect x="56" y="56" width="400" height="72" fill="none"/>
+    <line x1="56" y1="128" x2="456" y2="128" stroke="#FFFFFF" stroke-width="12"/>
+    <circle cx="348" cy="92" r="9" fill="#FFFFFF"/>
+    <circle cx="388" cy="92" r="9" fill="#FFFFFF"/>
+    <circle cx="428" cy="92" r="9" fill="#FFFFFF"/>
+    <circle cx="150" cy="222" r="36" fill="#1A1A1A" stroke="#FFFFFF" stroke-width="12"/>
+    <circle cx="150" cy="222" r="16" fill="#FFFFFF"/>
+    <circle cx="284" cy="214" r="34" fill="#1A1A1A" stroke="#FFFFFF" stroke-width="12"/>
+    <circle cx="284" cy="214" r="15" fill="#FFFFFF"/>
+    <path d="M92 456 L92 336 C92 262 142 216 216 208 C302 199 374 240 390 314 C400 362 394 416 360 456 Z" fill="#1A1A1A" stroke="#FFFFFF" stroke-width="14" stroke-linejoin="round"/>
+    <path d="M214 456 L296 456 L240 374 C230 402 221 430 214 456 Z" fill="none"/>
+    <path d="M308 266 C342 250 388 272 392 320 C395 372 384 424 342 442 C314 454 286 432 284 398 L284 324 C284 296 292 274 308 266 Z" fill="#FFFFFF"/>
+    <ellipse cx="326" cy="332" rx="7" ry="12" fill="#1A1A1A" transform="rotate(-12 326 332)"/>
+    <ellipse cx="360" cy="332" rx="7" ry="12" fill="#1A1A1A" transform="rotate(12 360 332)"/>
+    <path d="M343 344 L343 390 M343 390 C331 404 315 402 309 392 M343 390 C355 404 371 402 377 392" fill="none" stroke="#1A1A1A" stroke-width="9" stroke-linecap="round"/>
+    <path d="M174 294 Q197 277 220 294" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round"/>
+  </g>
+  <rect x="56" y="56" width="400" height="400" rx="34" fill="none" stroke="#FFFFFF" stroke-width="14"/>
+</svg>

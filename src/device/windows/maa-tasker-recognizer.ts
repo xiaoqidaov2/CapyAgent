@@ -1,4 +1,4 @@
-import { ERROR, LingyiError, messageOf } from '../../contracts/errors.js';
+import { CapyAgentError, ERROR, messageOf } from '../../contracts/errors.js';
 import type {
   RecognitionImage,
   RecognitionRequest,
@@ -104,14 +104,14 @@ export class MaaTaskerRecognizer implements Recognizer {
       const message =
         this.capabilities.ocrUnavailableMessage ??
         'OCR model is not loaded; OCR requests cannot run';
-      throw new LingyiError(ERROR.DEVICE_RECOGNITION_MODEL_MISSING, message, {
+      throw new CapyAgentError(ERROR.DEVICE_RECOGNITION_MODEL_MISSING, message, {
         detail: this.capabilities.ocrUnavailableDetail ?? 'ocr_model_missing',
       });
     }
     if (request.kind !== 'template' && request.kind !== 'feature') return;
     if (this.capabilities.templateIds.has(request.templateId)) return;
     const known = [...this.capabilities.templateIds].sort();
-    throw new LingyiError(
+    throw new CapyAgentError(
       ERROR.DEVICE_RECOGNITION_TEMPLATE_MISSING,
       `template ${JSON.stringify(request.templateId)} is not registered; known templates: ${
         known.length === 0 ? '(none)' : known.join(', ')
@@ -139,7 +139,7 @@ export class MaaTaskerRecognizer implements Recognizer {
       );
     } catch (error) {
       if (isAborted(signal)) throw abortReason(signal);
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_RECOGNITION_FAILED,
         `failed to post recognition: ${messageOf(error)}`,
         { detail: 'job_failed', cause: error },
@@ -150,7 +150,7 @@ export class MaaTaskerRecognizer implements Recognizer {
       await waitForJob(job, signal);
     } catch (error) {
       if (isAborted(signal)) throw abortReason(signal);
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_RECOGNITION_FAILED,
         `recognition job failed: ${messageOf(error)}`,
         {
@@ -161,7 +161,7 @@ export class MaaTaskerRecognizer implements Recognizer {
     }
     if (isAborted(signal)) throw abortReason(signal);
     if (job.status !== MAA_JOB_SUCCEEDED) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_RECOGNITION_FAILED,
         `recognition job ${job.id} ended with status ${job.status}`,
         { detail: 'job_failed' },
@@ -171,7 +171,7 @@ export class MaaTaskerRecognizer implements Recognizer {
     const task = this.tasker.task_detail(job.id);
     const nodeId = task?.nodes?.[0];
     if (task === null || nodeId === undefined) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_RECOGNITION_FAILED,
         `recognition job ${job.id} has no node detail`,
         { detail: 'task_detail_missing' },
@@ -179,7 +179,7 @@ export class MaaTaskerRecognizer implements Recognizer {
     }
     const reco = this.tasker.node_detail(nodeId)?.reco;
     if (reco === undefined || reco === null) {
-      throw new LingyiError(
+      throw new CapyAgentError(
         ERROR.DEVICE_RECOGNITION_FAILED,
         `recognition node ${nodeId} has no RecoDetail`,
         { detail: 'node_detail_missing' },

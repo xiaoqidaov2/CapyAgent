@@ -65,6 +65,10 @@ class Frames implements BoundController {
 
   async keyUp(): Promise<void> {}
 
+  async relativeMove(): Promise<void> {}
+
+  async scroll(): Promise<void> {}
+
   destroy(): void {}
 }
 

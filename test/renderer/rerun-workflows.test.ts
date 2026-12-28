@@ -122,7 +122,7 @@ test('列表按更新时间倒序，固定顺序便于选中', () => {
   );
 });
 
-test('rerun 提交载荷带 workflowRef，不带 explore 预算', () => {
+test('rerun 提交载荷带 workflowRef，explore 直接提交目标', () => {
   const choice: WorkflowChoice = {
     assetId: 'daily-reward',
     version: '1.2.0',
@@ -144,24 +144,22 @@ test('rerun 提交载荷带 workflowRef，不带 explore 预算', () => {
   const explore = buildGoalSubmitRequest({
     text: '打一局',
     mode: 'explore',
-    budget: { maxSteps: 8, maxDurationMs: 300000, maxTokens: 60000 },
   });
-  assert.equal('workflowRef' in explore, false);
-  assert.deepEqual(explore.budget, { maxSteps: 8, maxDurationMs: 300000, maxTokens: 60000 });
+  assert.deepEqual(explore, { text: '打一局', mode: 'explore' });
 });
 
 test('work 提交带工作区路径与会话 id，不带窗口字段或模型预算', () => {
   const payload = buildGoalSubmitRequest({
     text: '第二轮：跑 npm test',
     mode: 'work',
-    workspaceRoot: 'C:/projects/lingyi',
+    workspaceRoot: 'C:/projects/capyagent',
     sessionId: 'ses-work',
   });
 
   assert.deepEqual(payload, {
     text: '第二轮：跑 npm test',
     mode: 'work',
-    workspaceRoot: 'C:/projects/lingyi',
+    workspaceRoot: 'C:/projects/capyagent',
     sessionId: 'ses-work',
   });
   assert.equal('gameProfileRef' in payload, false);

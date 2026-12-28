@@ -10,7 +10,7 @@ const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ocr-mode
 const roots = [];
 
 function fixture(files) {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'lingyi-ocr-'));
+  const root = mkdtempSync(path.join(os.tmpdir(), 'capyagent-ocr-'));
   roots.push(root);
   const dir = path.join(root, 'resources', 'maa', 'ocr');
   mkdirSync(dir, { recursive: true });

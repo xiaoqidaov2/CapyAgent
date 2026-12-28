@@ -30,15 +30,15 @@ export function formatPercent(rate: number): string {
   return `${Math.round(rate * 1000) / 10}%`;
 }
 
-export function formatCost(cost: number | null): string {
-  return cost === null ? '—' : `¥${cost.toFixed(2)}`;
+export function formatCost(costUsd: number | null): string {
+  return costUsd === null ? '—' : `$${costUsd.toFixed(2)}`;
 }
 
 export function shortHash(hash: string | undefined): string {
   return hash === undefined ? '—' : hash.slice(0, 10);
 }
 
-/** 预算条比例；上限缺失或非法时返回 0，不伪造进度。 */
+/** 模型上下文占用比例；容量缺失或非法时返回 0。 */
 export function ratio(used: number, max: number | undefined): number {
   if (max === undefined || max <= 0) return 0;
   return Math.min(1, Math.max(0, used / max));

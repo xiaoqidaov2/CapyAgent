@@ -4,14 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import { toolArtifactRefSchema } from '../../src/contracts/model.js';
 import { isInsideAllowedRoots } from '../../src/core/loop/host-guard.js';
 import { FileArtifactStore } from '../../src/core/trace/artifact-store.js';
 import { WindowsHost } from '../../src/device/windows/host-actions.js';
 
 test('FileArtifactStore writes the full result under the data root', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-artifacts-'));
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-artifacts-'));
   try {
     const store = new FileArtifactStore(root);
     const content = 'line 1\n'.repeat(2000);
@@ -33,10 +33,10 @@ test('FileArtifactStore writes the full result under the data root', async () =>
 });
 
 test('an artifact inside the allowed roots carries a readPath readFile can follow', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-artifacts-read-'));
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-artifacts-read-'));
   try {
-    // Work runs default to `<workspace>/.lingyi`, i.e. the data root nests in the root.
-    const dataRoot = join(root, '.lingyi');
+    // Work runs default to `<workspace>/.capyagent`, i.e. the data root nests in the root.
+    const dataRoot = join(root, '.capyagent');
     await mkdir(dataRoot, { recursive: true });
     const store = new FileArtifactStore(dataRoot, { readableRoots: [root] });
     const content = 'line 1\n'.repeat(2000);
@@ -64,8 +64,8 @@ test('an artifact inside the allowed roots carries a readPath readFile can follo
 });
 
 test('an artifact outside the allowed roots is human-readable only', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-artifacts-outside-'));
-  const other = await mkdtemp(join(tmpdir(), 'lingyi-artifacts-other-'));
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-artifacts-outside-'));
+  const other = await mkdtemp(join(tmpdir(), 'capyagent-artifacts-other-'));
   try {
     const store = new FileArtifactStore(other, { readableRoots: [root] });
     const ref = await store.put({
@@ -83,8 +83,8 @@ test('an artifact outside the allowed roots is human-readable only', async () =>
 });
 
 test('a link inside the root that escapes it still gets no readPath', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'lingyi-artifacts-link-'));
-  const outside = await mkdtemp(join(tmpdir(), 'lingyi-artifacts-target-'));
+  const root = await mkdtemp(join(tmpdir(), 'capyagent-artifacts-link-'));
+  const outside = await mkdtemp(join(tmpdir(), 'capyagent-artifacts-target-'));
   try {
     const link = join(root, 'link');
     // A junction needs no privilege on Windows; a POSIX directory symlink is the same escape.
@@ -107,6 +107,7 @@ test('FileArtifactStore refuses a name that could escape the run directory', asy
   const store = new FileArtifactStore(tmpdir());
   await assert.rejects(
     store.put({ runId: 'run-1', stepId: 'step-001', name: '../escape.txt', content: 'x' }),
-    (error: unknown) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error: unknown) =>
+      error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
 });

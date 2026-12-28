@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+export function isContractError(error: unknown): boolean {
+  return error instanceof z.ZodError;
+}
+
 /**
  * Branded error codes. Control flow must reference these constants, never a bare
  * string literal (TRD §3.14). New codes are registered here before use.
@@ -116,20 +120,20 @@ export const ERROR_DETAILS = {
 
 export type ErrorDetail = (typeof ERROR_DETAILS)[keyof typeof ERROR_DETAILS][number];
 
-export type LingyiErrorOptions = {
+export type CapyAgentErrorOptions = {
   detail?: string;
   retryable?: boolean;
   cause?: unknown;
 };
 
-export class LingyiError extends Error {
+export class CapyAgentError extends Error {
   readonly code: ErrorCode;
   readonly detail: string | undefined;
   readonly retryable: boolean;
 
-  constructor(code: ErrorCode, message: string, options: LingyiErrorOptions = {}) {
+  constructor(code: ErrorCode, message: string, options: CapyAgentErrorOptions = {}) {
     super(message, { cause: options.cause });
-    this.name = 'LingyiError';
+    this.name = 'CapyAgentError';
     this.code = code;
     this.detail = options.detail;
     this.retryable = options.retryable ?? false;

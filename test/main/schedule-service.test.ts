@@ -4,10 +4,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { envFingerprintSchema } from '../../src/contracts/device.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { Workflow } from '../../src/contracts/workflow.js';
 import { workflowSchema } from '../../src/contracts/workflow.js';
-import { DEFAULT_RERUN_BUDGET } from '../../src/core/workflow/runner.js';
 import type { EventSink } from '../../src/main/services/gui-service.js';
 import type {
   GuiRunExecutor,
@@ -23,7 +22,6 @@ import { loadGuiRuntimeConfig, RealGuiService } from '../../src/main/services/re
  */
 
 const GAME_PROFILE = path.resolve('docs/g0-evidence/game-profile.json');
-const BUDGET = { maxSteps: 3, maxDurationMs: 60_000, maxTokens: 50_000 };
 const PIXEL = {
   kind: 'pixel' as const,
   mode: 'point' as const,
@@ -47,7 +45,7 @@ function mutableClock(start: number): MutableClock {
 const SINK: EventSink = { runEvent: () => undefined, capabilityEvent: () => undefined };
 
 async function tempDataRoot(): Promise<string> {
-  return mkdtemp(path.join(tmpdir(), 'lingyi-schedule-'));
+  return mkdtemp(path.join(tmpdir(), 'capyagent-schedule-'));
 }
 
 async function configOf(dataRoot: string): Promise<GuiRuntimeConfig> {
@@ -58,7 +56,6 @@ async function configOf(dataRoot: string): Promise<GuiRuntimeConfig> {
         executable: 'C:/mock/mock-game.exe',
         gameProfilePath: GAME_PROFILE,
         goalAssertions: [PIXEL],
-        budget: BUDGET,
       },
       null,
       2,
@@ -81,7 +78,6 @@ const doneExecutor: GuiRunExecutor = async (args) => {
     timestamp: new Date(1_700_000_000_000).toISOString(),
     type: 'run.started',
     mode: 'explore',
-    budgetPolicy: args.budget,
     envFingerprint: await fingerprint(),
   });
   args.events.emit({
@@ -285,7 +281,7 @@ test('调度：含 dangerous 步骤的 Workflow 拒绝创建，不写文件', as
           workflowRef: REF,
         }),
       (error: unknown) => {
-        assert.ok(error instanceof LingyiError);
+        assert.ok(error instanceof CapyAgentError);
         assert.equal(error.code, ERROR.AUTHORIZATION_REQUIRED);
         assert.equal(error.detail, 'dangerous_step_unconfirmed');
         return true;
@@ -316,7 +312,6 @@ test('调度：绑定 Workflow 的任务到点触发走 rerun，模型零调用'
         timestamp: new Date(1_700_000_000_000).toISOString(),
         type: 'run.started',
         mode: 'rerun',
-        budgetPolicy: args.budget,
         envFingerprint: await fingerprint(),
       });
       args.events.emit({
@@ -531,7 +526,7 @@ test('调度：手动运行占用锁时触发被拒绝并留 blocked 历史', as
     });
     clock.advance(61_000);
 
-    const manual = await service.submitGoal({ text: '手动运行', mode: 'explore', budget: BUDGET });
+    const manual = await service.submitGoal({ text: '手动运行', mode: 'explore' });
     assert.equal(manual.accepted, true);
     await service.tickSchedules();
 
@@ -571,7 +566,7 @@ test('调度：取消后列表为空，重建服务也不会恢复', async () =>
     await assert.rejects(
       () => service.cancelSchedule({ scheduleId: created.scheduleId }),
       (error: unknown) =>
-        error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+        error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
     );
     await service.dispose();
 
@@ -639,7 +634,6 @@ function captureExecutor(seen: GuiRunExecutorArgs[]): GuiRunExecutor {
       timestamp: new Date(1_700_000_000_000).toISOString(),
       type: 'run.started',
       mode: args.mode,
-      budgetPolicy: args.budget,
       envFingerprint: await fingerprint(),
     });
     args.events.emit({
@@ -693,7 +687,7 @@ function boundRecord(overrides: Record<string, unknown> = {}): Record<string, un
   };
 }
 
-test('调度：绑定 Workflow 的触发走 rerun，goal/断言/预算来自 Workflow', async () => {
+test('调度：绑定 Workflow 的触发走 rerun，goal 与断言来自 Workflow', async () => {
   const dataRoot = await tempDataRoot();
   const clock = mutableClock(Date.UTC(2026, 11, 9, 1, 0, 0));
   try {
@@ -727,7 +721,6 @@ test('调度：绑定 Workflow 的触发走 rerun，goal/断言/预算来自 Wor
     assert.equal(args?.rerun?.workflow.id, BOUND_REF.id);
     assert.deepEqual(args?.goalAssertions, workflow.goalAssertions);
     assert.equal(args?.goalText, workflow.name);
-    assert.deepEqual(args?.budget, DEFAULT_RERUN_BUDGET);
 
     const [session] = await service.listSessions();
     assert.equal(session?.mode, 'rerun');
@@ -847,13 +840,13 @@ test('调度：绑定 Workflow 解析失败显式报错，保留原记录且不�
       runtimeConfig: config,
       clock,
       resolveWorkflow: async () => {
-        throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, 'Workflow wf-daily@3.0.0 未发布');
+        throw new CapyAgentError(ERROR.STORE_VERSION_NOT_FOUND, 'Workflow wf-daily@3.0.0 未发布');
       },
       executor: captureExecutor(seen),
     });
 
     const isExplicit = (error: unknown): boolean => {
-      assert.ok(error instanceof LingyiError);
+      assert.ok(error instanceof CapyAgentError);
       assert.equal(error.code, ERROR.STORE_VERSION_NOT_FOUND);
       assert.match(error.message, /每日委托定时/);
       assert.match(error.message, /无法解析/);
@@ -871,6 +864,141 @@ test('调度：绑定 Workflow 解析失败显式报错，保留原记录且不�
     assert.equal(raw.schedules.length, 1);
     assert.deepEqual(raw.schedules[0]?.workflowRef, BOUND_REF);
     await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+/* ----------------------------------------------- T07 坏行隔离与跨实例合并 */
+
+test('T07: 一条损坏日程被隔离，健康任务继续加载/创建，损坏行保留在 sidecar', async () => {
+  const dataRoot = await tempDataRoot();
+  const clock = mutableClock(Date.UTC(2026, 11, 9, 1, 0, 0));
+  try {
+    const config = await configOf(dataRoot);
+    const at = new Date(clock.now()).toISOString();
+    await writeFile(
+      path.join(dataRoot, 'schedules.json'),
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          updatedAt: at,
+          schedules: [
+            {
+              scheduleId: 'sch-healthy',
+              name: '健康任务',
+              cron: '0 9 * * *',
+              timeZone: 'Asia/Hong_Kong',
+              goalText: '继续运行',
+              createdAt: at,
+            },
+            { scheduleId: 'sch-bad', cron: 12345 },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const service = new RealGuiService({ sink: SINK, dataRoot, runtimeConfig: config, clock });
+    const listed = await service.listSchedules();
+    assert.deepEqual(
+      listed.map((entry) => entry.scheduleId),
+      ['sch-healthy'],
+    );
+    assert.match(
+      await readFile(path.join(dataRoot, 'schedules.json.corrupt.jsonl'), 'utf8'),
+      /sch-bad/,
+    );
+
+    const created = await service.createSchedule({
+      name: '新任务',
+      cron: '0 10 * * *',
+      timeZone: 'Asia/Hong_Kong',
+      goalText: '新目标',
+    });
+    const raw = JSON.parse(await readFile(path.join(dataRoot, 'schedules.json'), 'utf8')) as {
+      schedules: { scheduleId: string }[];
+    };
+    assert.deepEqual(
+      raw.schedules.map((entry) => entry.scheduleId).sort(),
+      ['sch-healthy', created.scheduleId].sort(),
+    );
+    assert.match(
+      await readFile(path.join(dataRoot, 'schedules.json.corrupt.jsonl'), 'utf8'),
+      /sch-bad/,
+    );
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('T07: 两个服务实例并发创建/取消不丢任务（数据根合并写）', async () => {
+  const dataRoot = await tempDataRoot();
+  const clockA = mutableClock(Date.UTC(2026, 11, 9, 1, 0, 0));
+  const clockB = mutableClock(Date.UTC(2026, 11, 9, 1, 0, 1));
+  try {
+    const config = await configOf(dataRoot);
+    const first = new RealGuiService({
+      sink: SINK,
+      dataRoot,
+      runtimeConfig: config,
+      clock: clockA,
+    });
+    const second = new RealGuiService({
+      sink: SINK,
+      dataRoot,
+      runtimeConfig: config,
+      clock: clockB,
+    });
+    assert.deepEqual(await first.listSchedules(), []);
+    assert.deepEqual(await second.listSchedules(), []);
+
+    const [a, b] = await Promise.all([
+      first.createSchedule({
+        name: '实例 A',
+        cron: '0 9 * * *',
+        timeZone: 'Asia/Hong_Kong',
+        goalText: 'A',
+      }),
+      second.createSchedule({
+        name: '实例 B',
+        cron: '0 10 * * *',
+        timeZone: 'Asia/Hong_Kong',
+        goalText: 'B',
+      }),
+    ]);
+    assert.notEqual(a.scheduleId, b.scheduleId);
+
+    const third = new RealGuiService({
+      sink: SINK,
+      dataRoot,
+      runtimeConfig: config,
+      clock: clockA,
+    });
+    const both = await third.listSchedules();
+    assert.deepEqual(
+      both.map((entry) => entry.scheduleId).sort(),
+      [a.scheduleId, b.scheduleId].sort(),
+    );
+
+    // A only knew about its own record; cancelling A must keep B.
+    await first.cancelSchedule({ scheduleId: a.scheduleId });
+    const fourth = new RealGuiService({
+      sink: SINK,
+      dataRoot,
+      runtimeConfig: config,
+      clock: clockA,
+    });
+    assert.deepEqual(
+      (await fourth.listSchedules()).map((entry) => entry.scheduleId),
+      [b.scheduleId],
+    );
+    await first.dispose();
+    await second.dispose();
+    await third.dispose();
+    await fourth.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });
   }

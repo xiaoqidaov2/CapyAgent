@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import type { GameProfileRef } from '../../src/contracts/game.js';
 import type { ConstraintsLayer, GoalLayer, TrajectoryLayer } from '../../src/contracts/model.js';
-import type { BudgetPolicy, StateLedger } from '../../src/contracts/run.js';
+import type { StateLedger } from '../../src/contracts/run.js';
 import type { SkillManifest, SkillQuery, SkillSelectionAudit } from '../../src/contracts/skill.js';
 import { skillManifestSchema, skillSelectionAuditSchema } from '../../src/contracts/skill.js';
 import { assembleDecisionPackage } from '../../src/core/loop/context.js';
@@ -133,7 +133,7 @@ async function auditLines(dataRoot: string): Promise<SkillSelectionAudit[]> {
 }
 
 test('only the selected published skill body reaches the decision layer', async () => {
-  const dataRoot = await mkdtemp(join(tmpdir(), 'lingyi-skill-runtime-'));
+  const dataRoot = await mkdtemp(join(tmpdir(), 'capyagent-skill-runtime-'));
   try {
     const store = new RecordingStore(dataRoot, { clock: CLOCK });
     await publishSkill(store, SKILL_A, BODY_A);
@@ -204,7 +204,7 @@ test('only the selected published skill body reaches the decision layer', async 
 });
 
 test('no candidate above the threshold loads no body and still writes an audit line', async () => {
-  const dataRoot = await mkdtemp(join(tmpdir(), 'lingyi-skill-runtime-'));
+  const dataRoot = await mkdtemp(join(tmpdir(), 'capyagent-skill-runtime-'));
   try {
     const store = new RecordingStore(dataRoot, { clock: CLOCK });
     await publishSkill(store, SKILL_A, BODY_A);
@@ -269,7 +269,7 @@ test('section splitting is deterministic and ignores headings inside code fences
 });
 
 test('a long selected body is still cut by the context assembler', async () => {
-  const dataRoot = await mkdtemp(join(tmpdir(), 'lingyi-skill-runtime-'));
+  const dataRoot = await mkdtemp(join(tmpdir(), 'capyagent-skill-runtime-'));
   try {
     const store = new AssetStore(dataRoot, { clock: CLOCK });
     const longBody = Array.from(
@@ -288,18 +288,10 @@ test('a long selected body is still cut by the context assembler', async () => {
     });
     assert.equal(selection.layer.sections.length, 4, 'selection must not pre-trim the body');
 
-    const budget: BudgetPolicy = { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 10_000 };
     const constraints: ConstraintsLayer = {
       systemPolicy: 'Structured actions only.',
       dangerousElements: [],
       tools: ['tap'],
-      budget,
-      budgetRemaining: {
-        stepsLeft: 10,
-        durationLeftMs: 60_000,
-        tokensLeft: 10_000,
-        costLeft: null,
-      },
     };
     const goal: GoalLayer = {
       goalText: GOAL_TEXT,

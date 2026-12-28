@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TerminalState } from '../../src/contracts/common.js';
-import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { CapyAgentError, ERROR } from '../../src/contracts/errors.js';
 import type { RunRequest } from '../../src/contracts/run.js';
 import type { WorkflowStep } from '../../src/contracts/workflow.js';
 import {
@@ -64,7 +64,6 @@ function request(): RunRequest {
       },
     ],
     authorizationRefs: [],
-    budget: { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 1000 },
   };
 }
 
@@ -107,7 +106,6 @@ function result(overrides: Partial<LoopResult> = {}): LoopResult {
     modelCalls: 0,
     steps: 1,
     budget: {
-      policy: { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 1000 },
       stepsUsed: 1,
       durationMs: 0,
       tokensUsed: 0,
@@ -224,7 +222,7 @@ test('a scheduled run holds the controller lock, so a manual start is rejected',
         options: { signal: new AbortController().signal, runId: 'manual-1' },
         state: state(),
       }),
-    (error: unknown) => error instanceof LingyiError && error.code === ERROR.RUN_ALREADY_ACTIVE,
+    (error: unknown) => error instanceof CapyAgentError && error.code === ERROR.RUN_ALREADY_ACTIVE,
   );
 
   assert.equal(calls, 1, 'the manual attempt never reached the runner');
@@ -414,7 +412,8 @@ test('unknown ids are rejected instead of silently ignored', () => {
   });
   assert.throws(
     () => scheduler.nextRunAt('missing', clock.now()),
-    (error: unknown) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error: unknown) =>
+      error instanceof CapyAgentError && error.code === ERROR.CONTRACT_PARAM_INVALID,
   );
   assert.equal(scheduler.remove('missing'), false);
 });

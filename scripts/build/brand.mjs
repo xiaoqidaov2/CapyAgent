@@ -309,7 +309,7 @@ async function buildGenerated(root) {
     const sourcePath = path.join(root, asset.source);
     if (asset.variant === 'v4') {
       const name = path.basename(sourcePath, '.png');
-      icons[name] = 'data:image/png;base64,' + readFileSync(sourcePath).toString('base64');
+      icons[name] = `data:image/png;base64,${readFileSync(sourcePath).toString('base64')}`;
       continue;
     }
     for (const output of asset.outputs) {

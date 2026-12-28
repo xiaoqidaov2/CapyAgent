@@ -221,7 +221,7 @@ function checkCommands(root, doc, markdown, pkg, problems) {
         problems.push(`${doc}: npm run ${script} is not a package.json script`);
       }
     }
-    for (const match of span.matchAll(/\bnpm\s+test\b/g)) {
+    for (const _match of span.matchAll(/\bnpm\s+test\b/g)) {
       if (!scripts.has('test')) problems.push(`${doc}: npm test is not a package.json script`);
     }
     // `node scripts/...` and explicit scripts/*.mjs|ps1 paths must exist in the repo.
@@ -354,9 +354,9 @@ function checkHarness(root, problems) {
     const cells = Object.fromEntries(
       HARNESS_COLUMNS.map((name, index) => [name, row.cells[index]]),
     );
-    const capability = cells['能力'] || '(unnamed)';
-    const delivered = cells['调用入口'] !== '未交付';
-    const consumerDelivered = cells['消费者'] !== '未交付';
+    const capability = cells.能力 || '(unnamed)';
+    const delivered = cells.调用入口 !== '未交付';
+    const consumerDelivered = cells.消费者 !== '未交付';
     if (delivered !== consumerDelivered) {
       problems.push(
         `docs/HARNESS.md:${row.line}: ${capability}: 调用入口 and 消费者 must agree on 未交付`,
@@ -364,7 +364,7 @@ function checkHarness(root, problems) {
       continue;
     }
     if (!delivered) {
-      if (cells['实际执行者'] !== '未交付' && cells['实际执行者'].length === 0) {
+      if (cells.实际执行者 !== '未交付' && cells.实际执行者.length === 0) {
         problems.push(`docs/HARNESS.md:${row.line}: ${capability}: empty 实际执行者`);
       }
       continue;
@@ -383,13 +383,13 @@ function checkHarness(root, problems) {
         problems.push(`docs/HARNESS.md:${row.line}: ${capability}: empty ${column}`);
       }
     }
-    const testPaths = mentionPaths(cells['测试']);
+    const testPaths = mentionPaths(cells.测试);
     if (!testPaths.some((target) => existsSync(path.join(root, ...target.split('/'))))) {
       problems.push(
         `docs/HARNESS.md:${row.line}: ${capability}: 测试 must cite an existing repo path`,
       );
     }
-    const evidencePaths = mentionPaths(cells['证据']);
+    const evidencePaths = mentionPaths(cells.证据);
     const evidenceOk = evidencePaths.some(
       (target) => target.startsWith('E/T') || existsSync(path.join(root, ...target.split('/'))),
     );
@@ -430,9 +430,9 @@ function checkEvidenceIndex(root, problems) {
       );
       continue;
     }
-    const id = row.cells[index['编号']] ?? '(no id)';
-    const evidence = row.cells[index['证据位置']] ?? '';
-    const status = row.cells[index['状态']] ?? '';
+    const id = row.cells[index.编号] ?? '(no id)';
+    const evidence = row.cells[index.证据位置] ?? '';
+    const status = row.cells[index.状态] ?? '';
     if (evidence.length === 0)
       problems.push(`docs/RELEASE-0.2.md:${row.line}: ${id}: empty 证据位置`);
     if (status.length === 0) problems.push(`docs/RELEASE-0.2.md:${row.line}: ${id}: empty 状态`);

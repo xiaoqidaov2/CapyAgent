@@ -93,6 +93,16 @@ function assertGeometry(request: OperationsExecution, actual: LinuxEnvFingerprin
 
 /** Deterministic replay: the existing loop owns assertions, exact authorization and input. */
 export const executeOperation: OperationsExecute = async (ctx, request) => {
+  // Replay is bound to Linux X11 window identity/geometry (see assertGeometry
+  // and the workflow compatibility check below); there is no Windows variant
+  // of this path, so refuse readably instead of failing inside LinuxHost.
+  if (process.platform !== 'linux') {
+    throw new CapyAgentError(
+      ERROR.ENVIRONMENT_UNSUPPORTED,
+      `Linux X11 复演只支持 Linux，当前平台是 ${process.platform}；不发送输入`,
+      { detail: 'linux_replay_unsupported' },
+    );
+  }
   const { target, runId } = request;
   const interactive = ctx.interactive && !(request.kind === 'workflow' && request.unattended);
   const context = interactive ? ctx : { ...ctx, interactive: false, confirm: async () => false };

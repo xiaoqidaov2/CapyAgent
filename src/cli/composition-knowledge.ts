@@ -20,6 +20,7 @@ import { defaultScopeForRoots } from '../core/loop/policy.js';
 import { canonicalJson, normalizeRelPath } from '../core/store/asset-store.js';
 import { isErrnoCode } from '../core/trace/fs-utils.js';
 import { createLinuxHost } from '../device/linux/host.js';
+import { WindowsHost } from '../device/windows/host-actions.js';
 import { runWorkComposition } from './composition.js';
 import {
   committedKnowledgeRead,
@@ -224,7 +225,14 @@ async function runArm(
         skill,
       },
       ports: {
-        host: createLinuxHost({ workspaceRoot, allowedRoots, allowedExecutables: [] }),
+        // Read-only fixture trial: the host only serves fenced file reads, so
+        // non-Linux uses the Windows host instead of Linux /proc anchoring.
+        host:
+          process.platform === 'linux'
+            ? createLinuxHost({ workspaceRoot, allowedRoots, allowedExecutables: [] })
+            : new WindowsHost({
+                policy: { allowedRoots, cwd: workspaceRoot, allowedExecutables: [] },
+              }),
         model: restricted,
         clock,
         ledger,

@@ -370,6 +370,14 @@ export async function desktopCommand(ctx: ChatContext, line: string): Promise<bo
       ERROR.CONTRACT_PARAM_INVALID,
       '用法：/record <窗口标识、标题或程序绝对路径>',
     );
+  // /record captures Linux X11/XInput2 gestures (recordLinuxWindow); it has
+  // no Windows variant in chat, so refuse readably before touching LinuxHost.
+  if (process.platform !== 'linux')
+    throw new CapyAgentError(
+      ERROR.ENVIRONMENT_UNSUPPORTED,
+      `/record 是 Linux X11 录制，当前平台是 ${process.platform}，不支持`,
+      { detail: 'linux_record_unsupported' },
+    );
   const traceId = `record-${randomUUID()}`;
   const owner: Owner = { runId: traceId, agentId: 'main' };
   const host = createLinuxHost({

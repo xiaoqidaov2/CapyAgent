@@ -34,6 +34,7 @@ import { assertSafeSegment, isErrnoCode, withDataRootLock } from '../core/trace/
 import { assertCheckpointResumable } from '../core/trace/resume.js';
 import { readTrace, traceFilePath } from '../core/trace/trace-sink.js';
 import { createLinuxHost } from '../device/linux/host.js';
+import { WindowsHost } from '../device/windows/host-actions.js';
 import type { ChatContext } from './chat-context.js';
 import { FilesystemWorkspaceProbe, runWorkComposition } from './composition.js';
 import { createChatDesktop, liveWindowFrames } from './composition-desktop.js';
@@ -263,11 +264,19 @@ async function runLocked(turn: Turn) {
   if (!goal.trim()) throw new Error('请输入任务');
   const allowedRoots = [workspaceRoot];
   const binding = await chatBinding(turn, goal);
-  const host = createLinuxHost({
-    workspaceRoot,
-    allowedRoots,
-    allowedExecutables: turn.executables,
-  });
+  // File/shell work is platform-generic; only the X11 desktop below is
+  // Linux-only. Non-Linux chat runs pure work with the Windows host and no
+  // desktop options (window tools then fail as device_not_wired, readable).
+  const host =
+    process.platform === 'linux'
+      ? createLinuxHost({
+          workspaceRoot,
+          allowedRoots,
+          allowedExecutables: turn.executables,
+        })
+      : new WindowsHost({
+          policy: { allowedRoots, cwd: workspaceRoot, allowedExecutables: turn.executables },
+        });
   await access(resolveCliWorkerEntryPath());
   await new FilesystemWorkspaceProbe().run({
     workspace: { root: workspaceRoot, cwd: workspaceRoot, allowedRoots },
@@ -291,9 +300,9 @@ async function runLocked(turn: Turn) {
   });
   const skill = await chatSkill(ctx, goal, runId);
   const memory = chatMemory(ctx, goal);
-  const desktop = createChatDesktop(ctx, runId, host);
+  const desktop = process.platform === 'linux' ? createChatDesktop(ctx, runId, host) : undefined;
   const plugins = await turn.plugins.begin(ctx, runId, authorization).catch(async (error) => {
-    await desktop.close();
+    await desktop?.close();
     throw error;
   });
   let committed = false;
@@ -449,10 +458,9 @@ async function runLocked(turn: Turn) {
         clock,
         events: { emit },
         ledger,
-        desktop: {
-          ...desktop.options,
-          onObservedFrame: frames.onObservedFrame,
-        },
+        ...(desktop
+          ? { desktop: { ...desktop.options, onObservedFrame: frames.onObservedFrame } }
+          : {}),
       },
       signal,
       control,
@@ -507,6 +515,6 @@ async function runLocked(turn: Turn) {
     throw error;
   } finally {
     frames.clear();
-    await Promise.all([plugins.end({ failed: !completed || signal.aborted }), desktop.close()]);
+    await Promise.all([plugins.end({ failed: !completed || signal.aborted }), desktop?.close()]);
   }
 }

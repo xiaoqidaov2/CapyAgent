@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -158,6 +159,20 @@ static void restrict_filesystem(bool shell, char *argv[], int separator)
             if (node[0] != '/' || strcmp(strrchr(node, '/') + 1, "node") != 0)
                 unavailable();
             allow_path(rules, &root, node, FS_COMMAND, COMMAND, false);
+        }
+        /* npm ships beside node but outside the system PATH on nvm/toolcache
+           installs. Grant read-only access to the one npm package directory
+           the launcher resolved (…/bin/npm-cli.js lives under it), nothing else. */
+        const char *npm_dir = getenv("CAPYAGENT_SHELL_NPM_DIR");
+        if (npm_dir != NULL) {
+            char npm_cli[4096];
+            if (npm_dir[0] != '/' || strcmp(npm_dir, "/") == 0 ||
+                snprintf(npm_cli, sizeof(npm_cli), "%s/bin/npm-cli.js", npm_dir) >= (int)sizeof(npm_cli))
+                unavailable();
+            struct stat npm_stat;
+            if (stat(npm_cli, &npm_stat) < 0 || !S_ISREG(npm_stat.st_mode))
+                unavailable();
+            allow_path(rules, &root, npm_dir, FS_READ, FILE_OR_DIRECTORY, false);
         }
     }
     for (int i = 2; i < separator; ++i)

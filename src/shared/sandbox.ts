@@ -1,3 +1,4 @@
+import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import process from 'node:process';
 
@@ -20,27 +21,68 @@ function helperEnv(): Record<string, string> {
   return { SystemRoot: root, PATH: join(root, 'System32') };
 }
 
+function findNpmCli(nodeBin: string): string | undefined {
+  const candidates = [join(nodeBin, '../lib/node_modules/npm/bin/npm-cli.js')];
+  for (const dir of (process.env.PATH ?? '').split(':')) {
+    if (!isAbsolute(dir)) continue;
+    candidates.push(join(dir, '../lib/node_modules/npm/bin/npm-cli.js'));
+    try {
+      const resolved = realpathSync(join(dir, 'npm'));
+      if (basename(resolved) === 'npm-cli.js') candidates.push(resolved);
+    } catch {
+      // No npm in this PATH entry.
+    }
+  }
+  for (const candidate of candidates) {
+    try {
+      const resolved = realpathSync(candidate);
+      if (
+        basename(resolved) === 'npm-cli.js' &&
+        basename(dirname(resolved)) === 'bin' &&
+        existsSync(resolved)
+      ) {
+        return resolved;
+      }
+    } catch {
+      // Keep looking.
+    }
+  }
+  return undefined;
+}
+
 export function sandboxShell(command: string) {
   const env = helperEnv();
   const args = ['shell'];
   if (env.SystemRoot !== undefined) {
     // Only the host runtime, not the user's PATH or ComSpec, is trusted here.
-    if (basename(process.execPath).toLowerCase() === 'node.exe') args.push(process.execPath);
+    // Grant the runtime directory (not just node.exe) so npm.cmd/npx.cmd and
+    // node_modules/npm beside node.exe are readable inside the sandbox; the
+    // native helper already adds a directory root containing node.exe to PATH.
+    if (basename(process.execPath).toLowerCase() === 'node.exe')
+      args.push(dirname(process.execPath));
     args.push('--', join(env.SystemRoot, 'System32', 'cmd.exe'), '/d', '/s', '/c', command);
   } else {
     const node = process.execPath;
     const bin = dirname(node);
-    if (
-      !process.versions.electron &&
-      isAbsolute(node) &&
-      basename(node) === 'node' &&
-      bin !== '/usr/local/bin' &&
-      bin !== '/usr/bin' &&
-      bin !== '/bin'
-    ) {
-      env.CAPYAGENT_SHELL_NODE = node;
-      // A shell function gives `node` its exact executable without adding a PATH entry.
-      command = `node() { '${node.replaceAll("'", "'\\''")}' "$@"; }\n${command}`;
+    const systemBin = bin === '/usr/local/bin' || bin === '/usr/bin' || bin === '/bin';
+    if (!process.versions.electron && isAbsolute(node) && basename(node) === 'node') {
+      const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+      let prefix = '';
+      if (!systemBin) {
+        env.CAPYAGENT_SHELL_NODE = node;
+        // A shell function gives `node` its exact executable without adding a PATH entry.
+        prefix += `node() { ${quote(node)} "$@"; }\n`;
+      }
+      // `npm` ships beside node (or on PATH) but the sandbox PATH is system-only,
+      // so a non-system install (nvm, CI toolcache) has no npm at all. Give npm
+      // the same exact-file treatment: run its npm-cli.js with the host node and
+      // grant the native helper read access to that one npm package directory.
+      const npmCli = findNpmCli(bin);
+      if (npmCli !== undefined) {
+        env.CAPYAGENT_SHELL_NPM_DIR = dirname(dirname(npmCli));
+        prefix += `npm() { ${quote(node)} ${quote(npmCli)} "$@"; }\n`;
+      }
+      command = prefix + command;
     }
     args.push('--', '/bin/sh', '-c', command);
   }

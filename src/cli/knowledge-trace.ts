@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { type FileHandle, open, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import process from 'node:process';
 import type { TraceStep } from '../contracts/trace.js';
 import { readTrace, traceFilePath } from '../core/trace/trace-sink.js';
 
@@ -57,7 +58,12 @@ export async function readKnowledgeFile<T>(
   );
   try {
     // In particular, reject an ancestor replaced between realpath and open.
-    const fdPath = `/proc/self/fd/${handle.fd}`;
+    // /proc/self/fd only exists on Linux; on Windows it resolves to a bogus
+    // D:\proc\self\fd\<n> path and every read fails ENOENT. Windows has no
+    // fd-path equivalent, so re-check the pathname and hand consume() the
+    // verified target path instead (the open handle still pins the file and
+    // the before/after stat comparison below still guards mutation).
+    const fdPath = process.platform === 'linux' ? `/proc/self/fd/${handle.fd}` : target;
     if ((await realpath(fdPath)) !== target) {
       throw new KnowledgeRefusal('证据文件路径已变更。');
     }

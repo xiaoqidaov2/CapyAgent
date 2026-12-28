@@ -20,11 +20,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - name: Install Linux desktop build dependencies
-          if: runner.os == 'Linux'
-          run: |
+        if: runner.os == 'Linux'
+        run: |
             sudo apt-get update
             sudo apt-get install -y pkg-config libx11-dev x11proto-dev libpng-dev
-        - run: npm ci
+      - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run verify
       - run: node scripts/check/release-docs.mjs --version 0.3.0-preview.1
